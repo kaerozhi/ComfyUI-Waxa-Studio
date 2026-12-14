@@ -100,6 +100,48 @@ async def project_choices(_request: web.Request) -> web.Response:
     return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
 
 
+async def studio_asset_choices(request: web.Request) -> web.Response:
+    project = request.query.get("project") or ""
+    choices = await asyncio.to_thread(_db().list_studio_asset_choices, project)
+    return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
+
+
+async def project_cuts(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    action = str(payload.get("action") or "").lower()
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+    if action == "create":
+        asset_id = str(payload.get("asset_id") or "").strip()
+        if not asset_id:
+            return web.json_response({"error": "asset_id_required"}, status=400)
+        episode_id = str(payload.get("episode_id") or "").strip() or None
+        title = str(payload.get("title") or "外部成片").strip()[:120]
+        try:
+            duration_sec = float(payload.get("duration_sec") or 0.0)
+        except (TypeError, ValueError):
+            duration_sec = 0.0
+        cut = await asyncio.to_thread(_db().record_cut, project_id, episode_id, title, asset_id, duration_sec)
+        return web.json_response({"ok": True, "cut": cut}, status=201)
+    if action == "scan":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        try:
+            res = await asyncio.to_thread(_db().sync_project_cuts_from_directory, project_id, episode_id=episode_id)
+        except KeyError as err:
+            return web.json_response({"error": str(err)}, status=404)
+        return web.json_response(res)
+    cut_id = str(payload.get("cut_id") or "").strip()
+    if not cut_id:
+        return web.json_response({"error": "project_and_cut_required"}, status=400)
+    if action == "delete":
+        ok = await asyncio.to_thread(_db().delete_cut, project_id, cut_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    return web.json_response({"error": "unknown_action"}, status=400)
+
+
 async def episode_choices(request: web.Request) -> web.Response:
     project = (request.query.get("project") or "").strip()
     choices = await asyncio.to_thread(_db().list_episode_choices, project)
@@ -172,6 +214,18 @@ async def project_episodes(request: web.Request) -> web.Response:
         return web.json_response({"error": "episode_id_required"}, status=400)
     if action == "update":
         ok = await asyncio.to_thread(db.update_episode, project_id, episode_id, payload)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "update_publish":
+        ok = await asyncio.to_thread(db.update_episode_publish, project_id, episode_id, payload)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "save_publication":
+        pub = await asyncio.to_thread(db.save_episode_publication, project_id, episode_id, payload)
+        return web.json_response({"ok": True, "publication": pub})
+    if action == "delete_publication":
+        pub_id = str(payload.get("publication_id") or "").strip()
+        if not pub_id:
+            return web.json_response({"error": "publication_id_required"}, status=400)
+        ok = await asyncio.to_thread(db.delete_episode_publication, project_id, episode_id, pub_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "delete":
         ok = await asyncio.to_thread(db.delete_episode, project_id, episode_id)
@@ -298,9 +352,56 @@ async def project_studio_assets(request: web.Request) -> web.Response:
     if action == "create":
         item = await asyncio.to_thread(db.create_studio_asset, project_id, payload)
         return web.json_response({"ok": True, "asset": item}, status=201)
+    if action == "group":
+        ids = payload.get("studio_asset_ids") or []
+        parent_id = str(payload.get("parent_id") or "").strip()
+        if not isinstance(ids, list) or not ids:
+            return web.json_response({"error": "studio_asset_ids_required"}, status=400)
+        try:
+            res = await asyncio.to_thread(db.group_studio_assets, project_id, [str(i) for i in ids], parent_id=parent_id)
+        except ValueError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        return web.json_response({"ok": True, **res})
+    if action == "merge":
+        ids = payload.get("studio_asset_ids") or []
+        if not isinstance(ids, list) or len(ids) < 2:
+            return web.json_response({"error": "need_at_least_two_assets"}, status=400)
+        try:
+            merged = await asyncio.to_thread(
+                db.merge_studio_assets,
+                project_id,
+                [str(i) for i in ids],
+                name=payload.get("name"),
+            )
+        except ValueError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        return web.json_response({"ok": True, **merged})
+    if action == "bulk_type":
+        ids = [str(i) for i in (payload.get("studio_asset_ids") or []) if i]
+        kind = str(payload.get("type") or "").strip()
+        if not ids or not kind:
+            return web.json_response({"error": "ids_and_type_required"}, status=400)
+        for sid in ids:
+            await asyncio.to_thread(db.update_studio_asset, project_id, sid, {"type": kind})
+        return web.json_response({"ok": True, "updated": len(ids)})
+    if action == "bulk_delete":
+        ids = [str(i) for i in (payload.get("studio_asset_ids") or []) if i]
+        for sid in ids:
+            await asyncio.to_thread(db.delete_studio_asset, project_id, sid)
+        return web.json_response({"ok": True, "deleted": len(ids)})
+
     studio_asset_id = str(payload.get("studio_asset_id") or "").strip()
     if not studio_asset_id:
         return web.json_response({"error": "studio_asset_id_required"}, status=400)
+    if action == "update":
+        ok = await asyncio.to_thread(db.update_studio_asset, project_id, studio_asset_id, payload)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "remove_version":
+        version_id = str(payload.get("version_id") or "").strip()
+        if not version_id:
+            return web.json_response({"error": "version_id_required"}, status=400)
+        ok = await asyncio.to_thread(db.remove_studio_asset_version, project_id, studio_asset_id, version_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "add_version":
         asset_id = str(payload.get("asset_id") or "").strip()
         if not asset_id:
@@ -384,6 +485,47 @@ async def project_add_clips(request: web.Request) -> web.Response:
     except KeyError:
         return web.json_response({"error": "project_not_found"}, status=404)
     return web.json_response(res, headers={"Cache-Control": "no-store"})
+
+
+async def project_sync_dir(request: web.Request) -> web.Response:
+    """Scan Output/Projects/<project>/<episode>/ and sync matching clips into the episode."""
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    project_id = str(payload.get("project_id") or payload.get("id") or "").strip()
+    episode_id = str(payload.get("episode_id") or "").strip()
+    if not project_id or not episode_id:
+        return web.json_response({"error": "project_and_episode_required"}, status=400)
+    try:
+        res = await asyncio.to_thread(_db().sync_episode_from_directory, project_id, episode_id)
+    except KeyError as err:
+        return web.json_response({"error": str(err)}, status=404)
+    return web.json_response(res)
+
+
+async def project_reconcile(request: web.Request) -> web.Response:
+    """Preview (dry_run) or execute 3-way directory reconciliation for an episode."""
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    project_id = str(payload.get("project_id") or payload.get("id") or "").strip()
+    episode_id = str(payload.get("episode_id") or "").strip()
+    if not project_id or not episode_id:
+        return web.json_response({"error": "project_and_episode_required"}, status=400)
+    try:
+        res = await asyncio.to_thread(
+            _db().reconcile_episode,
+            project_id,
+            episode_id,
+            dry_run=bool(payload.get("dry_run", True)),
+            import_matched=bool(payload.get("import_matched", True)),
+            migrate_shots=bool(payload.get("migrate_shots", True)),
+            copy_shared=bool(payload.get("copy_shared", False)),
+            archive_unmatched=bool(payload.get("archive_unmatched", True)),
+        )
+    except KeyError as err:
+        return web.json_response({"error": str(err)}, status=404)
+    return web.json_response(res)
 
 
 async def project_export(request: web.Request) -> web.Response:
@@ -470,13 +612,17 @@ def register_routes() -> None:
     routes.get(f"{ROUTE_PREFIX}/list")(projects_list)
     routes.get(f"{ROUTE_PREFIX}/choices")(project_choices)
     routes.get(f"{ROUTE_PREFIX}/episode_choices")(episode_choices)
+    routes.get(f"{ROUTE_PREFIX}/asset_choices")(studio_asset_choices)
     routes.get(f"{ROUTE_PREFIX}/get")(project_get)
     routes.post(f"{ROUTE_PREFIX}/create")(project_create)
     routes.post(f"{ROUTE_PREFIX}/update")(project_update)
     routes.post(f"{ROUTE_PREFIX}/episodes")(project_episodes)
     routes.post(f"{ROUTE_PREFIX}/shots")(project_shots)
     routes.post(f"{ROUTE_PREFIX}/assets")(project_studio_assets)
+    routes.post(f"{ROUTE_PREFIX}/cuts")(project_cuts)
     routes.post(f"{ROUTE_PREFIX}/clips")(project_add_clips)
+    routes.post(f"{ROUTE_PREFIX}/sync_dir")(project_sync_dir)
+    routes.post(f"{ROUTE_PREFIX}/reconcile")(project_reconcile)
     routes.post(f"{ROUTE_PREFIX}/export")(project_export)
     routes.delete(f"{ROUTE_PREFIX}/delete")(project_delete)
     routes.get("/waxa/static/{name}")(static_asset)

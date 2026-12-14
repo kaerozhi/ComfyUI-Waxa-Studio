@@ -799,9 +799,66 @@ function buildPanel(node) {
   refreshProjectChoices().then(() => refreshEpisodeChoices());
 }
 
+function attachLoadProjectAssetHooks(node) {
+  if (node.__waxaAssetHooks) return;
+  node.__waxaAssetHooks = true;
+  const projW = getWidget(node, "project");
+  const assetW = getWidget(node, "asset");
+  if (!projW || !assetW) return;
+
+  const refreshAssets = async () => {
+    try {
+      const pVal = String(projW.value || "");
+      const res = await fetch(`/waxa/projects/asset_choices?project=${encodeURIComponent(pVal)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const opts = Array.isArray(data?.choices) && data.choices.length ? data.choices : ["<none>"];
+      assetW.options.values = opts;
+      if (!opts.includes(assetW.value)) assetW.value = opts[0];
+      node.setDirtyCanvas?.(true, true);
+    } catch {}
+  };
+
+  const refreshProjects = async () => {
+    try {
+      const res = await fetch("/waxa/projects/choices");
+      if (!res.ok) return;
+      const data = await res.json();
+      const opts = (Array.isArray(data?.choices) ? data.choices : ["<none>"]).filter((c) => c !== NEW_PROJECT);
+      if (!opts.length) opts.push("<none>");
+      projW.options.values = opts;
+      if (!opts.includes(projW.value)) projW.value = opts[0];
+      await refreshAssets();
+    } catch {}
+  };
+
+  const origProjCb = projW.callback;
+  projW.callback = function (...args) {
+    const r = origProjCb ? origProjCb.apply(this, args) : undefined;
+    void refreshAssets();
+    return r;
+  };
+  const origConfigure = node.onConfigure;
+  node.onConfigure = function (...args) {
+    const r = origConfigure ? origConfigure.apply(this, args) : undefined;
+    void refreshProjects();
+    return r;
+  };
+  void refreshProjects();
+}
+
 app.registerExtension({
   name: "Waxa.SaveProjectNodes",
   beforeRegisterNodeDef(nodeType, nodeData) {
+    if (nodeData?.name === "WaxaLoadProjectAsset") {
+      const origOnNodeCreated = nodeType.prototype.onNodeCreated;
+      nodeType.prototype.onNodeCreated = function () {
+        const ret = origOnNodeCreated ? origOnNodeCreated.apply(this, arguments) : undefined;
+        attachLoadProjectAssetHooks(this);
+        return ret;
+      };
+      return;
+    }
     if (!TARGET_NODES.has(nodeData?.name)) return;
     hideInputsInDef(nodeData, HIDDEN_MANAGED_WIDGETS);
     const origOnNodeCreated = nodeType.prototype.onNodeCreated;

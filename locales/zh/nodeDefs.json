@@ -135,5 +135,20 @@
       "0": { "name": "视频", "tooltip": "原样透传输入的视频。" },
       "1": { "name": "项目名称", "tooltip": "关联的 Waxa 项目名称（未关联时为空）。" }
     }
+  },
+  "WaxaLoadProjectAsset": {
+    "display_name": "引用 Waxa 项目资产",
+    "description": "从 Waxa Studio 项目资产库（角色、场景、物品、风格等）加载当前启用版本的参考图，并在保存分镜时自动记录引用关系。",
+    "inputs": {
+      "project": { "name": "项目", "tooltip": "选择所属 Waxa Studio 项目。", "options": { "<none>": "<无>" } },
+      "asset": { "name": "项目资产", "tooltip": "选择要引用的项目资产（角色 / 场景 / 物品 / 风格）。", "options": { "<none>": "<无>" } },
+      "fallback_image": { "name": "备用图像", "tooltip": "未选择项目资产时可选透传此备用图像。" }
+    },
+    "outputs": {
+      "0": { "name": "图像", "tooltip": "加载的参考图像。" },
+      "1": { "name": "遮罩", "tooltip": "参考图像的 Alpha 遮罩。" },
+      "2": { "name": "项目资产 ID", "tooltip": "Waxa Studio 项目资产内部 ID。" },
+      "3": { "name": "资产名称", "tooltip": "项目资产名称。" }
+    }
   }
 }

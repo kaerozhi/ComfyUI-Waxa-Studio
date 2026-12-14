@@ -13,7 +13,7 @@ NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS = collect()
 WEB_DIRECTORY = "./web"
 
 #: Read by ComfyUI Manager and the node list header.
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 

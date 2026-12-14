@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS episodes (
     synopsis TEXT NOT NULL DEFAULT '',
     acts_json TEXT NOT NULL DEFAULT '{}',
     timeline_json TEXT NOT NULL DEFAULT '{}',
+    publish_title TEXT NOT NULL DEFAULT '',
+    publish_desc TEXT NOT NULL DEFAULT '',
+    publish_tags TEXT NOT NULL DEFAULT '',
+    covers_json TEXT NOT NULL DEFAULT '{}',
     lifecycle TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -97,6 +101,7 @@ CREATE TABLE IF NOT EXISTS studio_assets (
     summary TEXT NOT NULL DEFAULT '',
     appearance_prompt TEXT NOT NULL DEFAULT '',
     active_asset_id TEXT NOT NULL DEFAULT '',
+    parent_id TEXT NOT NULL DEFAULT '',
     lifecycle TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -134,6 +139,27 @@ CREATE TABLE IF NOT EXISTS cuts (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_studio_cuts_proj ON cuts(project_id);
+CREATE TABLE IF NOT EXISTS asset_paths (
+    asset_id TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_paths_path ON asset_paths(path);
+CREATE TABLE IF NOT EXISTS episode_publications (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+    platform TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    views INTEGER NOT NULL DEFAULT 0,
+    likes INTEGER NOT NULL DEFAULT 0,
+    favorites INTEGER NOT NULL DEFAULT 0,
+    comments INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ep_pub_ep ON episode_publications(episode_id);
 """
 
 _INIT_LOCK = threading.Lock()
@@ -218,6 +244,18 @@ def ensure_init(path: str | None = None) -> None:
             pcols = {r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
             if "aspect_ratio" not in pcols:
                 conn.execute("ALTER TABLE projects ADD COLUMN aspect_ratio TEXT NOT NULL DEFAULT '16:9'")
+            epcols = {r[1] for r in conn.execute("PRAGMA table_info(episodes)").fetchall()}
+            for col_name, col_def in (
+                ("publish_title", "TEXT NOT NULL DEFAULT ''"),
+                ("publish_desc", "TEXT NOT NULL DEFAULT ''"),
+                ("publish_tags", "TEXT NOT NULL DEFAULT ''"),
+                ("covers_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ):
+                if col_name not in epcols:
+                    conn.execute(f"ALTER TABLE episodes ADD COLUMN {col_name} {col_def}")
+            sacols = {r[1] for r in conn.execute("PRAGMA table_info(studio_assets)").fetchall()}
+            if "parent_id" not in sacols:
+                conn.execute("ALTER TABLE studio_assets ADD COLUMN parent_id TEXT NOT NULL DEFAULT ''")
             conn.execute("UPDATE shots SET act = '第一幕' WHERE act IN ('起', 'ACT 1', '')")
             conn.commit()
         finally:
@@ -271,6 +309,22 @@ def view_url(path: str) -> str | None:
     return None
 
 
+def _record_asset_paths(mapping: dict[str, str]) -> None:
+    """Persist known ``asset_id -> path`` pairs so pruned ComfyUI rows remain linkable."""
+    items = [(str(k).strip(), os.path.abspath(str(v).strip())) for k, v in mapping.items() if k and v]
+    if not items:
+        return
+    try:
+        now_ts = time.time()
+        with connect() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO asset_paths (asset_id, path, updated_at) VALUES (?, ?, ?)",
+                [(aid, p, now_ts) for aid, p in items],
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def resolve_media_map(asset_ids: list[str]) -> dict[str, dict[str, Any]]:
     ids = list(dict.fromkeys(str(i).strip() for i in asset_ids if str(i or "").strip()))
     if not ids:
@@ -279,10 +333,33 @@ def resolve_media_map(asset_ids: list[str]) -> dict[str, dict[str, Any]]:
         rows = _common().asset_rows(ids)
     except Exception:  # noqa: BLE001
         rows = {}
+    recorded: dict[str, str] = {}
+    for aid in ids:
+        p = str((rows.get(aid) or {}).get("path") or "").strip()
+        if p:
+            recorded[aid] = p
+    if recorded:
+        _record_asset_paths(recorded)
+
+    missing_ids = [aid for aid in ids if not (rows.get(aid) or {}).get("path")]
+    fallback_paths: dict[str, str] = {}
+    if missing_ids:
+        try:
+            ph = ",".join("?" * len(missing_ids))
+            with connect() as conn:
+                for r in conn.execute(
+                    f"SELECT asset_id, path FROM asset_paths WHERE asset_id IN ({ph})",
+                    missing_ids,
+                ).fetchall():
+                    if r["path"]:
+                        fallback_paths[str(r["asset_id"])] = str(r["path"])
+        except Exception:  # noqa: BLE001
+            pass
+
     out: dict[str, dict[str, Any]] = {}
     for aid in ids:
         row = rows.get(aid) or {}
-        path = str(row.get("path") or "")
+        path = str(row.get("path") or fallback_paths.get(aid) or "")
         exists = bool(path) and os.path.isfile(path)
         ext = os.path.splitext(path)[1].lower()
         kind = "other"
@@ -582,11 +659,25 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
             "SELECT * FROM cuts WHERE project_id = ? ORDER BY updated_at DESC",
             (project_id,),
         ).fetchall()
+        pubs_by_ep: dict[str, list[dict[str, Any]]] = {}
+        for pub in conn.execute(
+            "SELECT * FROM episode_publications WHERE project_id = ? ORDER BY updated_at DESC, created_at DESC",
+            (project_id,),
+        ).fetchall():
+            pubs_by_ep.setdefault(str(pub["episode_id"]), []).append(dict(pub))
 
     # Batch resolve all ComfyUI asset_ids
     all_media_ids: list[str] = []
     if proj["cover_asset_id"]:
         all_media_ids.append(proj["cover_asset_id"])
+    ep_covers_raw: dict[str, dict[str, Any]] = {}
+    for e in episodes:
+        cdict = _json_dict(e["covers_json"] if "covers_json" in e.keys() else "{}")
+        ep_covers_raw[str(e["id"])] = cdict
+        for ratio_val in cdict.values():
+            aid = str(ratio_val.get("asset_id") if isinstance(ratio_val, dict) else (ratio_val or "")).strip()
+            if aid:
+                all_media_ids.append(aid)
     for s in shots:
         if s["asset_id"]:
             all_media_ids.append(s["asset_id"])
@@ -630,6 +721,18 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
                 "synopsis": e["synopsis"],
                 "acts": _json_dict(e["acts_json"]),
                 "timeline": _json_dict(e["timeline_json"]),
+                "publish_title": (e["publish_title"] if "publish_title" in e.keys() else "") or "",
+                "publish_desc": (e["publish_desc"] if "publish_desc" in e.keys() else "") or "",
+                "publish_tags": (e["publish_tags"] if "publish_tags" in e.keys() else "") or "",
+                "covers": {
+                    ratio: {
+                        "asset_id": str(val.get("asset_id") if isinstance(val, dict) else (val or "")).strip(),
+                        "media": media.get(str(val.get("asset_id") if isinstance(val, dict) else (val or "")).strip()),
+                    }
+                    for ratio, val in ep_covers_raw.get(str(e["id"]), {}).items()
+                    if str(val.get("asset_id") if isinstance(val, dict) else (val or "")).strip()
+                },
+                "publications": pubs_by_ep.get(str(e["id"]), []),
             }
             for e in episodes
         ],
@@ -670,6 +773,7 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
                 "summary": a["summary"],
                 "appearance_prompt": a["appearance_prompt"],
                 "active_asset_id": a["active_asset_id"],
+                "parent_id": (a["parent_id"] if "parent_id" in a.keys() else "") or "",
                 "media": media.get(a["active_asset_id"] or ""),
                 "versions": [
                     {**av, "media": media.get(av["asset_id"] or "")}
@@ -728,12 +832,104 @@ def update_episode(project_id: str, episode_id: str, payload: dict[str, Any]) ->
         title = str(payload["title"]).strip()[:120] if "title" in payload else row["title"]
         kind = str(payload["kind"]).strip()[:20] if "kind" in payload else row["kind"]
         synopsis = str(payload["synopsis"]).strip()[:1000] if "synopsis" in payload else row["synopsis"]
+        sort_order = row["sort_order"]
+        if "sort_order" in payload and payload["sort_order"] is not None:
+            try:
+                sort_order = max(1, int(payload["sort_order"]))
+            except (TypeError, ValueError):
+                pass
         conn.execute(
-            "UPDATE episodes SET code=?, title=?, kind=?, synopsis=?, updated_at=? WHERE id=?",
-            (code, title, kind, synopsis, now, episode_id),
+            "UPDATE episodes SET code=?, title=?, kind=?, sort_order=?, synopsis=?, updated_at=? WHERE id=?",
+            (code, title, kind, sort_order, synopsis, now, episode_id),
         )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
     return True
+
+
+def update_episode_publish(project_id: str, episode_id: str, payload: dict[str, Any]) -> bool:
+    """Update an episode's publishing metadata (title, desc, tags) and multi-aspect covers."""
+    now = _now()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM episodes WHERE id = ? AND project_id = ?",
+            (episode_id, project_id),
+        ).fetchone()
+        if not row:
+            return False
+        pub_title = str(payload["publish_title"]).strip()[:200] if "publish_title" in payload else (row["publish_title"] if "publish_title" in row.keys() else "")
+        pub_desc = str(payload["publish_desc"]).strip()[:4000] if "publish_desc" in payload else (row["publish_desc"] if "publish_desc" in row.keys() else "")
+        pub_tags = str(payload["publish_tags"]).strip()[:500] if "publish_tags" in payload else (row["publish_tags"] if "publish_tags" in row.keys() else "")
+        covers = _json_dict(row["covers_json"] if "covers_json" in row.keys() else "{}")
+        if "covers" in payload and isinstance(payload["covers"], dict):
+            for ratio, val in payload["covers"].items():
+                rkey = str(ratio).strip()
+                if rkey not in ("3:4", "16:9", "4:3", "9:16"):
+                    continue
+                aid = str(val.get("asset_id") if isinstance(val, dict) else (val or "")).strip()
+                if aid:
+                    covers[rkey] = {"asset_id": aid}
+                else:
+                    covers.pop(rkey, None)
+        conn.execute(
+            "UPDATE episodes SET publish_title=?, publish_desc=?, publish_tags=?, covers_json=?, updated_at=? WHERE id=?",
+            (pub_title, pub_desc, pub_tags, json.dumps(covers, ensure_ascii=False), now, episode_id),
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return True
+
+
+def save_episode_publication(project_id: str, episode_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Create or update a platform publication & analytics record for an episode."""
+    now = _now()
+    pub_id = str(payload.get("publication_id") or "").strip()
+    platform = str(payload.get("platform") or "其他").strip()[:60]
+    url = str(payload.get("url") or "").strip()[:500]
+    notes = str(payload.get("notes") or "").strip()[:500]
+
+    def _to_int(v: Any) -> int:
+        try:
+            return max(0, int(v or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    views = _to_int(payload.get("views"))
+    likes = _to_int(payload.get("likes"))
+    favorites = _to_int(payload.get("favorites"))
+    comments = _to_int(payload.get("comments"))
+
+    with connect() as conn:
+        if pub_id:
+            cur = conn.execute(
+                """UPDATE episode_publications
+                      SET platform=?, url=?, views=?, likes=?, favorites=?, comments=?, notes=?, updated_at=?
+                    WHERE id=? AND project_id=? AND episode_id=?""",
+                (platform, url, views, likes, favorites, comments, notes, now, pub_id, project_id, episode_id),
+            )
+            if cur.rowcount > 0:
+                conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+                return {"id": pub_id, "platform": platform, "updated_at": now}
+        pub_id = _new_id("pub")
+        conn.execute(
+            """INSERT INTO episode_publications
+               (id, project_id, episode_id, platform, url, views, likes, favorites, comments, notes, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (pub_id, project_id, episode_id, platform, url, views, likes, favorites, comments, notes, now, now),
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return {"id": pub_id, "platform": platform, "updated_at": now}
+
+
+def delete_episode_publication(project_id: str, episode_id: str, publication_id: str) -> bool:
+    now = _now()
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM episode_publications WHERE id = ? AND project_id = ? AND episode_id = ?",
+            (publication_id, project_id, episode_id),
+        )
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            return True
+    return False
 
 
 def delete_episode(project_id: str, episode_id: str) -> bool:
@@ -1249,6 +1445,14 @@ def place_shots(
             ).fetchall()
         ]
         by_id = {r["id"]: r for r in all_rows}
+        missing_clean = [sid for sid in clean if sid not in by_id]
+        if missing_clean:
+            ph = ",".join("?" * len(missing_clean))
+            for r in conn.execute(
+                f"SELECT * FROM shots WHERE project_id = ? AND episode_id = ? AND id IN ({ph})",
+                [project_id, episode_id, *missing_clean],
+            ).fetchall():
+                by_id[r["id"]] = dict(r)
         chosen = [by_id[sid] for sid in clean if sid in by_id]
         if not chosen:
             return 0
@@ -1325,12 +1529,13 @@ def create_studio_asset(project_id: str, payload: dict[str, Any]) -> dict[str, A
     summary = str(payload.get("summary") or "").strip()[:500]
     prompt = str(payload.get("appearance_prompt") or "").strip()[:2000]
     active_asset_id = str(payload.get("active_asset_id") or "").strip()
+    parent_id = str(payload.get("parent_id") or "").strip()
     with connect() as conn:
         conn.execute(
             """INSERT INTO studio_assets
-               (id, project_id, type, name, summary, appearance_prompt, active_asset_id, lifecycle, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
-            (aid, project_id, kind, name, summary, prompt, active_asset_id, now, now),
+               (id, project_id, type, name, summary, appearance_prompt, active_asset_id, parent_id, lifecycle, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+            (aid, project_id, kind, name, summary, prompt, active_asset_id, parent_id, now, now),
         )
         if active_asset_id:
             avid = _new_id("sav")
@@ -1368,11 +1573,561 @@ def add_studio_asset_version(
 def delete_studio_asset(project_id: str, studio_asset_id: str) -> bool:
     now = _now()
     with connect() as conn:
+        conn.execute(
+            "UPDATE studio_assets SET parent_id = '', updated_at = ? WHERE project_id = ? AND parent_id = ?",
+            (now, project_id, studio_asset_id),
+        )
         cur = conn.execute("DELETE FROM studio_assets WHERE id = ? AND project_id = ?", (studio_asset_id, project_id))
         if cur.rowcount > 0:
             conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
             return True
     return False
+
+
+def group_studio_assets(
+    project_id: str,
+    studio_asset_ids: list[str],
+    *,
+    parent_id: str = "",
+) -> dict[str, Any]:
+    """Attach selected project assets as sub-assets under a parent collection (preserving individual identities/versions)."""
+    clean = list(dict.fromkeys(str(i or "").strip() for i in studio_asset_ids if str(i or "").strip()))
+    target_parent = str(parent_id or "").strip()
+    if not target_parent:
+        if len(clean) < 2:
+            raise ValueError("need_at_least_two_assets")
+        target_parent = clean[0]
+        children = clean[1:]
+    else:
+        children = [i for i in clean if i != target_parent]
+    if not children:
+        return {"parent_id": target_parent, "updated": 0}
+    now = _now()
+    with connect() as conn:
+        ph = ",".join("?" * len(children))
+        cur = conn.execute(
+            f"UPDATE studio_assets SET parent_id = ?, updated_at = ? WHERE project_id = ? AND id IN ({ph})",
+            [target_parent, now, project_id, *children],
+        )
+        conn.execute("UPDATE studio_assets SET parent_id = '', updated_at = ? WHERE id = ? AND project_id = ?", (now, target_parent, project_id))
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return {"parent_id": target_parent, "updated": int(cur.rowcount or 0)}
+
+
+def update_studio_asset(project_id: str, studio_asset_id: str, payload: dict[str, Any]) -> bool:
+    """Update a project asset's metadata, category, or active version."""
+    now = _now()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM studio_assets WHERE id = ? AND project_id = ?",
+            (studio_asset_id, project_id),
+        ).fetchone()
+        if not row:
+            return False
+        kind = str(payload["type"]).strip()[:20] if "type" in payload else row["type"]
+        name = str(payload["name"]).strip()[:120] if "name" in payload else row["name"]
+        summary = str(payload["summary"]).strip()[:500] if "summary" in payload else row["summary"]
+        prompt = (
+            str(payload["appearance_prompt"]).strip()[:2000]
+            if "appearance_prompt" in payload
+            else row["appearance_prompt"]
+        )
+        active_asset_id = (
+            str(payload["active_asset_id"]).strip()
+            if "active_asset_id" in payload
+            else row["active_asset_id"]
+        )
+        if "active_version_id" in payload and "active_asset_id" not in payload:
+            vrow = conn.execute(
+                "SELECT asset_id FROM studio_asset_versions WHERE id = ? AND studio_asset_id = ?",
+                (str(payload["active_version_id"]).strip(), studio_asset_id),
+            ).fetchone()
+            if vrow:
+                active_asset_id = str(vrow["asset_id"] or "")
+        cur_parent = (row["parent_id"] if "parent_id" in row.keys() else "") or ""
+        parent_id = str(payload["parent_id"]).strip() if "parent_id" in payload else cur_parent
+        if parent_id == studio_asset_id:
+            parent_id = ""
+        conn.execute(
+            """UPDATE studio_assets
+                  SET type = ?, name = ?, summary = ?, appearance_prompt = ?, active_asset_id = ?, parent_id = ?, updated_at = ?
+                WHERE id = ? AND project_id = ?""",
+            (kind or "character", name or row["name"], summary, prompt, active_asset_id, parent_id, now, studio_asset_id, project_id),
+        )
+        version_id = str(payload.get("version_id") or "").strip()
+        if version_id and ("state_label" in payload or "notes" in payload):
+            vcur = conn.execute(
+                "SELECT state_label, notes FROM studio_asset_versions WHERE id = ? AND studio_asset_id = ?",
+                (version_id, studio_asset_id),
+            ).fetchone()
+            if vcur:
+                sl = str(payload["state_label"]).strip()[:40] if "state_label" in payload else vcur["state_label"]
+                nt = str(payload["notes"]).strip()[:500] if "notes" in payload else vcur["notes"]
+                conn.execute(
+                    "UPDATE studio_asset_versions SET state_label = ?, notes = ? WHERE id = ?",
+                    (sl or "默认", nt, version_id),
+                )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return True
+
+
+def remove_studio_asset_version(project_id: str, studio_asset_id: str, version_id: str) -> bool:
+    """Remove one version from a project asset and promote the next newest version if active."""
+    now = _now()
+    with connect() as conn:
+        arow = conn.execute(
+            "SELECT active_asset_id FROM studio_assets WHERE id = ? AND project_id = ?",
+            (studio_asset_id, project_id),
+        ).fetchone()
+        if not arow:
+            return False
+        vrow = conn.execute(
+            "SELECT id, asset_id FROM studio_asset_versions WHERE id = ? AND studio_asset_id = ?",
+            (version_id, studio_asset_id),
+        ).fetchone()
+        if not vrow:
+            return False
+        conn.execute("DELETE FROM studio_asset_versions WHERE id = ?", (version_id,))
+        remaining = conn.execute(
+            "SELECT asset_id FROM studio_asset_versions WHERE studio_asset_id = ? ORDER BY created_at DESC LIMIT 1",
+            (studio_asset_id,),
+        ).fetchone()
+        next_aid = str(remaining["asset_id"]) if remaining else ""
+        if str(arow["active_asset_id"] or "") == str(vrow["asset_id"] or ""):
+            conn.execute(
+                "UPDATE studio_assets SET active_asset_id = ?, updated_at = ? WHERE id = ?",
+                (next_aid, now, studio_asset_id),
+            )
+        else:
+            conn.execute("UPDATE studio_assets SET updated_at = ? WHERE id = ?", (now, studio_asset_id))
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return True
+
+
+def merge_studio_assets(
+    project_id: str,
+    studio_asset_ids: list[str],
+    *,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """Merge multiple project assets into one multi-version project asset."""
+    clean_ids = list(dict.fromkeys(str(i or "").strip() for i in studio_asset_ids if str(i or "").strip()))
+    if len(clean_ids) < 2:
+        raise ValueError("need_at_least_two_assets")
+    now = _now()
+    with connect() as conn:
+        ph = ",".join("?" * len(clean_ids))
+        rows = {
+            r["id"]: dict(r)
+            for r in conn.execute(
+                f"SELECT * FROM studio_assets WHERE project_id = ? AND id IN ({ph})",
+                [project_id, *clean_ids],
+            ).fetchall()
+        }
+        ordered_rows = [rows[i] for i in clean_ids if i in rows]
+        if len(ordered_rows) < 2:
+            raise ValueError("need_at_least_two_assets")
+        primary = ordered_rows[0]
+        primary_id = str(primary["id"])
+        secondary_ids = [str(r["id"]) for r in ordered_rows[1:]]
+
+        existing_aids = {
+            str(r["asset_id"])
+            for r in conn.execute(
+                "SELECT asset_id FROM studio_asset_versions WHERE studio_asset_id = ?",
+                (primary_id,),
+            ).fetchall()
+            if r["asset_id"]
+        }
+        next_num = conn.execute(
+            "SELECT COUNT(*) AS c FROM studio_asset_versions WHERE studio_asset_id = ?",
+            (primary_id,),
+        ).fetchone()["c"]
+
+        for sec in ordered_rows[1:]:
+            sec_id = str(sec["id"])
+            sec_versions = conn.execute(
+                "SELECT * FROM studio_asset_versions WHERE studio_asset_id = ? ORDER BY created_at ASC",
+                (sec_id,),
+            ).fetchall()
+            if not sec_versions and sec.get("active_asset_id"):
+                sec_versions = [{"asset_id": sec["active_asset_id"], "state_label": sec["name"], "notes": ""}]
+            for sv in sec_versions:
+                aid = str(sv["asset_id"] or "").strip()
+                if not aid or aid in existing_aids:
+                    continue
+                next_num += 1
+                existing_aids.add(aid)
+                conn.execute(
+                    "INSERT INTO studio_asset_versions (id, studio_asset_id, state_label, version, asset_id, notes, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        _new_id("sav"),
+                        primary_id,
+                        str(sv["state_label"] or sec["name"] or "默认")[:40],
+                        f"v{next_num}",
+                        aid,
+                        str(sv["notes"] or "")[:500],
+                        now,
+                    ),
+                )
+            # Re-point shot_asset_refs from secondary asset to primary asset
+            for ref in conn.execute(
+                "SELECT shot_id, sort_order FROM shot_asset_refs WHERE studio_asset_id = ?",
+                (sec_id,),
+            ).fetchall():
+                conn.execute(
+                    "INSERT OR IGNORE INTO shot_asset_refs (shot_id, studio_asset_id, sort_order) VALUES (?, ?, ?)",
+                    (ref["shot_id"], primary_id, ref["sort_order"]),
+                )
+            conn.execute("DELETE FROM shot_asset_refs WHERE studio_asset_id = ?", (sec_id,))
+
+        sec_ph = ",".join("?" * len(secondary_ids))
+        conn.execute(
+            f"DELETE FROM studio_assets WHERE project_id = ? AND id IN ({sec_ph})",
+            [project_id, *secondary_ids],
+        )
+        new_name = str(name or "").strip()[:120] or primary["name"]
+        conn.execute(
+            "UPDATE studio_assets SET name = ?, updated_at = ? WHERE id = ?",
+            (new_name, now, primary_id),
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return {"id": primary_id, "merged": len(secondary_ids), "versions": next_num}
+
+
+def delete_cut(project_id: str, cut_id: str) -> bool:
+    now = _now()
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM cuts WHERE id = ? AND project_id = ?", (cut_id, project_id))
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            return True
+    return False
+
+
+_CUT_FILENAME_RE = re.compile(r"^v(\d+)(?:_(.+?))?$", re.IGNORECASE)
+_CUT_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+
+
+def parse_cut_filename(filename: str) -> dict[str, Any] | None:
+    """Parse ``vX[_note].ext`` cut filenames (e.g. ``v1.mp4``, ``v3_抖音古风bgm版.mp4``)."""
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0].strip()
+    if not stem:
+        return None
+    m = _CUT_FILENAME_RE.match(stem)
+    if not m:
+        return None
+    return {
+        "version": max(1, int(m.group(1))),
+        "note": str(m.group(2) or "").strip(),
+    }
+
+
+def _episode_cuts_dirs(
+    project_id: str,
+    episode_id: str,
+    *,
+    output_root: str | None = None,
+) -> tuple[str, list[str], dict[str, str]]:
+    """Return ``(canonical_cuts_dir, existing_cuts_dirs, meta)`` for an episode."""
+    with connect() as conn:
+        proj = conn.execute(
+            "SELECT id, title FROM projects WHERE id = ? AND lifecycle != 'archived'",
+            (project_id,),
+        ).fetchone()
+        if not proj:
+            raise KeyError("project_not_found")
+        ep = conn.execute(
+            "SELECT id, code, title FROM episodes WHERE id = ? AND project_id = ? AND lifecycle != 'archived'",
+            (episode_id, project_id),
+        ).fetchone()
+        if not ep:
+            raise KeyError("episode_not_found")
+
+    root = os.path.abspath(output_root or _common().output_dir())
+    projects_root = os.path.join(root, "Projects")
+    proj_title = str(proj["title"] or "")
+    ep_code = str(ep["code"] or "")
+    ep_title = str(ep["title"] or "")
+    ep_folder = (
+        ep_title
+        if (ep_code and ep_code in ep_title)
+        else (f"{ep_code}_{ep_title}" if ep_code and ep_title else (ep_title or ep_code))
+    )
+    canonical_ep_dir = os.path.join(
+        projects_root,
+        _safe_path_segment(proj_title, "Project"),
+        _safe_path_segment(ep_folder, "EP01"),
+    )
+    ep_dirs = _candidate_episode_dirs(projects_root, proj_title, ep_code, ep_title)
+    base_ep_dir = ep_dirs[0] if ep_dirs else canonical_ep_dir
+    canonical_cuts = os.path.join(base_ep_dir, "Cuts")
+    existing_cuts: list[str] = []
+    for d in ep_dirs:
+        cdir = os.path.join(d, "Cuts")
+        if os.path.isdir(cdir):
+            existing_cuts.append(cdir)
+    return canonical_cuts, existing_cuts, {"ep_code": ep_code, "ep_title": ep_title, "root": root}
+
+
+def reserve_episode_cut_path(
+    project_id: str,
+    episode_id: str,
+    *,
+    note: str = "",
+    ext: str = "mp4",
+    output_root: str | None = None,
+) -> tuple[str, str, str, str]:
+    """Reserve ``Output/Projects/<Project>/<Episode>/Cuts/vX[_note].mp4`` atomically."""
+    cuts_dir, existing_cuts, meta = _episode_cuts_dirs(project_id, episode_id, output_root=output_root)
+    os.makedirs(cuts_dir, exist_ok=True)
+    max_ver = 0
+    for d in ([cuts_dir] + [x for x in existing_cuts if x != cuts_dir]):
+        try:
+            for name in os.listdir(d):
+                parsed = parse_cut_filename(name)
+                if parsed:
+                    max_ver = max(max_ver, parsed["version"])
+        except OSError:
+            pass
+    with connect() as conn:
+        cnt = conn.execute(
+            "SELECT COUNT(*) FROM cuts WHERE project_id = ? AND episode_id = ?",
+            (project_id, episode_id),
+        ).fetchone()[0]
+        max_ver = max(max_ver, int(cnt or 0))
+
+    safe_note = _safe_path_segment(note, "") if str(note or "").strip() else ""
+    ver = max_ver + 1
+    while True:
+        stem = f"v{ver}_{safe_note}" if safe_note else f"v{ver}"
+        filename = f"{stem}.{ext}"
+        abs_path = os.path.join(cuts_dir, filename)
+        try:
+            fd = os.open(abs_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError:
+            ver += 1
+            continue
+        os.close(fd)
+        break
+
+    rel_subfolder = os.path.relpath(cuts_dir, meta["root"]).replace("\\", "/")
+    ep_code = meta["ep_code"]
+    cut_title = f"{ep_code} · {stem}" if ep_code else stem
+    return abs_path, filename, rel_subfolder, cut_title
+
+
+def sync_project_cuts_from_directory(
+    project_id: str,
+    *,
+    episode_id: str = "",
+    output_root: str | None = None,
+    asset_resolver: Any | None = None,
+) -> dict[str, Any]:
+    """Scan ``Output/Projects/<Project>/<Episode>/Cuts/`` for ``vX[_note].mp4`` and record new cuts."""
+    with connect() as conn:
+        proj = conn.execute(
+            "SELECT id, title FROM projects WHERE id = ? AND lifecycle != 'archived'",
+            (project_id,),
+        ).fetchone()
+        if not proj:
+            raise KeyError("project_not_found")
+        if episode_id:
+            eps = conn.execute(
+                "SELECT id, code, title FROM episodes WHERE project_id = ? AND id = ? AND lifecycle != 'archived'",
+                (project_id, episode_id),
+            ).fetchall()
+        else:
+            eps = conn.execute(
+                "SELECT id, code, title FROM episodes WHERE project_id = ? AND lifecycle != 'archived' ORDER BY sort_order ASC",
+                (project_id,),
+            ).fetchall()
+        existing_cuts = {
+            str(r["output_asset_id"])
+            for r in conn.execute(
+                "SELECT output_asset_id FROM cuts WHERE project_id = ? AND output_asset_id != ''",
+                (project_id,),
+            ).fetchall()
+        }
+
+    resolver = asset_resolver or _find_or_register_asset_id
+    scanned = 0
+    imported = 0
+    skipped_existing = 0
+    seen_files: set[str] = set()
+
+    for ep in eps:
+        ep_id = str(ep["id"])
+        ep_code = str(ep["code"] or "")
+        _canon, cuts_dirs, _meta = _episode_cuts_dirs(project_id, ep_id, output_root=output_root)
+        items: list[tuple[int, str, str, str]] = []
+        for cdir in cuts_dirs:
+            try:
+                names = sorted(os.listdir(cdir))
+            except OSError:
+                continue
+            for name in names:
+                full = os.path.join(cdir, name)
+                fkey = os.path.normcase(os.path.abspath(full))
+                if fkey in seen_files or not os.path.isfile(full):
+                    continue
+                if os.path.splitext(name)[1].lower() not in _CUT_VIDEO_EXTS:
+                    continue
+                parsed = parse_cut_filename(name)
+                if not parsed:
+                    continue
+                seen_files.add(fkey)
+                items.append((parsed["version"], parsed["note"], name, full))
+        items.sort(key=lambda t: (t[0], t[2].lower()))
+        for ver, note, _name, full in items:
+            scanned += 1
+            aid = str(resolver(full) or "").strip()
+            if not aid:
+                continue
+            if aid in existing_cuts:
+                skipped_existing += 1
+                continue
+            label = f"v{ver}" + (f" · {note}" if note else "")
+            cut_title = f"{ep_code} · {label}" if ep_code else label
+            record_cut(project_id, ep_id, cut_title, aid, 0.0)
+            existing_cuts.add(aid)
+            imported += 1
+
+    return {"ok": True, "scanned": scanned, "imported": imported, "skipped_existing": skipped_existing}
+
+
+_STUDIO_TYPE_LABELS = {
+    "character": "角色",
+    "scene": "场景",
+    "prop": "物品",
+    "style": "风格",
+    "bgm": "BGM",
+    "sfx": "音效",
+    "dialogue": "台词",
+    "voice_ref": "音色",
+}
+
+
+def list_studio_asset_choices(project_choice: str) -> list[str]:
+    """Formatted project asset choices for WaxaLoadProjectAsset node dropdowns."""
+    choices = ["<none>"]
+    project_id = parse_project_choice(project_choice)
+    if not project_id:
+        return choices
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT id, type, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived' "
+                "ORDER BY type ASC, created_at ASC",
+                (project_id,),
+            ).fetchall()
+        for r in rows:
+            t_lbl = _STUDIO_TYPE_LABELS.get(str(r["type"] or ""), str(r["type"] or "资产"))
+            choices.append(f"{t_lbl} · {r['name']} [{r['id']}]")
+    except Exception:  # noqa: BLE001
+        pass
+    return choices
+
+
+def resolve_studio_asset_media(project_choice: str, asset_choice: str) -> dict[str, Any]:
+    """Resolve a project asset choice string to its active media path and studio_asset_id."""
+    text = str(asset_choice or "").strip()
+    if not text or text == "<none>":
+        return {}
+    sa_id = ""
+    m = re.search(r"\[(sa_[a-f0-9]+)\]$", text)
+    if m:
+        sa_id = m.group(1)
+    else:
+        project_id = parse_project_choice(project_choice)
+        with connect() as conn:
+            if project_id:
+                row = conn.execute(
+                    "SELECT id FROM studio_assets WHERE project_id = ? AND (id = ? OR name = ?) AND lifecycle != 'archived' LIMIT 1",
+                    (project_id, text, text),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT id FROM studio_assets WHERE (id = ? OR name = ?) AND lifecycle != 'archived' LIMIT 1",
+                    (text, text),
+                ).fetchone()
+            if row:
+                sa_id = str(row["id"])
+    if not sa_id:
+        return {}
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM studio_assets WHERE id = ?", (sa_id,)).fetchone()
+    if not row:
+        return {}
+    aid = str(row["active_asset_id"] or "").strip()
+    media = resolve_media_map([aid]).get(aid, {}) if aid else {}
+    return {
+        "studio_asset_id": sa_id,
+        "project_id": str(row["project_id"]),
+        "type": str(row["type"]),
+        "name": str(row["name"]),
+        "asset_id": aid,
+        "media": media,
+    }
+
+
+def extract_project_asset_refs_from_prompt(prompt_graph: Any, project_id: str) -> list[str]:
+    """Extract referenced ``studio_asset_id`` values from a ComfyUI prompt workflow graph."""
+    if not isinstance(prompt_graph, dict) or not project_id:
+        return []
+    found: list[str] = []
+    candidate_filenames: list[str] = []
+    for node in prompt_graph.values():
+        if not isinstance(node, dict):
+            continue
+        cls = str(node.get("class_type") or "")
+        inputs = node.get("inputs") or {}
+        if not isinstance(inputs, dict):
+            continue
+        if cls == "WaxaLoadProjectAsset":
+            raw = str(inputs.get("asset") or inputs.get("studio_asset_id") or "").strip()
+            m = re.search(r"\[(sa_[a-f0-9]+)\]$", raw)
+            if m:
+                found.append(m.group(1))
+            elif raw.startswith("sa_"):
+                found.append(raw)
+        elif cls in {"LoadImage", "LoadImageMask", "LoadAudio", "VHS_LoadAudio", "VHS_LoadAudioUpload"}:
+            fn = str(inputs.get("image") or inputs.get("audio") or inputs.get("audio_file") or "").strip()
+            if fn:
+                candidate_filenames.append(os.path.basename(fn).lower())
+
+    if candidate_filenames:
+        with connect() as conn:
+            sa_rows = conn.execute(
+                "SELECT id, active_asset_id FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived'",
+                (project_id,),
+            ).fetchall()
+            sav_rows = conn.execute(
+                "SELECT sav.studio_asset_id, sav.asset_id FROM studio_asset_versions sav "
+                "JOIN studio_assets sa ON sa.id = sav.studio_asset_id "
+                "WHERE sa.project_id = ? AND sa.lifecycle != 'archived'",
+                (project_id,),
+            ).fetchall()
+        aid_to_sa: dict[str, str] = {}
+        for r in sav_rows:
+            if r["asset_id"]:
+                aid_to_sa.setdefault(str(r["asset_id"]), str(r["studio_asset_id"]))
+        for r in sa_rows:
+            if r["active_asset_id"]:
+                aid_to_sa.setdefault(str(r["active_asset_id"]), str(r["id"]))
+        media_map = resolve_media_map(list(aid_to_sa.keys()))
+        name_to_sa: dict[str, str] = {}
+        for aid, m in media_map.items():
+            p = str(m.get("path") or "")
+            if p:
+                name_to_sa[os.path.basename(p).lower()] = aid_to_sa[aid]
+        for fn in candidate_filenames:
+            sa_id = name_to_sa.get(fn)
+            if sa_id:
+                found.append(sa_id)
+
+    return list(dict.fromkeys(found))
 
 
 # ------------------------------------------------------------------ node integration helpers
@@ -1547,6 +2302,8 @@ def resolve_node_save_target(
         insert_after_shot_id: str | None = None
         insert_before_shot_id: str | None = None
         version_num = 1
+        pad_empty_count = 0
+        pad_empty_scenes: list[str] = []
 
         if not act_raw and not scene_raw and not clip_raw:
             if active_shots:
@@ -1577,6 +2334,14 @@ def resolve_node_save_target(
                 scene_label = (act_shots[-1]["scene"] or "SCN 1") if act_shots else "SCN 1"
 
             matching = [s for s in act_shots if (s["scene"] or "SCN 1") == scene_label]
+            if not matching and scene_raw:
+                target_scene_num = _parse_scene_num(scene_label) or 1
+                max_scene_num = max(
+                    (_parse_scene_num(s["scene"] or "SCN 1") or 1 for s in act_shots),
+                    default=0,
+                )
+                if target_scene_num > max_scene_num + 1:
+                    pad_empty_scenes = [f"SCN {n}" for n in range(max_scene_num + 1, target_scene_num)]
             m_clip = re.search(r"(\d+)", clip_raw) if clip_raw else None
             clip_pos = max(1, int(m_clip.group(1))) if m_clip else None
 
@@ -1598,6 +2363,8 @@ def resolve_node_save_target(
                     version_num = int(cnt) + 1
             else:
                 clip_num = clip_pos if clip_pos is not None else (len(matching) + 1)
+                if clip_pos is not None and clip_pos > len(matching):
+                    pad_empty_count = clip_pos - len(matching) - 1
                 if matching:
                     insert_after_shot_id = matching[-1]["id"]
                 elif act_shots:
@@ -1640,6 +2407,8 @@ def resolve_node_save_target(
         "target_shot_id": target_shot_id,
         "insert_after_shot_id": insert_after_shot_id,
         "insert_before_shot_id": insert_before_shot_id,
+        "pad_empty_count": pad_empty_count,
+        "pad_empty_scenes": pad_empty_scenes,
         "title": clean_title,
         "rel_dir": rel_dir,
         "filename_stem": stem,
@@ -1686,14 +2455,24 @@ def attach_node_saved_asset(
     asset_id: str,
     *,
     workflow_name: str = "",
+    asset_refs: list[str] | None = None,
 ) -> dict[str, Any]:
     """Attach a saved asset to the pre-resolved project/episode/act/scene/clip target."""
     if not target.get("linked") or not asset_id:
         return {"attached": False, "reason": "no_project_or_asset"}
 
+    resolve_media_map([asset_id])
     project_id = str(target["project_id"])
     episode_id = str(target["episode_id"])
     now = _now()
+    clean_refs = list(dict.fromkeys(str(r).strip() for r in (asset_refs or []) if str(r or "").strip()))
+
+    def _save_refs(conn: sqlite3.Connection, sid: str) -> None:
+        for idx, ref_id in enumerate(clean_refs):
+            conn.execute(
+                "INSERT OR IGNORE INTO shot_asset_refs (shot_id, studio_asset_id, sort_order) VALUES (?, ?, ?)",
+                (sid, ref_id, idx),
+            )
 
     target_shot_id = target.get("target_shot_id")
     if target_shot_id:
@@ -1702,13 +2481,45 @@ def attach_node_saved_asset(
             if target.get("title"):
                 row = conn.execute("SELECT title FROM shots WHERE id = ?", (target_shot_id,)).fetchone()
                 cur_title = str(row["title"] or "") if row else ""
-                if not cur_title or cur_title.startswith(("Clip ", "镜头 ", "ComfyUI")):
+                if not cur_title or cur_title.startswith(("Clip ", "镜头 ", "ComfyUI", "空镜")):
                     conn.execute(
                         "UPDATE shots SET title = ?, updated_at = ? WHERE id = ?",
                         (str(target["title"])[:120], now, target_shot_id),
                     )
+            if clean_refs:
+                _save_refs(conn, str(target_shot_id))
             conn.execute("UPDATE episodes SET updated_at = ? WHERE id = ?", (now, episode_id))
         return {"attached": True, "project_id": project_id, "episode_id": episode_id, "shot_id": target_shot_id, **res}
+
+    pad_empty_scenes = [str(s) for s in (target.get("pad_empty_scenes") or []) if str(s or "").strip()]
+    pad_scene_ids: list[str] = []
+    for scn_label in pad_empty_scenes:
+        pad_scn_shot = create_shot(
+            project_id,
+            episode_id,
+            {
+                "act": target.get("act_label") or "第一幕",
+                "scene": scn_label,
+                "title": "空镜",
+                "asset_id": "",
+            },
+        )
+        pad_scene_ids.append(str(pad_scn_shot["id"]))
+
+    pad_empty_count = max(0, int(target.get("pad_empty_count") or 0))
+    pad_ids: list[str] = []
+    for _ in range(pad_empty_count):
+        pad_shot = create_shot(
+            project_id,
+            episode_id,
+            {
+                "act": target.get("act_label") or "第一幕",
+                "scene": target.get("scene_label") or "SCN 1",
+                "title": "空镜",
+                "asset_id": "",
+            },
+        )
+        pad_ids.append(str(pad_shot["id"]))
 
     shot_title = str(target.get("title") or "").strip() or f"Clip {target.get('clip_num', 1)}"
     created = create_shot(
@@ -1722,6 +2533,8 @@ def attach_node_saved_asset(
         },
     )
     new_sid = str(created["id"])
+    inserted_ids = [*pad_scene_ids, *pad_ids, new_sid]
+    inserted_set = set(inserted_ids)
     insert_after = target.get("insert_after_shot_id")
     insert_before = target.get("insert_before_shot_id")
     with connect() as conn:
@@ -1733,17 +2546,19 @@ def attach_node_saved_asset(
                 (project_id, episode_id),
             ).fetchall()
         ]
-        pool = [r["id"] for r in active_rows if r["id"] != new_sid]
+        pool = [r["id"] for r in active_rows if r["id"] not in inserted_set]
         if insert_before and insert_before in pool:
             idx = pool.index(insert_before)
-            ordered = pool[:idx] + [new_sid] + pool[idx:]
+            ordered = pool[:idx] + inserted_ids + pool[idx:]
         elif insert_after and insert_after in pool:
             idx = pool.index(insert_after) + 1
-            ordered = pool[:idx] + [new_sid] + pool[idx:]
+            ordered = pool[:idx] + inserted_ids + pool[idx:]
         else:
-            ordered = pool + [new_sid]
+            ordered = pool + inserted_ids
         for order, sid in enumerate(ordered, start=1):
             conn.execute("UPDATE shots SET timeline_order = ?, updated_at = ? WHERE id = ?", (order, now, sid))
+        if clean_refs:
+            _save_refs(conn, new_sid)
         conn.execute("UPDATE episodes SET updated_at = ? WHERE id = ?", (now, episode_id))
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
 
@@ -1838,33 +2653,73 @@ def record_cut(project_id: str, episode_id: str | None, title: str, asset_id: st
 
 
 def _sibling_asset_ids_by_path(asset_id: str) -> list[str]:
-    """Return [asset_id, ...siblings sharing the same disk path] so retired pre-job rows still match."""
+    """Return [asset_id, ...siblings sharing the same disk path] so retired/pruned rows still match."""
     aid = str(asset_id or "").strip()
     if not aid:
         return []
     ids = [aid]
+    target_path = ""
+    db_path_str = ""
     try:
         db_path_str = _common().assets_db_path()
-        if not os.path.exists(db_path_str):
-            return ids
-        con = sqlite3.connect(f"file:{db_path_str}?mode=ro", uri=True, timeout=10)
+        if os.path.exists(db_path_str):
+            con = sqlite3.connect(f"file:{db_path_str}?mode=ro", uri=True, timeout=10)
+            try:
+                row = con.execute(
+                    "SELECT ac.path FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id = ?",
+                    (aid,),
+                ).fetchone()
+                if row and row[0]:
+                    target_path = str(row[0])
+                    for r in con.execute(
+                        "SELECT a.id FROM assets a JOIN asset_contents ac ON ac.id = a.content_id "
+                        "WHERE ac.path = ? OR LOWER(ac.path) = LOWER(?)",
+                        (target_path, target_path),
+                    ).fetchall():
+                        sid = str(r[0] or "").strip()
+                        if sid and sid not in ids:
+                            ids.append(sid)
+            finally:
+                con.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        with connect() as conn:
+            if not target_path:
+                prow = conn.execute(
+                    "SELECT path FROM asset_paths WHERE asset_id = ? LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                if prow and prow["path"]:
+                    target_path = str(prow["path"])
+            if target_path:
+                for r in conn.execute(
+                    "SELECT asset_id FROM asset_paths WHERE path = ? OR LOWER(path) = LOWER(?)",
+                    (target_path, target_path),
+                ).fetchall():
+                    sid = str(r["asset_id"] or "").strip()
+                    if sid and sid not in ids:
+                        ids.append(sid)
+    except Exception:  # noqa: BLE001
+        pass
+
+    if target_path and db_path_str and os.path.exists(db_path_str):
         try:
-            row = con.execute(
-                "SELECT ac.path FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id = ?",
-                (aid,),
-            ).fetchone()
-            if row and row[0]:
+            con = sqlite3.connect(f"file:{db_path_str}?mode=ro", uri=True, timeout=10)
+            try:
                 for r in con.execute(
-                    "SELECT a.id FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE ac.path = ?",
-                    (row[0],),
+                    "SELECT a.id FROM assets a JOIN asset_contents ac ON ac.id = a.content_id "
+                    "WHERE ac.path = ? OR LOWER(ac.path) = LOWER(?)",
+                    (target_path, target_path),
                 ).fetchall():
                     sid = str(r[0] or "").strip()
                     if sid and sid not in ids:
                         ids.append(sid)
-        finally:
-            con.close()
-    except Exception:  # noqa: BLE001
-        pass
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001
+            pass
     return ids
 
 
@@ -1930,3 +2785,676 @@ def projects_for_asset(asset_id: str) -> list[dict[str, Any]]:
         elif detail and detail not in entry["refs"]:
             entry["refs"].append(detail)
     return list(by_project.values())
+
+
+# ------------------------------------------------------------------ directory sync
+
+
+_CLIP_FILENAME_RE = re.compile(
+    r"^act(\d+)_scn(\d+)_clip(\d+)(?:_(.+?))?_v(\d+)(?:_\d+)?$",
+    re.IGNORECASE,
+)
+
+_SYNC_MEDIA_EXTS = {
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif",
+    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi",
+    ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac",
+}
+
+_SYNC_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+}
+
+
+def parse_project_clip_filename(filename: str) -> dict[str, Any] | None:
+    """Parse ``actXX_scnXX_clipXXX[_title]_vX[_N].ext`` (case-insensitive)."""
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0].strip()
+    if not stem:
+        return None
+    match = _CLIP_FILENAME_RE.match(stem)
+    if not match:
+        return None
+    act_num = max(1, int(match.group(1)))
+    scene_num = max(1, int(match.group(2)))
+    clip_num = max(1, int(match.group(3)))
+    title = str(match.group(4) or "").strip()
+    version_num = max(1, int(match.group(5)))
+    return {
+        "act_num": act_num,
+        "scene_num": scene_num,
+        "clip_num": clip_num,
+        "title": title,
+        "version_num": version_num,
+    }
+
+
+def _find_or_register_asset_id(file_path: str) -> str:
+    """Look up an asset_id in ComfyUI's assets DB by path, or register it in place."""
+    abs_path = os.path.abspath(file_path)
+    db_path = _common().assets_db_path()
+    if os.path.exists(db_path):
+        try:
+            con = _common().open_assets_ro(db_path)
+            try:
+                row = con.execute(
+                    "SELECT a.id FROM assets a "
+                    "JOIN asset_contents ac ON ac.id = a.content_id "
+                    "WHERE ac.path = ? OR LOWER(ac.path) = LOWER(?) LIMIT 1",
+                    (abs_path, abs_path),
+                ).fetchone()
+                if row and row[0]:
+                    return str(row[0])
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        from app.assets.services.ingest import register_file_in_place
+
+        ext = os.path.splitext(abs_path)[1].lower()
+        mime = _SYNC_MIME_BY_EXT.get(ext, "application/octet-stream")
+        result = register_file_in_place(abs_path, os.path.basename(abs_path), ["output"], mime)
+        raw_id = getattr(getattr(result, "ref", None), "id", None) or getattr(
+            getattr(result, "asset", None), "id", None
+        )
+        if raw_id:
+            asset_id = str(raw_id)
+            _common().strip_upload_tag(asset_id)
+            return asset_id
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _candidate_episode_dirs(
+    projects_root: str,
+    project_title: str,
+    ep_code: str,
+    ep_title: str,
+) -> list[str]:
+    """Return existing directories under ``Projects/<project>/`` matching this episode."""
+    if not os.path.isdir(projects_root):
+        return []
+
+    proj_candidates = [
+        _safe_path_segment(project_title, "Project"),
+        project_title.strip(),
+    ]
+    proj_dirs: list[str] = []
+    seen_proj: set[str] = set()
+    for name in proj_candidates:
+        if not name:
+            continue
+        pdir = os.path.join(projects_root, name)
+        key = os.path.normcase(os.path.abspath(pdir))
+        if key not in seen_proj and os.path.isdir(pdir):
+            seen_proj.add(key)
+            proj_dirs.append(pdir)
+
+    if not proj_dirs:
+        return []
+
+    ep_folder = (
+        ep_title
+        if (ep_code and ep_code in ep_title)
+        else (f"{ep_code}_{ep_title}" if ep_code and ep_title else (ep_title or ep_code))
+    )
+    ep_names = {
+        n.lower()
+        for n in (
+            _safe_path_segment(ep_folder, "EP01"),
+            _safe_path_segment(ep_title, ""),
+            _safe_path_segment(ep_code, ""),
+            ep_folder.strip(),
+            ep_title.strip(),
+            ep_code.strip(),
+        )
+        if n
+    }
+    code_lower = ep_code.strip().lower()
+
+    matched: list[str] = []
+    seen_ep: set[str] = set()
+    for pdir in proj_dirs:
+        try:
+            entries = sorted(os.listdir(pdir))
+        except OSError:
+            continue
+        for entry in entries:
+            full = os.path.join(pdir, entry)
+            if not os.path.isdir(full):
+                continue
+            low = entry.lower()
+            is_match = low in ep_names or (
+                bool(code_lower)
+                and (
+                    low == code_lower
+                    or low.startswith(f"{code_lower}_")
+                    or low.startswith(f"{code_lower} ")
+                    or low.startswith(f"{code_lower}.")
+                )
+            )
+            if is_match:
+                key = os.path.normcase(os.path.abspath(full))
+                if key not in seen_ep:
+                    seen_ep.add(key)
+                    matched.append(full)
+    return matched
+
+
+def sync_episode_from_directory(
+    project_id: str,
+    episode_id: str,
+    *,
+    output_root: str | None = None,
+    asset_resolver: Any | None = None,
+) -> dict[str, Any]:
+    """Scan ``Output/Projects/<project>/<episode>/`` and attach matching clips."""
+    with connect() as conn:
+        proj = conn.execute(
+            "SELECT id, title FROM projects WHERE id = ? AND lifecycle != 'archived'",
+            (project_id,),
+        ).fetchone()
+        if not proj:
+            raise KeyError("project_not_found")
+        ep = conn.execute(
+            "SELECT id, code, title FROM episodes WHERE id = ? AND project_id = ? AND lifecycle != 'archived'",
+            (episode_id, project_id),
+        ).fetchone()
+        if not ep:
+            raise KeyError("episode_not_found")
+        existing_rows = conn.execute(
+            "SELECT s.asset_id AS a1, sv.asset_id AS a2 FROM shots s "
+            "LEFT JOIN shot_versions sv ON sv.shot_id = s.id "
+            "WHERE s.project_id = ? AND s.episode_id = ? AND s.lifecycle != 'archived'",
+            (project_id, episode_id),
+        ).fetchall()
+
+    existing_asset_ids: set[str] = set()
+    for r in existing_rows:
+        if r["a1"]:
+            existing_asset_ids.add(str(r["a1"]))
+        if r["a2"]:
+            existing_asset_ids.add(str(r["a2"]))
+
+    root = os.path.abspath(output_root or _common().output_dir())
+    projects_root = os.path.join(root, "Projects")
+    dirs = _candidate_episode_dirs(
+        projects_root,
+        str(proj["title"] or ""),
+        str(ep["code"] or ""),
+        str(ep["title"] or ""),
+    )
+
+    resolver = asset_resolver or _find_or_register_asset_id
+    parsed_items: list[tuple[tuple[int, int, int, int, str], str, dict[str, Any]]] = []
+    skipped_unmatched = 0
+
+    for d in dirs:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
+            full = os.path.join(d, name)
+            if not os.path.isfile(full):
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in _SYNC_MEDIA_EXTS:
+                continue
+            parsed = parse_project_clip_filename(name)
+            if not parsed:
+                skipped_unmatched += 1
+                continue
+            sort_key = (
+                parsed["act_num"],
+                parsed["scene_num"],
+                parsed["clip_num"],
+                parsed["version_num"],
+                name.lower(),
+            )
+            parsed_items.append((sort_key, full, parsed))
+
+    parsed_items.sort(key=lambda item: item[0])
+
+    imported = 0
+    skipped_existing = 0
+    skipped_unregistered = 0
+    for _sort_key, full, parsed in parsed_items:
+        asset_id = str(resolver(full) or "").strip()
+        if not asset_id:
+            skipped_unregistered += 1
+            continue
+        if asset_id in existing_asset_ids:
+            skipped_existing += 1
+            continue
+        target = resolve_node_save_target(
+            project_id,
+            episode_choice=episode_id,
+            act=str(parsed["act_num"]),
+            scene=str(parsed["scene_num"]),
+            clip=str(parsed["clip_num"]),
+            clip_mode="update",
+            title=parsed["title"],
+        )
+        attach_node_saved_asset(target, asset_id)
+        existing_asset_ids.add(asset_id)
+        imported += 1
+
+    return {
+        "ok": True,
+        "dirs": dirs,
+        "scanned": len(parsed_items),
+        "imported": imported,
+        "skipped_existing": skipped_existing,
+        "skipped_unmatched": skipped_unmatched,
+        "skipped_unregistered": skipped_unregistered,
+    }
+
+
+def _count_asset_references(conn: sqlite3.Connection, asset_id: str) -> int:
+    """Count total active references to ``asset_id`` across projects, shots, studio assets, and cuts."""
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return 0
+    total = 0
+    queries = (
+        "SELECT COUNT(*) FROM shots WHERE lifecycle != 'archived' AND asset_id = ?",
+        "SELECT COUNT(*) FROM shot_versions sv JOIN shots s ON s.id = sv.shot_id "
+        "WHERE s.lifecycle != 'archived' AND sv.asset_id = ?",
+        "SELECT COUNT(*) FROM studio_assets WHERE lifecycle != 'archived' AND active_asset_id = ?",
+        "SELECT COUNT(*) FROM studio_asset_versions sav JOIN studio_assets sa ON sa.id = sav.studio_asset_id "
+        "WHERE sa.lifecycle != 'archived' AND sav.asset_id = ?",
+        "SELECT COUNT(*) FROM cuts WHERE output_asset_id = ?",
+        "SELECT COUNT(*) FROM projects WHERE lifecycle != 'archived' AND cover_asset_id = ?",
+    )
+    for sql in queries:
+        row = conn.execute(sql, (aid,)).fetchone()
+        if row:
+            total += int(row[0] or 0)
+    # A shot's active asset_id is also stored in shot_versions; count distinct logical usages
+    # by subtracting 1 when both shots.asset_id and shot_versions.asset_id point to the same shot.
+    overlap = conn.execute(
+        "SELECT COUNT(*) FROM shots s JOIN shot_versions sv ON sv.shot_id = s.id "
+        "WHERE s.lifecycle != 'archived' AND s.asset_id = ? AND sv.asset_id = ?",
+        (aid, aid),
+    ).fetchone()
+    if overlap:
+        total = max(0, total - int(overlap[0] or 0))
+    return total
+
+
+def _unique_dest_path(target_dir: str, stem: str, ext: str) -> str:
+    candidate = os.path.join(target_dir, f"{stem}{ext}")
+    if not os.path.exists(candidate):
+        return candidate
+    idx = 1
+    while True:
+        candidate = os.path.join(target_dir, f"{stem}_{idx}{ext}")
+        if not os.path.exists(candidate):
+            return candidate
+        idx += 1
+
+
+def _default_reconcile_move(old_path: str, new_path: str, copy_only: bool) -> str:
+    """Move or copy ``old_path`` -> ``new_path`` and sync ComfyUI's asset DB. Returns resulting asset_id."""
+    import shutil
+
+    os.makedirs(os.path.dirname(new_path), exist_ok=True)
+    if copy_only:
+        shutil.copy2(old_path, new_path)
+        return _find_or_register_asset_id(new_path)
+
+    shutil.move(old_path, new_path)
+    try:
+        try:
+            from .organize import _reseed_output, _retarget_content
+        except ImportError:
+            from organize import _reseed_output, _retarget_content  # type: ignore[no-redef]
+        if not _retarget_content(old_path, new_path):
+            _reseed_output()
+    except Exception:  # noqa: BLE001
+        pass
+    return _find_or_register_asset_id(new_path)
+
+
+def reconcile_episode(
+    project_id: str,
+    episode_id: str,
+    *,
+    dry_run: bool = True,
+    import_matched: bool = True,
+    migrate_shots: bool = True,
+    copy_shared: bool = False,
+    archive_unmatched: bool = True,
+    output_root: str | None = None,
+    asset_resolver: Any | None = None,
+    file_mover: Any | None = None,
+) -> dict[str, Any]:
+    """Preview (dry_run=True) or execute 3-way directory reconciliation for an episode."""
+    with connect() as conn:
+        proj = conn.execute(
+            "SELECT id, title FROM projects WHERE id = ? AND lifecycle != 'archived'",
+            (project_id,),
+        ).fetchone()
+        if not proj:
+            raise KeyError("project_not_found")
+        ep = conn.execute(
+            "SELECT id, code, title FROM episodes WHERE id = ? AND project_id = ? AND lifecycle != 'archived'",
+            (episode_id, project_id),
+        ).fetchone()
+        if not ep:
+            raise KeyError("episode_not_found")
+
+        all_ep_shots = conn.execute(
+            "SELECT s.id, s.act, s.scene, s.title, s.asset_id, s.lifecycle "
+            "FROM shots s WHERE s.project_id = ? AND s.episode_id = ? "
+            "ORDER BY s.timeline_order ASC, s.created_at ASC",
+            (project_id, episode_id),
+        ).fetchall()
+        version_rows = conn.execute(
+            "SELECT sv.id, sv.shot_id, sv.version, sv.asset_id "
+            "FROM shot_versions sv JOIN shots s ON s.id = sv.shot_id "
+            "WHERE s.project_id = ? AND s.episode_id = ? "
+            "ORDER BY sv.created_at ASC",
+            (project_id, episode_id),
+        ).fetchall()
+        cut_rows = conn.execute(
+            "SELECT output_asset_id FROM cuts WHERE project_id = ? AND episode_id = ? AND output_asset_id != ''",
+            (project_id, episode_id),
+        ).fetchall()
+
+    existing_asset_ids: set[str] = set()
+    for s in all_ep_shots:
+        if s["asset_id"]:
+            existing_asset_ids.add(str(s["asset_id"]))
+    versions_by_shot: dict[str, list[dict[str, Any]]] = {}
+    for v in version_rows:
+        if v["asset_id"]:
+            existing_asset_ids.add(str(v["asset_id"]))
+        versions_by_shot.setdefault(str(v["shot_id"]), []).append(dict(v))
+    cut_asset_ids = {str(r["output_asset_id"]) for r in cut_rows if r["output_asset_id"]}
+
+    root = os.path.abspath(output_root or _common().output_dir())
+    projects_root = os.path.join(root, "Projects")
+    ep_code = str(ep["code"] or "")
+    ep_title = str(ep["title"] or "")
+    proj_title = str(proj["title"] or "")
+    ep_folder = (
+        ep_title
+        if (ep_code and ep_code in ep_title)
+        else (f"{ep_code}_{ep_title}" if ep_code and ep_title else (ep_title or ep_code))
+    )
+    canonical_dir = os.path.join(
+        projects_root,
+        _safe_path_segment(proj_title, "Project"),
+        _safe_path_segment(ep_folder, "EP01"),
+    )
+    dirs = _candidate_episode_dirs(projects_root, proj_title, ep_code, ep_title)
+    target_dir = dirs[0] if dirs else canonical_dir
+
+    resolver = asset_resolver or _find_or_register_asset_id
+    mover = file_mover or _default_reconcile_move
+
+    to_import: list[dict[str, Any]] = []
+    to_archive: list[dict[str, Any]] = []
+
+    for d in dirs:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
+            full = os.path.join(d, name)
+            if not os.path.isfile(full):
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in _SYNC_MEDIA_EXTS:
+                continue
+            parsed = parse_project_clip_filename(name)
+            asset_id = str(resolver(full) or "").strip()
+            if parsed:
+                if asset_id and asset_id in existing_asset_ids:
+                    continue
+                to_import.append({
+                    "path": full,
+                    "filename": name,
+                    "asset_id": asset_id,
+                    **parsed,
+                })
+            else:
+                if asset_id and (asset_id in existing_asset_ids or asset_id in cut_asset_ids):
+                    continue
+                to_archive.append({
+                    "path": full,
+                    "filename": name,
+                    "asset_id": asset_id,
+                })
+
+    to_import.sort(
+        key=lambda item: (
+            item["act_num"],
+            item["scene_num"],
+            item["clip_num"],
+            item["version_num"],
+            item["filename"].lower(),
+        )
+    )
+
+    # Plan migrations for active shots whose files are outside target_dir (within output_root)
+    active_shots = [dict(s) for s in all_ep_shots if s["lifecycle"] != "archived"]
+    all_shot_aids = list(
+        dict.fromkeys(
+            [str(s["asset_id"]) for s in active_shots if s["asset_id"]]
+            + [str(v["asset_id"]) for s in active_shots for v in versions_by_shot.get(str(s["id"]), []) if v["asset_id"]]
+        )
+    )
+    media_map = resolve_media_map(all_shot_aids)
+    root_prefix = os.path.normcase(root.rstrip("\\/") + os.sep)
+    target_norm = os.path.normcase(os.path.abspath(target_dir))
+
+    to_migrate: list[dict[str, Any]] = []
+    shared_skips: list[dict[str, Any]] = []
+    already_organized = 0
+
+    scene_counters: dict[tuple[str, str], int] = {}
+    seen_migrate_aids: set[str] = set()
+    with connect() as conn:
+        for s in active_shots:
+            act_label = str(s["act"] or "第一幕")
+            scene_label = str(s["scene"] or "SCN 1")
+            key = (act_label, scene_label)
+            scene_counters[key] = scene_counters.get(key, 0) + 1
+            clip_num = scene_counters[key]
+            act_num = _parse_act_num(act_label) or 1
+            scene_num = _parse_scene_num(scene_label) or 1
+            raw_title = str(s["title"] or "").strip()
+            safe_title = (
+                _safe_path_segment(raw_title, "")
+                if raw_title and not raw_title.startswith(("Clip ", "镜头 ", "ComfyUI", "空镜"))
+                else ""
+            )
+
+            s_versions = versions_by_shot.get(str(s["id"]), [])
+            if not s_versions and s["asset_id"]:
+                s_versions = [{"id": "", "shot_id": s["id"], "version": "v1", "asset_id": s["asset_id"]}]
+
+            for idx_v, v in enumerate(s_versions, start=1):
+                aid = str(v.get("asset_id") or "").strip()
+                if not aid:
+                    continue
+                src_path = str((media_map.get(aid) or {}).get("path") or "")
+                if not src_path or not os.path.isfile(src_path):
+                    continue
+                src_abs = os.path.abspath(src_path)
+                if not os.path.normcase(src_abs).startswith(root_prefix):
+                    continue
+                ver_label = str(v.get("version") or f"v{idx_v}").strip() or f"v{idx_v}"
+                ext = os.path.splitext(src_abs)[1].lower()
+                stem = f"Act{act_num:02d}_Scn{scene_num:02d}_Clip{clip_num:03d}"
+                if safe_title:
+                    stem += f"_{safe_title}"
+                stem += f"_{ver_label}"
+
+                in_target_dir = os.path.normcase(os.path.dirname(src_abs)) == target_norm
+                cur_stem = os.path.splitext(os.path.basename(src_abs))[0]
+                if in_target_dir and (cur_stem.lower() == stem.lower() or cur_stem.lower().startswith(stem.lower() + "_")):
+                    already_organized += 1
+                    continue
+
+                ref_count = _count_asset_references(conn, aid)
+                is_shared = ref_count > 1 or aid in seen_migrate_aids
+                seen_migrate_aids.add(aid)
+
+                entry = {
+                    "shot_id": str(s["id"]),
+                    "version_id": str(v.get("id") or ""),
+                    "is_active_version": aid == str(s["asset_id"] or ""),
+                    "asset_id": aid,
+                    "src_path": src_abs,
+                    "src_name": os.path.basename(src_abs),
+                    "target_dir": target_dir,
+                    "target_stem": stem,
+                    "ext": ext,
+                    "shared": is_shared,
+                    "ref_count": ref_count,
+                    "action": "copy" if (is_shared and copy_shared) else ("skip_shared" if is_shared else "move"),
+                }
+                if is_shared and not copy_shared:
+                    shared_skips.append(entry)
+                else:
+                    to_migrate.append(entry)
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "dry_run": dry_run,
+        "target_dir": target_dir,
+        "dirs": dirs,
+        "plan": {
+            "to_import": to_import,
+            "to_migrate": to_migrate,
+            "shared_skips": shared_skips,
+            "to_archive": to_archive,
+            "already_organized": already_organized,
+        },
+        "summary": {
+            "import_count": len(to_import),
+            "migrate_count": sum(1 for m in to_migrate if m["action"] == "move"),
+            "copy_count": sum(1 for m in to_migrate if m["action"] == "copy"),
+            "shared_skip_count": len(shared_skips),
+            "archive_count": len(to_archive),
+            "already_organized": already_organized,
+        },
+        "executed": {
+            "imported": 0,
+            "migrated": 0,
+            "copied": 0,
+            "archived": 0,
+            "errors": [],
+        },
+    }
+    if dry_run:
+        return result
+
+    errors: list[str] = []
+
+    # 1. Import matched files from directory first
+    if import_matched:
+        for item in to_import:
+            aid = item["asset_id"] or str(resolver(item["path"]) or "").strip()
+            if not aid or aid in existing_asset_ids:
+                continue
+            try:
+                target = resolve_node_save_target(
+                    project_id,
+                    episode_choice=episode_id,
+                    act=str(item["act_num"]),
+                    scene=str(item["scene_num"]),
+                    clip=str(item["clip_num"]),
+                    clip_mode="update",
+                    title=item["title"],
+                )
+                attach_node_saved_asset(target, aid)
+                existing_asset_ids.add(aid)
+                result["executed"]["imported"] += 1
+            except Exception as err:  # noqa: BLE001
+                errors.append(f"import {item['filename']}: {err}")
+
+    # 2. Migrate / copy existing timeline files into target_dir
+    if migrate_shots:
+        for m in to_migrate:
+            src_abs = m["src_path"]
+            if not os.path.isfile(src_abs):
+                continue
+            dest_path = _unique_dest_path(m["target_dir"], m["target_stem"], m["ext"])
+            is_copy = m["action"] == "copy"
+            try:
+                new_aid = str(mover(src_abs, dest_path, is_copy) or "").strip()
+                if is_copy and new_aid:
+                    with connect() as conn:
+                        now = _now()
+                        if m["version_id"]:
+                            conn.execute(
+                                "UPDATE shot_versions SET asset_id = ? WHERE id = ?",
+                                (new_aid, m["version_id"]),
+                            )
+                        if m["is_active_version"]:
+                            conn.execute(
+                                "UPDATE shots SET asset_id = ?, updated_at = ? WHERE id = ?",
+                                (new_aid, now, m["shot_id"]),
+                            )
+                    result["executed"]["copied"] += 1
+                else:
+                    result["executed"]["migrated"] += 1
+            except Exception as err:  # noqa: BLE001
+                errors.append(f"{m['action']} {m['src_name']}: {err}")
+
+    # 3. Archive unmatched media files in episode directory
+    if archive_unmatched:
+        for item in to_archive:
+            aid = item["asset_id"] or str(resolver(item["path"]) or "").strip()
+            if not aid or aid in existing_asset_ids:
+                continue
+            try:
+                created = create_shot(
+                    project_id,
+                    episode_id,
+                    {
+                        "act": "已归档",
+                        "scene": "目录扫描",
+                        "title": os.path.splitext(item["filename"])[0][:120],
+                        "asset_id": aid,
+                    },
+                )
+                with connect() as conn:
+                    conn.execute(
+                        "UPDATE shots SET lifecycle = 'archived', updated_at = ? WHERE id = ?",
+                        (_now(), str(created["id"])),
+                    )
+                existing_asset_ids.add(aid)
+                result["executed"]["archived"] += 1
+            except Exception as err:  # noqa: BLE001
+                errors.append(f"archive {item['filename']}: {err}")
+
+    result["executed"]["errors"] = errors
+    return result

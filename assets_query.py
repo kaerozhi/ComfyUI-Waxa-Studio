@@ -246,7 +246,7 @@ def _hidden_clauses() -> tuple[list[str], list[Any]]:
         windows = _escape_like(folder.replace("/", "\\"))
         posix = _escape_like(folder)
         clauses.append("(ac.path not like ? escape '\\' and ac.path not like ? escape '\\')")
-        params.extend([f"%\\{windows}\\%", f"%/{posix}/%"])
+        params.extend([f"%\\\\{windows}\\\\%", f"%/{posix}/%"])
     return clauses, params
 
 
@@ -323,8 +323,8 @@ def _compute_duplicate_groups(db_path: str, cached: dict[str, Any]) -> list[dict
                     chunk = path_list[offset : offset + 500]
                     rows.extend(
                         con.execute(
-                            "select a.id, ac.path, a.created_at, a.user_metadata from assets a "
-                            "join asset_contents ac on ac.id = a.content_id "
+                            "select a.id, ac.path, a.created_at, a.user_metadata, coalesce(ac.is_missing, 0) "
+                            "from assets a join asset_contents ac on ac.id = a.content_id "
                             f"where lower(ac.path) in ({','.join('?' * len(chunk))})",
                             chunk,
                         ).fetchall()
@@ -338,6 +338,7 @@ def _compute_duplicate_groups(db_path: str, cached: dict[str, Any]) -> list[dict
                         continue
                     entries.sort(
                         key=lambda item: (
+                            1 if item[4] else 0,
                             0 if _has_user_meta(item[3]) else 1,
                             item[2] or "",
                             item[0],
@@ -889,6 +890,21 @@ def _stats_sync() -> dict[str, int]:
     return counts
 
 
+def _match_resource(resources_text: Any, want_name: str, want_type: str) -> int:
+    """Match ``want_name`` within a newline-delimited ``type:path`` resource index."""
+    if not resources_text or not want_name:
+        return 0
+    needle = str(want_name).strip().lower()
+    wtype = str(want_type or "").strip().lower()
+    for line in str(resources_text).splitlines():
+        rtype, _, rname = line.partition(":")
+        if wtype in {"checkpoint", "lora"} and rtype != wtype:
+            continue
+        if needle in rname:
+            return 1
+    return 0
+
+
 def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     db_path = _assets_db_path()
     if not os.path.exists(db_path):
@@ -898,7 +914,9 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     has_index = _index_ready()
     want_workflow = query.get("has_workflow") in {"1", "true"}
     want_prompt = query.get("has_prompt") in {"1", "true"}
-    if (want_workflow or want_prompt) and not has_index:
+    want_resource = (query.get("resource") or "").strip().lower()
+    want_resource_type = (query.get("resource_type") or "").strip().lower()
+    if (want_workflow or want_prompt or want_resource) and not has_index:
         return {"error": "index_missing", "index": dict(_INDEX_STATE)}
 
     where, params = _build_where(query)
@@ -906,6 +924,9 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
         where.append("f.has_workflow = 1")
     if want_prompt:
         where.append("f.has_prompt = 1")
+    if want_resource:
+        where.append("waxa_match_resource(f.resources, ?, ?) = 1")
+        params.extend([want_resource, want_resource_type])
 
     sort = (query.get("sort") or "generated").lower()
     if sort not in SORTS:
@@ -927,9 +948,20 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
         f"file:{db_path}?mode=ro", uri=True, timeout=15, check_same_thread=False
     )
     con.row_factory = sqlite3.Row
+    if want_resource:
+        con.create_function("waxa_match_resource", 3, _match_resource)
     try:
         if has_index:
             con.execute("attach database ? as waxa", (index_path,))
+            if want_resource:
+                fcols = {row[1] for row in con.execute("pragma waxa.table_info(flags)").fetchall()}
+                has_res_data = (
+                    "resources" in fcols
+                    and con.execute("select 1 from waxa.flags where resources is not null limit 1").fetchone() is not None
+                )
+                if not has_res_data:
+                    _start_index()
+                    return {"error": "index_missing", "index": dict(_INDEX_STATE)}
         if _prepare_dupes(con):
             where.append(_dupe_clause("a.id"))
         join = (
@@ -2090,10 +2122,14 @@ def _build_index_blocking() -> None:
                 mtime_ns integer,
                 has_workflow integer not null default 0,
                 has_prompt integer not null default 0,
-                checked_at real
+                checked_at real,
+                resources text
             )
             """
         )
+        fcols = {row[1] for row in index.execute("pragma table_info(flags)").fetchall()}
+        if "resources" not in fcols:
+            index.execute("alter table flags add column resources text")
         index.commit()
 
         source = sqlite3.connect(
@@ -2120,8 +2156,8 @@ def _build_index_blocking() -> None:
             source.close()
 
         known = {
-            row[0]: row[1]
-            for row in index.execute("select content_id, mtime_ns from flags")
+            row[0]: (row[1], row[2])
+            for row in index.execute("select content_id, mtime_ns, resources from flags")
         }
         stale = [content_id for content_id in known if content_id not in all_content_ids]
         if stale:
@@ -2136,25 +2172,43 @@ def _build_index_blocking() -> None:
         workflows = 0
         prompts = 0
         for content_id, path, mtime_ns in rows:
-            if known.get(content_id) == mtime_ns:
+            prev = known.get(content_id)
+            if prev is not None and prev[0] == mtime_ns and prev[1] is not None:
                 scanned += 1
                 if scanned % 500 == 0:
                     _set_index_state(scanned=scanned)
                 continue
             has_workflow = 0
             has_prompt = 0
+            resources_text = ""
             try:
                 with Image.open(path) as image:
                     info = image.info
                 has_workflow = 1 if "workflow" in info else 0
                 has_prompt = 1 if ("prompt" in info or "parameters" in info) else 0
+                res_lines: list[str] = []
+                if info.get("prompt"):
+                    try:
+                        graph = json.loads(info["prompt"])
+                        if isinstance(graph, dict):
+                            parsed: dict[str, Any] = {"params": {}}
+                            _extract_comfy(graph, parsed)
+                            for item in parsed.get("resources") or []:
+                                rtype = str(item.get("type") or "").lower()
+                                rname = str(item.get("name") or "").strip().lower()
+                                if rtype and rname:
+                                    res_lines.append(f"{rtype}:{rname}")
+                    except Exception:  # noqa: BLE001
+                        pass
+                resources_text = "\n".join(dict.fromkeys(res_lines))
             except Exception:  # noqa: BLE001 - unreadable files are recorded as empty
                 pass
             index.execute(
-                "insert or replace into flags values (?, ?, ?, ?, ?, ?)",
-                (content_id, path, mtime_ns, has_workflow, has_prompt, time.time()),
+                "insert or replace into flags (content_id, path, mtime_ns, has_workflow, has_prompt, checked_at, resources) "
+                "values (?, ?, ?, ?, ?, ?, ?)",
+                (content_id, path, mtime_ns, has_workflow, has_prompt, time.time(), resources_text),
             )
-            known[content_id] = mtime_ns
+            known[content_id] = (mtime_ns, resources_text)
             scanned += 1
             workflows += has_workflow
             prompts += has_prompt
@@ -2517,6 +2571,19 @@ async def assets_static(request: web.Request) -> web.Response:
     return web.FileResponse(target, headers={"Cache-Control": "no-cache"})
 
 
+async def asset_scan_output(_request: web.Request) -> web.Response:
+    """Trigger ComfyUI's background asset seeder for the output root."""
+    try:
+        from app.assets.seeder import asset_seeder
+    except Exception as error:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(error)}, status=500)
+    try:
+        started = bool(asset_seeder.start(roots=("output",)))
+    except Exception as error:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(error)}, status=500)
+    return web.json_response({"ok": True, "started": started}, headers={"Cache-Control": "no-store"})
+
+
 def register_routes() -> None:
     global _ROUTES_REGISTERED
     if _ROUTES_REGISTERED or os.environ.get("WAXA_DISABLE_ROUTES") == "1":
@@ -2555,6 +2622,7 @@ def register_routes() -> None:
     routes.get("/waxa/assets/batches")(asset_batches)
     routes.get("/waxa/assets/duplicates")(asset_duplicates)
     routes.post("/waxa/assets/duplicates/merge")(asset_merge_duplicates)
+    routes.post("/waxa/assets/scan")(asset_scan_output)
     routes.get("/waxa/assets/folders")(asset_folders)
     _ROUTES_REGISTERED = True
     refresh_index_if_present()

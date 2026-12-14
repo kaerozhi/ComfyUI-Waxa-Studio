@@ -240,6 +240,655 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
     actF.inp.focus();
 }
 
+function openReconcileModal(proj, ep, mode = "all") {
+    const isOrganizeOnly = mode === "organize";
+    const isScanOnly = mode === "scan";
+    const modeTitle = isOrganizeOnly ? "整理分镜到文件夹" : (isScanOnly ? "扫描文件夹改动" : "整理扫描");
+    const backdrop = element("div", "waxa-studio-modal-back");
+    const modal = element("div", "waxa-studio-modal");
+    modal.setAttribute("role", "dialog");
+    const close = () => backdrop.remove();
+
+    const head = element("div", "waxa-studio-modal-head");
+    head.append(element("h3", "", `${modeTitle} · ${ep.code ? `${ep.code} ` : ""}${ep.title || ""}`));
+    const closeBtn = element("button", "waxa-studio-iconbtn", "×");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", close);
+    head.append(closeBtn);
+
+    const body = element("div", "waxa-studio-modal-body");
+    body.style.maxHeight = "68vh";
+    body.style.overflowY = "auto";
+
+    const foot = element("div", "waxa-studio-modal-foot");
+    const cancelBtn = element("button", "waxa-studio-btn", T.cancel);
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", close);
+    const execBtn = element("button", "waxa-studio-btn is-primary", isScanOnly ? "执行导入" : "执行整理");
+    execBtn.type = "button";
+    execBtn.disabled = true;
+    foot.append(cancelBtn, execBtn);
+
+    modal.append(head, body, foot);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) close();
+    });
+    document.body.append(backdrop);
+
+    const opts = {
+        import_matched: !isOrganizeOnly,
+        migrate_shots: !isScanOnly,
+        copy_shared: false,
+        archive_unmatched: !isOrganizeOnly,
+    };
+    let latestPlan = null;
+
+    const renderListPreview = (items, formatFn) => {
+        const ul = element("div");
+        ul.style.cssText = "margin:6px 0 0 22px;font-size:12px;opacity:.85;display:flex;flex-direction:column;gap:3px;max-height:130px;overflow-y:auto;";
+        const limit = 40;
+        for (const it of items.slice(0, limit)) {
+            ul.append(element("div", "", formatFn(it)));
+        }
+        if (items.length > limit) {
+            ul.append(element("div", "", `… 其余 ${items.length - limit} 项`));
+        }
+        return ul;
+    };
+
+    const updateExecButton = () => {
+        if (!latestPlan) {
+            execBtn.disabled = true;
+            return;
+        }
+        const s = latestPlan.summary || {};
+        const total =
+            (opts.import_matched ? (s.import_count || 0) : 0) +
+            (opts.migrate_shots ? ((s.migrate_count || 0) + (s.copy_count || 0)) : 0) +
+            (opts.archive_unmatched ? (s.archive_count || 0) : 0);
+        execBtn.disabled = total === 0;
+    };
+
+    const loadPreview = async () => {
+        body.innerHTML = "";
+        body.append(element("div", "waxa-studio-hint", "正在扫描项目目录与时间轴…"));
+        execBtn.disabled = true;
+        try {
+            const res = await call("/waxa/projects/reconcile", {
+                json: {
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    dry_run: true,
+                    copy_shared: opts.copy_shared,
+                },
+            });
+            latestPlan = res;
+            const p = res.plan || {};
+            const s = res.summary || {};
+            body.innerHTML = "";
+
+            const dirLine = element("div", "waxa-studio-hint", `目标目录：${res.target_dir || ""}`);
+            dirLine.style.wordBreak = "break-all";
+            dirLine.style.marginBottom = "10px";
+            body.append(dirLine);
+
+            const mkSection = (checked, labelText, onToggle, detailEl) => {
+                const box = element("div");
+                box.style.cssText = "border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:10px 12px;margin-bottom:10px;";
+                const lbl = element("label");
+                lbl.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;";
+                const cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.checked = checked;
+                cb.addEventListener("change", () => {
+                    onToggle(cb.checked);
+                    updateExecButton();
+                });
+                lbl.append(cb, element("span", "", labelText));
+                box.append(lbl);
+                if (detailEl) box.append(detailEl);
+                return box;
+            };
+
+            const impItems = p.to_import || [];
+            if (!isOrganizeOnly) {
+                body.append(
+                    mkSection(
+                        opts.import_matched,
+                        `扫描导入合规文件（${impItems.length} 个）`,
+                        (v) => { opts.import_matched = v; },
+                        impItems.length
+                            ? renderListPreview(impItems, (it) => `+ ${it.filename} → Act${it.act_num} Scn${it.scene_num} Clip${it.clip_num} v${it.version_num}`)
+                            : element("div", "waxa-studio-hint", "暂无需要导入的新文件")
+                    )
+                );
+            }
+
+            if (!isScanOnly) {
+                const migItems = p.to_migrate || [];
+                const sharedSkips = p.shared_skips || [];
+                const migDetail = element("div");
+                if (migItems.length) {
+                    migDetail.append(
+                        renderListPreview(migItems, (it) => `${it.action === "copy" ? "复制" : "移动"}：${it.src_name} → ${it.target_stem}${it.ext}`)
+                    );
+                } else {
+                    migDetail.append(element("div", "waxa-studio-hint", "暂无需要迁移重命名的分镜"));
+                }
+                if (sharedSkips.length || opts.copy_shared) {
+                    const warn = element("div");
+                    warn.style.cssText = "margin-top:8px;padding:8px 10px;border-radius:6px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);font-size:12px;";
+                    if (sharedSkips.length) {
+                        warn.append(element("div", "", `检测到 ${sharedSkips.length} 个共享资产（被其他项目/单集/设定库或同集多处引用），默认跳过移动以避免断链。`));
+                        warn.append(renderListPreview(sharedSkips, (it) => `跳过：${it.src_name}（引用 ${it.ref_count} 处）`));
+                    }
+                    const copyRow = element("label");
+                    copyRow.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:6px;cursor:pointer;";
+                    const copyCb = document.createElement("input");
+                    copyCb.type = "checkbox";
+                    copyCb.checked = opts.copy_shared;
+                    copyCb.addEventListener("change", () => {
+                        opts.copy_shared = copyCb.checked;
+                        loadPreview();
+                    });
+                    copyRow.append(copyCb, element("span", "", "为共享资产复制独立副本到本单集目录（保留原文件）"));
+                    warn.append(copyRow);
+                    migDetail.append(warn);
+                }
+                body.append(
+                    mkSection(
+                        opts.migrate_shots,
+                        `迁移并重命名时间轴分镜（移动 ${s.migrate_count || 0} / 复制 ${s.copy_count || 0}）`,
+                        (v) => { opts.migrate_shots = v; },
+                        migDetail
+                    )
+                );
+            }
+
+            if (!isOrganizeOnly) {
+                const arcItems = p.to_archive || [];
+                body.append(
+                    mkSection(
+                        opts.archive_unmatched,
+                        `未命名文件列入「已归档」（${arcItems.length} 个）`,
+                        (v) => { opts.archive_unmatched = v; },
+                        arcItems.length
+                            ? renderListPreview(arcItems, (it) => `归档：${it.filename}`)
+                            : element("div", "waxa-studio-hint", "目录中没有未命名媒体文件")
+                    )
+                );
+            }
+
+            body.append(element("div", "waxa-studio-hint", `已在目标目录且命名规范：${s.already_organized || 0} 个`));
+            updateExecButton();
+        } catch (err) {
+            body.innerHTML = "";
+            body.append(element("div", "waxa-studio-hint", err?.message || "预检失败"));
+        }
+    };
+
+    execBtn.addEventListener("click", async () => {
+        execBtn.disabled = true;
+        execBtn.textContent = "整理中…";
+        try {
+            const res = await call("/waxa/projects/reconcile", {
+                json: {
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    dry_run: false,
+                    import_matched: opts.import_matched,
+                    migrate_shots: opts.migrate_shots,
+                    copy_shared: opts.copy_shared,
+                    archive_unmatched: opts.archive_unmatched,
+                },
+            });
+            const ex = res.executed || {};
+            close();
+            flash(
+                `整理完成：导入 ${ex.imported || 0} · 迁移 ${ex.migrated || 0} · 复制 ${ex.copied || 0} · 归档 ${ex.archived || 0}`,
+                (ex.errors && ex.errors.length) ? "info" : "success"
+            );
+            await reloadProject();
+        } catch (err) {
+            execBtn.disabled = false;
+            execBtn.textContent = "执行整理";
+            flash(err?.message || "整理执行失败", "error");
+        }
+    });
+
+    loadPreview();
+}
+
+const STUDIO_ASSET_TYPES = [
+    ["character", "角色"],
+    ["scene", "场景"],
+    ["prop", "物品"],
+    ["style", "风格·其他"],
+    ["bgm", "音乐·BGM"],
+    ["sfx", "音效"],
+    ["dialogue", "台词"],
+    ["voice_ref", "音色参考"],
+];
+
+const studioTypeLabel = (t) => (STUDIO_ASSET_TYPES.find(([k]) => k === t)?.[1]) || (t || "资产");
+
+function openCutPlayerModal(cut) {
+    if (!cut?.media?.url) return;
+    const backdrop = element("div", "waxa-studio-modal-back");
+    const modal = element("div", "waxa-studio-modal");
+    modal.setAttribute("role", "dialog");
+    const close = () => backdrop.remove();
+
+    const head = element("div", "waxa-studio-modal-head");
+    head.append(element("h3", "", `成片预览 · ${cut.title || "成片"}`));
+    const closeBtn = element("button", "waxa-studio-iconbtn", "×");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", close);
+    head.append(closeBtn);
+
+    const body = element("div", "waxa-studio-modal-body");
+    const vid = document.createElement("video");
+    vid.src = cut.media.url;
+    vid.controls = true;
+    vid.autoplay = true;
+    vid.style.cssText = "width:100%;max-height:68vh;border-radius:8px;background:#000;";
+    body.append(vid);
+
+    const foot = element("div", "waxa-studio-modal-foot");
+    const dl = element("a", "waxa-studio-btn", "下载成片");
+    dl.href = cut.media.url;
+    dl.download = cut.media.name || `${cut.title || "cut"}.mp4`;
+    const okBtn = element("button", "waxa-studio-btn is-primary", "关闭");
+    okBtn.type = "button";
+    okBtn.addEventListener("click", close);
+    foot.append(dl, okBtn);
+
+    modal.append(head, body, foot);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+    document.body.append(backdrop);
+}
+
+function openCreateStudioAssetModal(proj, defaultParentId = "") {
+    const backdrop = element("div", "waxa-studio-modal-back");
+    const modal = element("div", "waxa-studio-modal");
+    modal.style.maxWidth = "480px";
+    modal.setAttribute("role", "dialog");
+    const close = () => backdrop.remove();
+
+    const head = element("div", "waxa-studio-modal-head");
+    head.append(element("h3", "", defaultParentId ? "新建附属资产" : "新建项目资产"));
+    const closeBtn = element("button", "waxa-studio-iconbtn", "×");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", close);
+    head.append(closeBtn);
+
+    const body = element("div", "waxa-studio-modal-body");
+    const typeSel = element("select", "waxa-studio-select");
+    for (const [val, lbl] of STUDIO_ASSET_TYPES) {
+        const opt = element("option", "", lbl);
+        opt.value = val;
+        typeSel.append(opt);
+    }
+    if (defaultParentId) typeSel.value = "prop";
+    const nameIn = element("input", "waxa-studio-input");
+    nameIn.placeholder = "例如：小吴三视图 / 雪原场景 / 古风笛声BGM";
+    const sumIn = element("input", "waxa-studio-input");
+    sumIn.placeholder = "简短说明（可选）";
+    const mkF = (l, c) => {
+        const f = element("div", "waxa-studio-field");
+        f.append(element("label", "waxa-studio-label", l), c);
+        return f;
+    };
+    body.append(mkF("资产分类", typeSel), mkF("资产名称", nameIn), mkF("说明", sumIn));
+
+    const foot = element("div", "waxa-studio-modal-foot");
+    const cancelBtn = element("button", "waxa-studio-btn", T.cancel);
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", close);
+    const pickBtn = element("button", "waxa-studio-btn is-primary", "选择素材并创建");
+    pickBtn.type = "button";
+    pickBtn.addEventListener("click", () => {
+        const name = nameIn.value.trim();
+        if (!name) {
+            flash("请输入资产名称", "error");
+            nameIn.focus();
+            return;
+        }
+        const isAudio = ["bgm", "sfx", "dialogue", "voice_ref"].includes(typeSel.value);
+        close();
+        openAssetPicker({
+            kind: isAudio ? "audio" : "all",
+            title: `为「${name}」选择素材`,
+            onPick: async (asset) => {
+                await call("/waxa/projects/assets", {
+                    json: {
+                        action: "create",
+                        project_id: proj.id,
+                        type: typeSel.value,
+                        name,
+                        summary: sumIn.value.trim(),
+                        active_asset_id: asset.id,
+                        parent_id: defaultParentId || "",
+                    },
+                });
+                flash("项目资产已创建", "success");
+                await reloadProject();
+            },
+        });
+    });
+    foot.append(cancelBtn, pickBtn);
+    modal.append(head, body, foot);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+    document.body.append(backdrop);
+    nameIn.focus();
+}
+
+function openStudioAssetDetailModal(proj, item) {
+    const backdrop = element("div", "waxa-studio-modal-back");
+    const modal = element("div", "waxa-studio-modal");
+    modal.style.maxWidth = "760px";
+    modal.setAttribute("role", "dialog");
+    const close = () => backdrop.remove();
+
+    const versions = [...(item.versions || [])].reverse();
+    let previewVer = versions.find((v) => v.asset_id === item.active_asset_id) || versions[0] || null;
+
+    const head = element("div", "waxa-studio-modal-head");
+    const headTitle = element("h3", "", `${studioTypeLabel(item.type)} · ${item.name}`);
+    head.append(headTitle);
+    const closeBtn = element("button", "waxa-studio-iconbtn", "×");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", close);
+    head.append(closeBtn);
+
+    const body = element("div", "waxa-studio-modal-body");
+
+    // Version strip
+    const verBar = element("div");
+    verBar.style.cssText = "display:flex;align-items:center;gap:6px;overflow-x:auto;flex-wrap:nowrap;flex-shrink:0;padding-bottom:6px;";
+    const previewBox = element("div");
+    previewBox.style.cssText = "background:#0e0e12;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;min-height:200px;";
+    const verActionRow = element("div");
+    verActionRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;";
+
+    const stateIn = element("input", "waxa-studio-input");
+    stateIn.placeholder = "版本状态标签（如 常服 / 战损 / 三视图）";
+    stateIn.style.flex = "1";
+
+    const renderVersionState = () => {
+        verBar.replaceChildren();
+        previewBox.replaceChildren();
+        verActionRow.replaceChildren();
+
+        for (const v of versions) {
+            const isCurPreview = previewVer && previewVer.id === v.id;
+            const isActive = v.asset_id === item.active_asset_id;
+            const b = element(
+                "button",
+                `waxa-studio-btn${isCurPreview ? " is-primary" : ""}`,
+                `${v.version}${isActive ? " ★" : ""}`,
+            );
+            b.type = "button";
+            b.style.cssText = "white-space:nowrap;flex-shrink:0;";
+            if (v.state_label && v.state_label !== "默认") b.title = v.state_label;
+            b.addEventListener("click", () => {
+                previewVer = v;
+                renderVersionState();
+            });
+            verBar.append(b);
+        }
+        const addVBtn = element("button", "waxa-studio-btn", "＋ 追加版本");
+        addVBtn.type = "button";
+        addVBtn.style.cssText = "white-space:nowrap;flex-shrink:0;";
+        addVBtn.addEventListener("click", () => {
+            const isAudio = ["bgm", "sfx", "dialogue", "voice_ref"].includes(typeSel.value);
+            openAssetPicker({
+                kind: isAudio ? "audio" : "all",
+                title: `为「${item.name}」追加版本`,
+                onPick: async (asset) => {
+                    await call("/waxa/projects/assets", {
+                        json: { action: "add_version", project_id: proj.id, studio_asset_id: item.id, asset_id: asset.id },
+                    });
+                    close();
+                    flash("已追加新版本", "success");
+                    await reloadProject();
+                },
+            });
+        });
+        verBar.append(addVBtn);
+
+        const media = previewVer?.media || item.media || null;
+        if (media?.url) {
+            if (media.kind === "audio") {
+                const aud = document.createElement("audio");
+                aud.src = media.url;
+                aud.controls = true;
+                aud.style.width = "100%";
+                previewBox.append(aud);
+            } else if (media.kind === "video") {
+                const vid = document.createElement("video");
+                vid.src = media.url;
+                vid.controls = true;
+                vid.style.cssText = "max-width:100%;max-height:340px;border-radius:8px;";
+                previewBox.append(vid);
+            } else {
+                const img = document.createElement("img");
+                img.src = media.url;
+                img.style.cssText = "max-width:100%;max-height:340px;object-fit:contain;border-radius:8px;";
+                previewBox.append(img);
+            }
+        } else {
+            previewBox.append(element("div", "waxa-studio-hint", "暂无预览媒体"));
+        }
+
+        stateIn.value = previewVer?.state_label || "默认";
+        const isAlreadyActive = !previewVer || previewVer.asset_id === item.active_asset_id;
+        const activateBtn = element("button", "waxa-studio-btn is-primary", isAlreadyActive ? "当前为选用版本" : "设为选用版本");
+        activateBtn.type = "button";
+        activateBtn.disabled = isAlreadyActive;
+        activateBtn.addEventListener("click", async () => {
+            if (!previewVer) return;
+            await call("/waxa/projects/assets", {
+                json: { action: "update", project_id: proj.id, studio_asset_id: item.id, active_version_id: previewVer.id },
+            });
+            item.active_asset_id = previewVer.asset_id;
+            item.media = previewVer.media;
+            renderVersionState();
+            flash("已切换选用版本", "success");
+            void reloadProject();
+        });
+
+        const rmVerBtn = element("button", "waxa-studio-btn is-danger", "从合集移除");
+        rmVerBtn.type = "button";
+        rmVerBtn.disabled = versions.length <= 1;
+        rmVerBtn.addEventListener("click", async () => {
+            if (!previewVer || versions.length <= 1) return;
+            if (!window.confirm(`确认从当前资产移除版本 ${previewVer.version}？（磁盘与资产库文件保留）`)) return;
+            await call("/waxa/projects/assets", {
+                json: { action: "remove_version", project_id: proj.id, studio_asset_id: item.id, version_id: previewVer.id },
+            });
+            close();
+            flash("已移除该版本", "success");
+            await reloadProject();
+        });
+
+        const leftVer = element("div");
+        leftVer.style.cssText = "display:flex;align-items:center;gap:8px;flex:1;min-width:200px;";
+        leftVer.append(element("span", "waxa-studio-label", "版本标签"), stateIn);
+        const rightVer = element("div");
+        rightVer.style.cssText = "display:flex;align-items:center;gap:8px;";
+        rightVer.append(activateBtn, rmVerBtn);
+        verActionRow.append(leftVer, rightVer);
+    };
+
+    const typeSel = element("select", "waxa-studio-select");
+    for (const [val, lbl] of STUDIO_ASSET_TYPES) {
+        const opt = element("option", "", lbl);
+        opt.value = val;
+        typeSel.append(opt);
+    }
+    typeSel.value = STUDIO_ASSET_TYPES.some(([v]) => v === item.type) ? item.type : "character";
+
+    const nameIn = element("input", "waxa-studio-input");
+    nameIn.value = item.name || "";
+    const sumIn = element("input", "waxa-studio-input");
+    sumIn.value = item.summary || "";
+    const promptIn = element("textarea", "waxa-studio-textarea");
+    promptIn.rows = 3;
+    promptIn.placeholder = "外观描述 / 提示词 / 音色特征（生成时可直接参考）";
+    promptIn.value = item.appearance_prompt || "";
+
+    const mkF = (l, c) => {
+        const f = element("div", "waxa-studio-field");
+        f.append(element("label", "waxa-studio-label", l), c);
+        return f;
+    };
+    const metaRow = element("div");
+    metaRow.style.cssText = "display:grid;grid-template-columns:130px 1fr 150px;gap:10px;";
+    const parentSel = element("select", "waxa-studio-select");
+    const rootOpt = element("option", "", "（顶级主资产）");
+    rootOpt.value = "";
+    parentSel.append(rootOpt);
+    for (const a of (proj.assets || [])) {
+        if (a.id === item.id || a.parent_id) continue;
+        const opt = element("option", "", `${studioTypeLabel(a.type)} · ${a.name}`);
+        opt.value = a.id;
+        parentSel.append(opt);
+    }
+    parentSel.value = item.parent_id || "";
+    metaRow.append(mkF("分类", typeSel), mkF("资产名称", nameIn), mkF("所属集合", parentSel));
+
+    // Collection children section
+    const children = (proj.assets || []).filter((a) => a.parent_id === item.id);
+    const colBox = element("div");
+    colBox.style.cssText = "border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:10px 12px;";
+    const colHead = element("div");
+    colHead.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;";
+    colHead.append(element("span", "waxa-studio-label", `集合附属资产（${children.length}）`));
+    const colBtns = element("div");
+    colBtns.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+    const newSubBtn = element("button", "waxa-studio-btn", "＋ 新建附属资产");
+    newSubBtn.type = "button";
+    newSubBtn.style.cssText = "padding:4px 10px;font-size:12px;";
+    newSubBtn.addEventListener("click", () => {
+        close();
+        openCreateStudioAssetModal(proj, item.id);
+    });
+    const addExistBtn = element("button", "waxa-studio-btn", "＋ 移入已有资产");
+    addExistBtn.type = "button";
+    addExistBtn.style.cssText = "padding:4px 10px;font-size:12px;";
+    addExistBtn.addEventListener("click", async () => {
+        const candidates = (proj.assets || []).filter((a) => a.id !== item.id && a.parent_id !== item.id);
+        if (!candidates.length) {
+            flash("没有可移入的其他项目资产", "info");
+            return;
+        }
+        const pickText = candidates.map((c, i) => `${i + 1}. ${studioTypeLabel(c.type)} · ${c.name}`).join("\n");
+        const ans = window.prompt(`输入要移入「${item.name}」的资产序号：\n${pickText}`);
+        if (!ans) return;
+        const idx = Number.parseInt(ans, 10) - 1;
+        const picked = candidates[idx];
+        if (!picked) {
+            flash("序号无效", "error");
+            return;
+        }
+        await call("/waxa/projects/assets", {
+            json: { action: "group", project_id: proj.id, studio_asset_ids: [picked.id], parent_id: item.id },
+        });
+        close();
+        flash(`已将「${picked.name}」移入集合`, "success");
+        await reloadProject();
+    });
+    colBtns.append(newSubBtn, addExistBtn);
+    colHead.append(colBtns);
+    colBox.append(colHead);
+    if (!children.length) {
+        colBox.append(element("div", "waxa-studio-hint", "暂无附属资产（例如角色的武器、场景中的固定道具等可归入此集合）"));
+    } else {
+        const cGrid = element("div");
+        cGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;";
+        for (const ch of children) {
+            const tile = element("div");
+            tile.style.cssText = "border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:6px;background:rgba(255,255,255,.03);cursor:pointer;display:flex;flex-direction:column;gap:4px;";
+            const cUrl = mediaThumbUrl(ch.media);
+            if (cUrl) {
+                const cim = document.createElement("img");
+                cim.src = cUrl;
+                cim.style.cssText = "width:100%;height:78px;object-fit:contain;background:#0d0d11;border-radius:6px;";
+                tile.append(cim);
+            }
+            tile.append(element("div", "", `${studioTypeLabel(ch.type)} · ${ch.name}`));
+            const rmBtn = element("button", "waxa-studio-btn", "移出集合");
+            rmBtn.type = "button";
+            rmBtn.style.cssText = "padding:2px 6px;font-size:11px;";
+            rmBtn.addEventListener("click", async (ev) => {
+                ev.stopPropagation();
+                await call("/waxa/projects/assets", {
+                    json: { action: "update", project_id: proj.id, studio_asset_id: ch.id, parent_id: "" },
+                });
+                close();
+                flash(`已将「${ch.name}」移出集合`, "info");
+                await reloadProject();
+            });
+            tile.append(rmBtn);
+            tile.addEventListener("click", () => {
+                close();
+                openStudioAssetDetailModal(proj, ch);
+            });
+            cGrid.append(tile);
+        }
+        colBox.append(cGrid);
+    }
+
+    renderVersionState();
+    body.append(verBar, previewBox, verActionRow, metaRow, mkF("设定说明", sumIn), mkF("参考提示词 / 特征", promptIn), colBox);
+
+    const foot = element("div", "waxa-studio-modal-foot");
+    const delBtn = element("button", "waxa-studio-btn is-danger", "删除资产");
+    delBtn.type = "button";
+    delBtn.addEventListener("click", async () => {
+        if (!window.confirm(T.confirmDelAsset)) return;
+        await call("/waxa/projects/assets", {
+            json: { action: "delete", project_id: proj.id, studio_asset_id: item.id },
+        });
+        close();
+        await reloadProject();
+    });
+    const cancelBtn = element("button", "waxa-studio-btn", T.cancel);
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", close);
+    const saveBtn = element("button", "waxa-studio-btn is-primary", T.save);
+    saveBtn.type = "button";
+    saveBtn.addEventListener("click", async () => {
+        await call("/waxa/projects/assets", {
+            json: {
+                action: "update",
+                project_id: proj.id,
+                studio_asset_id: item.id,
+                type: typeSel.value,
+                name: nameIn.value.trim() || item.name,
+                summary: sumIn.value.trim(),
+                appearance_prompt: promptIn.value.trim(),
+                parent_id: parentSel.value,
+                version_id: previewVer?.id || "",
+                state_label: stateIn.value.trim() || "默认",
+            },
+        });
+        close();
+        flash("资产信息已保存", "success");
+        await reloadProject();
+    });
+    foot.append(delBtn, cancelBtn, saveBtn);
+
+    modal.append(head, body, foot);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+    document.body.append(backdrop);
+}
+
 function createDropdownMenu(label, items, btnClass = "waxa-studio-btn") {
     const wrap = element("div", "waxa-studio-export-wrap");
     const btn = element("button", btnClass, `${label} ▾`);
@@ -846,6 +1495,7 @@ function paintProjectWorkspace(host) {
     const proj = state.project;
     const ep = currentEpisode();
     const inTimeline = state.tab === "timeline";
+    const inEpHome = state.tab === "ep_home";
 
     const top = element("div", "waxa-studio-subbar waxa-studio-breadcrumb-bar");
     const crumbs = element("nav", "waxa-studio-breadcrumbs");
@@ -861,7 +1511,7 @@ function paintProjectWorkspace(host) {
     const addSep = () => crumbs.append(element("span", "waxa-studio-crumb-sep", "›"));
 
     addSep();
-    if (inTimeline) {
+    if (inTimeline || inEpHome) {
         const projBtn = element("button", "waxa-studio-crumb-btn", proj.title || T.untitled);
         projBtn.type = "button";
         projBtn.addEventListener("click", () => {
@@ -887,21 +1537,35 @@ function paintProjectWorkspace(host) {
 
         if (ep) {
             addSep();
-            if (state.mobileDetailOpen) {
-                const epBackBtn = element("button", "waxa-studio-crumb-btn is-current", `${ep.code} · ${ep.title}`);
-                epBackBtn.type = "button";
-                epBackBtn.title = "返回分镜时间轴";
-                epBackBtn.addEventListener("click", () => {
+            if (inTimeline) {
+                const epHomeBtn = element("button", "waxa-studio-crumb-btn", `${ep.code} · ${ep.title}`);
+                epHomeBtn.type = "button";
+                epHomeBtn.title = "进入单集主页（成片 / 封面 / 发布）";
+                epHomeBtn.addEventListener("click", () => {
+                    state.tab = "ep_home";
                     state.mobileDetailOpen = false;
                     state.playingSeq = false;
                     state.playScopeIds = null;
                     paint();
                 });
-                crumbs.append(epBackBtn);
+                crumbs.append(epHomeBtn);
+                addSep();
+                if (state.mobileDetailOpen) {
+                    const tlBackBtn = element("button", "waxa-studio-crumb-btn is-current", "分镜时间轴");
+                    tlBackBtn.type = "button";
+                    tlBackBtn.title = "返回分镜时间轴";
+                    tlBackBtn.addEventListener("click", () => {
+                        state.mobileDetailOpen = false;
+                        state.playingSeq = false;
+                        state.playScopeIds = null;
+                        paint();
+                    });
+                    crumbs.append(tlBackBtn);
+                } else {
+                    crumbs.append(element("span", "waxa-studio-crumb-current", "分镜时间轴"));
+                }
             } else {
-                crumbs.append(
-                    element("span", "waxa-studio-crumb-current", `${ep.code} · ${ep.title}`),
-                );
+                crumbs.append(element("span", "waxa-studio-crumb-current", `${ep.code} · ${ep.title}`));
             }
         }
     } else {
@@ -920,6 +1584,7 @@ function paintProjectWorkspace(host) {
 
     const body = element("div", `waxa-studio-workspace${inTimeline ? "" : " is-home-scroll"}`);
     if (inTimeline) paintTimelineTab(body);
+    else if (inEpHome) paintEpisodeHome(body);
     else paintEpisodesTab(body);
     host.append(body);
 }
@@ -976,12 +1641,24 @@ function paintEpisodesTab(host) {
             cover.append(element("div", "waxa-studio-proj-placeholder", ep.code || "EP"));
         }
         const info = element("div", "waxa-studio-proj-info");
+        const EPISODE_KINDS = [
+            ["episode", "剧集", "EP"],
+            ["movie", "电影", "Movie"],
+            ["mv", "MV", "MV"],
+            ["trailer", "预告片", "Trailer"],
+            ["special", "番外 / 特典", "SP"],
+            ["short", "短片", "Short"],
+        ];
+        const kindLabel = (k) => (EPISODE_KINDS.find(([val]) => val === k)?.[1]) || "剧集";
+        const kindPrefix = (k) => (EPISODE_KINDS.find(([val]) => val === k)?.[2]) || "EP";
+        const formatEpisodeCode = (k, order) => `${kindPrefix(k)}${String(Math.max(1, Number(order) || 1)).padStart(2, "0")}`;
+
         info.append(element("div", "waxa-studio-proj-title", `${ep.code} · ${ep.title}`));
         info.append(
             element(
                 "div",
                 "waxa-studio-proj-meta",
-                `${epShots.length} 个分镜 · 约 ${totalSec.toFixed(1)}s`,
+                `${kindLabel(ep.kind)} · 序号 ${ep.sort_order ?? 1} · ${epShots.length} 个分镜 · 约 ${totalSec.toFixed(1)}s`,
             ),
         );
         const actions = element("div", "waxa-studio-proj-actions");
@@ -994,16 +1671,95 @@ function paintEpisodesTab(host) {
             state.selectedShotId = epShots[0]?.id || null;
             go(proj.id, ep.id);
         });
-        const renameBtn = element("button", "waxa-studio-btn", "重命名");
-        renameBtn.type = "button";
-        renameBtn.addEventListener("click", async (e) => {
+        const editEpBtn = element("button", "waxa-studio-btn", "编辑信息");
+        editEpBtn.type = "button";
+        editEpBtn.addEventListener("click", (e) => {
             e.stopPropagation();
-            const nextTitle = window.prompt("修改单集名称", ep.title);
-            if (!nextTitle || !nextTitle.trim()) return;
-            await call("/waxa/projects/episodes", {
-                json: { action: "update", project_id: proj.id, episode_id: ep.id, title: nextTitle.trim() },
+            document.querySelectorAll(".waxa-studio-modal-back[data-ep-edit]").forEach((el) => el.remove());
+            const backdrop = element("div", "waxa-studio-modal-back");
+            backdrop.dataset.epEdit = "1";
+            const modal = element("div", "waxa-studio-modal");
+            modal.style.maxWidth = "520px";
+            modal.setAttribute("role", "dialog");
+            const head = element("div", "waxa-studio-modal-head");
+            const headTitle = element("h3", "", `编辑单集信息 · ${ep.code}`);
+            head.append(headTitle);
+            const closeBtn = element("button", "waxa-studio-iconbtn", "×");
+            closeBtn.type = "button";
+            closeBtn.addEventListener("click", () => backdrop.remove());
+            head.append(closeBtn);
+
+            const body = element("div", "waxa-studio-modal-body");
+            const kindSel = element("select", "waxa-studio-select");
+            for (const [val, lbl, pfx] of EPISODE_KINDS) {
+                const opt = element("option", "", `${lbl} (${pfx})`);
+                opt.value = val;
+                kindSel.append(opt);
+            }
+            kindSel.value = EPISODE_KINDS.some(([v]) => v === ep.kind) ? ep.kind : "episode";
+
+            const orderIn = element("input", "waxa-studio-input");
+            orderIn.type = "number";
+            orderIn.min = "1";
+            orderIn.step = "1";
+            orderIn.value = String(ep.sort_order ?? 1);
+
+            const updateHeadCode = () => {
+                headTitle.textContent = `编辑单集信息 · ${formatEpisodeCode(kindSel.value, orderIn.value)}`;
+            };
+            kindSel.addEventListener("change", updateHeadCode);
+            orderIn.addEventListener("input", updateHeadCode);
+            updateHeadCode();
+
+            const titleIn = element("input", "waxa-studio-input");
+            titleIn.value = ep.title || "";
+
+            const synIn = element("textarea", "waxa-studio-textarea");
+            synIn.rows = 3;
+            synIn.value = ep.synopsis || "";
+
+            const mkField = (labelText, ctl) => {
+                const f = element("div", "waxa-studio-field");
+                f.append(element("label", "waxa-studio-label", labelText), ctl);
+                return f;
+            };
+            const topRow = element("div");
+            topRow.style.cssText = "display:grid;grid-template-columns:1fr 140px;gap:10px;align-items:end;";
+            topRow.append(mkField("类型", kindSel), mkField("排序序号", orderIn));
+            body.append(topRow, mkField("单集名称", titleIn), mkField("简介", synIn));
+
+            const foot = element("div", "waxa-studio-modal-foot");
+            const cancelBtn = element("button", "waxa-studio-btn", "取消");
+            cancelBtn.type = "button";
+            cancelBtn.addEventListener("click", () => backdrop.remove());
+            const saveBtn = element("button", "waxa-studio-btn is-primary", "保存");
+            saveBtn.type = "button";
+            saveBtn.addEventListener("click", async () => {
+                const sortOrder = Math.max(1, Number.parseInt(orderIn.value, 10) || 1);
+                await call("/waxa/projects/episodes", {
+                    json: {
+                        action: "update",
+                        project_id: proj.id,
+                        episode_id: ep.id,
+                        kind: kindSel.value,
+                        code: formatEpisodeCode(kindSel.value, sortOrder),
+                        sort_order: sortOrder,
+                        title: titleIn.value.trim() || ep.title,
+                        synopsis: synIn.value.trim(),
+                    },
+                });
+                backdrop.remove();
+                flash("单集信息已保存", "success");
+                await reloadProject();
             });
-            await reloadProject();
+            foot.append(cancelBtn, saveBtn);
+
+            modal.append(head, body, foot);
+            backdrop.append(modal);
+            backdrop.addEventListener("click", (ev) => {
+                if (ev.target === backdrop) backdrop.remove();
+            });
+            document.body.append(backdrop);
         });
         const delBtn = element("button", "waxa-studio-btn is-danger", T.remove);
         delBtn.type = "button";
@@ -1015,16 +1771,40 @@ function paintEpisodesTab(host) {
             });
             await reloadProject();
         });
-        actions.append(openBtn, renameBtn, delBtn);
+        actions.append(openBtn);
+        const epHomeBtn = element("button", "waxa-studio-btn", "单集主页");
+        epHomeBtn.type = "button";
+        epHomeBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            state.episodeId = ep.id;
+            state.tab = "ep_home";
+            state.mobileDetailOpen = false;
+            paint();
+        });
+        actions.append(epHomeBtn);
+        const epCuts = (proj.cuts || []).filter((c) => c.episode_id === ep.id && c.media && c.media.url);
+        if (epCuts.length) {
+            const cutBtn = element(
+                "button",
+                "waxa-studio-btn",
+                `▶ 成片${epCuts[0].duration_sec ? ` ${Number(epCuts[0].duration_sec).toFixed(1)}s` : ""}`,
+            );
+            cutBtn.type = "button";
+            cutBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                openCutPlayerModal(epCuts[0]);
+            });
+            actions.append(cutBtn);
+        }
+        actions.append(editEpBtn, delBtn);
         info.append(actions);
         card.append(cover, info);
         card.addEventListener("click", (e) => {
             if (!e.target.closest("button")) {
                 state.episodeId = ep.id;
-                state.tab = "timeline";
+                state.tab = "ep_home";
                 state.mobileDetailOpen = false;
-                state.selectedShotId = epShots[0]?.id || null;
-                go(proj.id, ep.id);
+                paint();
             }
         });
         grid.append(card);
@@ -1032,55 +1812,211 @@ function paintEpisodesTab(host) {
     epSection.append(grid);
     host.append(epSection);
 
-    // 角色与设定区直接显示在项目主页
+    // 项目资产区直接显示在项目主页
     const assetSection = element("section", "waxa-studio-home-section");
     const assetHead = element("div", "waxa-studio-home-head");
-    assetHead.append(element("h3", "waxa-studio-home-title", "角色与设定"));
-    const addAssetBtn = element("button", "waxa-studio-btn", T.newAsset);
+    assetHead.append(element("h3", "waxa-studio-home-title", "项目资产"));
+    const assetHeadRight = element("div");
+    assetHeadRight.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
+    const addAssetBtn = element("button", "waxa-studio-btn is-primary", "＋ 新建资产");
     addAssetBtn.type = "button";
-    addAssetBtn.addEventListener("click", () => {
-        const name = window.prompt("设定名称（如：角色-小吴 / 场景-竹林）");
-        if (!name || !name.trim()) return;
-        openAssetPicker({
-            kind: "image",
-            title: `为「${name.trim()}」选择参考图`,
-            onPick: async (asset) => {
-                await call("/waxa/projects/assets", {
-                    json: { action: "create", project_id: proj.id, type: "character", name: name.trim(), active_asset_id: asset.id },
-                });
-                await reloadProject();
-            },
-        });
-    });
-    assetHead.append(addAssetBtn);
+    addAssetBtn.addEventListener("click", () => openCreateStudioAssetModal(proj));
+
+    let assetFilterType = state.studioAssetFilter || "all";
+    let assetMultiMode = false;
+    const selectedStudioAssetIds = new Set();
+
+    const multiToggleBtn = element("button", "waxa-studio-btn", "多选");
+    multiToggleBtn.type = "button";
+    assetHeadRight.append(multiToggleBtn, addAssetBtn);
+    assetHead.append(assetHeadRight);
     assetSection.append(assetHead);
 
-    const list = proj.assets || [];
-    if (!list.length) {
-        assetSection.append(element("div", "waxa-studio-empty-box", T.noAssets));
-    } else {
-        const assetGrid = element("div", "waxa-studio-proj-grid");
+    // Category filter bar
+    const filterBar = element("div");
+    filterBar.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;";
+    const assetBodyHost = element("div");
+    assetSection.append(filterBar, assetBodyHost);
+
+    const renderProjectAssetsBody = () => {
+        filterBar.replaceChildren();
+        assetBodyHost.replaceChildren();
+
+        const allAssets = proj.assets || [];
+        const childrenByParent = new Map();
+        for (const a of allAssets) {
+            if (a.parent_id) {
+                if (!childrenByParent.has(a.parent_id)) childrenByParent.set(a.parent_id, []);
+                childrenByParent.get(a.parent_id).push(a);
+            }
+        }
+        const topAssets = allAssets.filter((a) => !a.parent_id);
+        const filterOpts = [["all", `全部 (${topAssets.length})`]];
+        for (const [k, lbl] of STUDIO_ASSET_TYPES) {
+            const cnt = topAssets.filter((a) => a.type === k).length;
+            if (cnt > 0 || assetFilterType === k) {
+                filterOpts.push([k, `${lbl} (${cnt})`]);
+            }
+        }
+        for (const [k, lbl] of filterOpts) {
+            const pill = element("button", `waxa-studio-btn${assetFilterType === k ? " is-primary" : ""}`, lbl);
+            pill.type = "button";
+            pill.style.padding = "4px 10px";
+            pill.style.fontSize = "12px";
+            pill.addEventListener("click", () => {
+                assetFilterType = k;
+                state.studioAssetFilter = k;
+                renderProjectAssetsBody();
+            });
+            filterBar.append(pill);
+        }
+
+        if (assetMultiMode || selectedStudioAssetIds.size > 0) {
+            const bulkBar = element("div");
+            bulkBar.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.04);margin-bottom:10px;";
+            bulkBar.append(element("span", "waxa-studio-label", `已选中：${selectedStudioAssetIds.size}`));
+
+            const mergeBtn = element("button", "waxa-studio-btn is-primary", "合并为多版本资产集");
+            mergeBtn.type = "button";
+            mergeBtn.disabled = selectedStudioAssetIds.size < 2;
+            mergeBtn.addEventListener("click", async () => {
+                const ids = [...selectedStudioAssetIds];
+                if (ids.length < 2) return;
+                const first = allAssets.find((a) => a.id === ids[0]);
+                const name = window.prompt("合并后的多版本资产名称：", first?.name || "未命名资产集");
+                if (name === null) return;
+                await call("/waxa/projects/assets", {
+                    json: { action: "merge", project_id: proj.id, studio_asset_ids: ids, name: name.trim() || first?.name },
+                });
+                selectedStudioAssetIds.clear();
+                assetMultiMode = false;
+                flash("已合并为多版本资产集", "success");
+                await reloadProject();
+            });
+
+            const typeSel = element("select", "waxa-studio-select");
+            typeSel.style.width = "auto";
+            for (const [val, lbl] of STUDIO_ASSET_TYPES) {
+                const opt = element("option", "", `改分类：${lbl}`);
+                opt.value = val;
+                typeSel.append(opt);
+            }
+            const applyTypeBtn = element("button", "waxa-studio-btn", "应用分类");
+            applyTypeBtn.type = "button";
+            applyTypeBtn.disabled = selectedStudioAssetIds.size === 0;
+            applyTypeBtn.addEventListener("click", async () => {
+                await call("/waxa/projects/assets", {
+                    json: { action: "bulk_type", project_id: proj.id, studio_asset_ids: [...selectedStudioAssetIds], type: typeSel.value },
+                });
+                selectedStudioAssetIds.clear();
+                assetMultiMode = false;
+                flash("已批量更新分类", "success");
+                await reloadProject();
+            });
+
+            const bulkDelBtn = element("button", "waxa-studio-btn is-danger", "批量移除");
+            bulkDelBtn.type = "button";
+            bulkDelBtn.disabled = selectedStudioAssetIds.size === 0;
+            bulkDelBtn.addEventListener("click", async () => {
+                if (!window.confirm(`确认从当前项目移除选中的 ${selectedStudioAssetIds.size} 个资产？`)) return;
+                await call("/waxa/projects/assets", {
+                    json: { action: "bulk_delete", project_id: proj.id, studio_asset_ids: [...selectedStudioAssetIds] },
+                });
+                selectedStudioAssetIds.clear();
+                assetMultiMode = false;
+                await reloadProject();
+            });
+
+            const groupBtn = element("button", "waxa-studio-btn", "归入集合");
+            groupBtn.type = "button";
+            groupBtn.disabled = selectedStudioAssetIds.size < 2;
+            groupBtn.addEventListener("click", async () => {
+                const ids = [...selectedStudioAssetIds];
+                if (ids.length < 2) return;
+                const first = allAssets.find((a) => a.id === ids[0]);
+                await call("/waxa/projects/assets", {
+                    json: { action: "group", project_id: proj.id, studio_asset_ids: ids },
+                });
+                selectedStudioAssetIds.clear();
+                assetMultiMode = false;
+                flash(`已将 ${ids.length - 1} 个附属资产归入「${first?.name || "主资产"}」集合`, "success");
+                await reloadProject();
+            });
+
+            bulkBar.append(mergeBtn, groupBtn, typeSel, applyTypeBtn, bulkDelBtn);
+            assetBodyHost.append(bulkBar);
+        }
+
+        const list = assetFilterType === "all" ? topAssets : topAssets.filter((a) => a.type === assetFilterType);
+        if (!list.length) {
+            assetBodyHost.append(element("div", "waxa-studio-empty-box", "暂无该分类的项目资产，点击右上角「＋ 新建资产」添加。"));
+            return;
+        }
+        const assetGrid = element("div", "waxa-studio-asset-grid");
         for (const item of list) {
-            const card = element("article", "waxa-studio-proj-card");
-            const cover = element("div", "waxa-studio-proj-cover");
+            const isSel = selectedStudioAssetIds.has(item.id);
+            const kids = childrenByParent.get(item.id) || [];
+            const card = element("article", `waxa-studio-asset-card${isSel ? " is-selected" : ""}`);
+            card.style.cursor = "pointer";
+            if (isSel) card.style.outline = "2px solid var(--waxa-accent, #24c48e)";
+
+            const cover = element("div", "waxa-studio-asset-cover");
             const url = mediaThumbUrl(item.media);
-            if (url) {
+            if (item.media?.kind === "audio" && item.media?.url) {
+                const audioWrap = element("div");
+                audioWrap.style.cssText = "width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;box-sizing:border-box;background:linear-gradient(135deg,#1d2230,#141720);";
+                audioWrap.append(element("div", "waxa-studio-proj-placeholder", `🎵 ${studioTypeLabel(item.type)}`));
+                const aud = document.createElement("audio");
+                aud.src = item.media.url;
+                aud.controls = true;
+                aud.style.cssText = "width:100%;height:32px;";
+                aud.addEventListener("click", (e) => e.stopPropagation());
+                audioWrap.append(aud);
+                cover.append(audioWrap);
+            } else if (url) {
                 const img = element("img");
                 img.src = url;
                 cover.append(img);
             } else {
-                cover.append(element("div", "waxa-studio-proj-placeholder", item.type || "A"));
+                cover.append(element("div", "waxa-studio-proj-placeholder", studioTypeLabel(item.type)));
             }
+            cover.append(element("span", "waxa-studio-asset-badge", studioTypeLabel(item.type)));
+            if (kids.length) {
+                cover.append(element("span", "waxa-studio-asset-colbadge", `集合 · 含 ${kids.length} 附属`));
+            }
+
+            if (assetMultiMode) {
+                const cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.checked = isSel;
+                cb.style.cssText = "position:absolute;top:8px;left:8px;width:18px;height:18px;z-index:2;";
+                cb.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    if (cb.checked) selectedStudioAssetIds.add(item.id);
+                    else selectedStudioAssetIds.delete(item.id);
+                    renderProjectAssetsBody();
+                });
+                cover.append(cb);
+            }
+
             const info = element("div", "waxa-studio-proj-info");
             info.append(element("div", "waxa-studio-proj-title", item.name));
-            info.append(element("div", "waxa-studio-proj-meta", `${item.type} · ${(item.versions || []).length} 版本`));
+            info.append(element("div", "waxa-studio-proj-meta", `${studioTypeLabel(item.type)} · ${(item.versions || []).length} 版本`));
             const actions = element("div", "waxa-studio-proj-actions");
+            const detailBtn = element("button", "waxa-studio-btn", "详情");
+            detailBtn.type = "button";
+            detailBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                openStudioAssetDetailModal(proj, item);
+            });
             const verBtn = element("button", "waxa-studio-btn", T.addVersion);
             verBtn.type = "button";
-            verBtn.addEventListener("click", () => {
+            verBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                const isAudio = ["bgm", "sfx", "dialogue", "voice_ref"].includes(item.type);
                 openAssetPicker({
-                    kind: "image",
-                    title: `为「${item.name}」追加设定图`,
+                    kind: isAudio ? "audio" : "all",
+                    title: `为「${item.name}」追加版本`,
                     onPick: async (asset) => {
                         await call("/waxa/projects/assets", {
                             json: { action: "add_version", project_id: proj.id, studio_asset_id: item.id, asset_id: asset.id },
@@ -1089,23 +2025,547 @@ function paintEpisodesTab(host) {
                     },
                 });
             });
-            const delBtn = element("button", "waxa-studio-btn is-danger", T.remove);
-            delBtn.type = "button";
-            delBtn.addEventListener("click", async () => {
-                if (!window.confirm(T.confirmDelAsset)) return;
-                await call("/waxa/projects/assets", {
-                    json: { action: "delete", project_id: proj.id, studio_asset_id: item.id },
+            actions.append(detailBtn, verBtn);
+            info.append(actions);
+            card.append(cover, info);
+            card.addEventListener("click", () => {
+                if (assetMultiMode) {
+                    if (selectedStudioAssetIds.has(item.id)) selectedStudioAssetIds.delete(item.id);
+                    else selectedStudioAssetIds.add(item.id);
+                    renderProjectAssetsBody();
+                } else {
+                    openStudioAssetDetailModal(proj, item);
+                }
+            });
+            assetGrid.append(card);
+        }
+        assetBodyHost.append(assetGrid);
+    };
+
+    multiToggleBtn.addEventListener("click", () => {
+        assetMultiMode = !assetMultiMode;
+        if (!assetMultiMode) selectedStudioAssetIds.clear();
+        multiToggleBtn.classList.toggle("is-primary", assetMultiMode);
+        renderProjectAssetsBody();
+    });
+    renderProjectAssetsBody();
+    host.append(assetSection);
+
+    // 成片与导出记录区（始终显示，支持导入外部剪辑成片）
+    const cutsList = proj.cuts || [];
+    const cutsSection = element("section", "waxa-studio-home-section");
+    const cutsHead = element("div", "waxa-studio-home-head");
+    cutsHead.append(element("h3", "waxa-studio-home-title", "成片记录"));
+    const cutsHeadRight = element("div");
+    cutsHeadRight.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
+    const scanCutsBtn = element("button", "waxa-studio-btn", "扫描 Cuts 目录");
+    scanCutsBtn.type = "button";
+    scanCutsBtn.addEventListener("click", async () => {
+        scanCutsBtn.disabled = true;
+        try {
+            const res = await call("/waxa/projects/cuts", {
+                json: { action: "scan", project_id: proj.id },
+            });
+            if (res.imported > 0) {
+                flash(`已从 Cuts 目录同步 ${res.imported} 条成片`, "success");
+                await reloadProject();
+            } else {
+                flash(`扫描完成（匹配 ${res.scanned || 0} 个文件，新增 0 条）`, "info");
+            }
+        } catch (err) {
+            flash(err?.message || "扫描失败", "error");
+        } finally {
+            scanCutsBtn.disabled = false;
+        }
+    });
+    const importCutBtn = element("button", "waxa-studio-btn is-primary", "＋ 导入外部成片");
+    importCutBtn.type = "button";
+    importCutBtn.addEventListener("click", () => {
+        const eps = proj.episodes || [];
+        const backdrop = element("div", "waxa-studio-modal-back");
+        const modal = element("div", "waxa-studio-modal");
+        modal.style.maxWidth = "460px";
+        modal.setAttribute("role", "dialog");
+        const close = () => backdrop.remove();
+        const hd = element("div", "waxa-studio-modal-head");
+        hd.append(element("h3", "", "导入外部成片"));
+        const xb = element("button", "waxa-studio-iconbtn", "×");
+        xb.type = "button";
+        xb.addEventListener("click", close);
+        hd.append(xb);
+
+        const bd = element("div", "waxa-studio-modal-body");
+        const epSel = element("select", "waxa-studio-select");
+        const noneOpt = element("option", "", "（不限定单集 / 项目总成片）");
+        noneOpt.value = "";
+        epSel.append(noneOpt);
+        for (const epItem of eps) {
+            const opt = element("option", "", `${epItem.code} · ${epItem.title}`);
+            opt.value = epItem.id;
+            epSel.append(opt);
+        }
+        if (eps.length) epSel.value = eps[0].id;
+        const titleIn = element("input", "waxa-studio-input");
+        titleIn.placeholder = "例如：EP01 终剪成片 v1";
+        const mkF = (l, c) => {
+            const f = element("div", "waxa-studio-field");
+            f.append(element("label", "waxa-studio-label", l), c);
+            return f;
+        };
+        bd.append(mkF("关联单集", epSel), mkF("成片名称", titleIn));
+        bd.append(element("div", "waxa-studio-hint", "提示：外部剪辑导出的成片可先放到 ComfyUI Output 或 Input 目录，再从资产库选入。"));
+
+        const ft = element("div", "waxa-studio-modal-foot");
+        const cBtn = element("button", "waxa-studio-btn", T.cancel);
+        cBtn.type = "button";
+        cBtn.addEventListener("click", close);
+        const pickBtn = element("button", "waxa-studio-btn is-primary", "选择视频并导入");
+        pickBtn.type = "button";
+        pickBtn.addEventListener("click", () => {
+            const epId = epSel.value;
+            const epMatch = eps.find((x) => x.id === epId);
+            const cutTitle = titleIn.value.trim() || (epMatch ? `${epMatch.code} 外部成片` : "外部成片");
+            close();
+            openAssetPicker({
+                kind: "video",
+                title: `为「${cutTitle}」选择成片视频`,
+                onPick: async (asset) => {
+                    await call("/waxa/projects/cuts", {
+                        json: {
+                            action: "create",
+                            project_id: proj.id,
+                            episode_id: epId,
+                            title: cutTitle,
+                            asset_id: asset.id,
+                            duration_sec: Number(asset.duration || 0),
+                        },
+                    });
+                    flash("外部成片已导入", "success");
+                    await reloadProject();
+                },
+            });
+        });
+        ft.append(cBtn, pickBtn);
+        modal.append(hd, bd, ft);
+        backdrop.append(modal);
+        backdrop.addEventListener("click", (ev) => { if (ev.target === backdrop) close(); });
+        document.body.append(backdrop);
+    });
+    cutsHeadRight.append(scanCutsBtn, importCutBtn);
+    cutsHead.append(cutsHeadRight);
+    cutsSection.append(cutsHead);
+
+    if (!cutsList.length) {
+        cutsSection.append(element("div", "waxa-studio-empty-box", "暂无成片记录。可在分镜时间轴「导出 → 导出成片」，或点击右上角「＋ 导入外部成片」。"));
+    } else {
+        const cutsGrid = element("div", "waxa-studio-proj-grid");
+        const epMap = new Map((proj.episodes || []).map((ep) => [ep.id, ep]));
+        for (const cut of cutsList) {
+            const card = element("article", "waxa-studio-proj-card");
+            const cover = element("div", "waxa-studio-proj-cover");
+            const thumb = mediaThumbUrl(cut.media);
+            if (thumb) {
+                const img = element("img");
+                img.src = thumb;
+                cover.append(img);
+            } else {
+                cover.append(element("div", "waxa-studio-proj-placeholder", "🎬 成片"));
+            }
+            const info = element("div", "waxa-studio-proj-info");
+            const epInfo = epMap.get(cut.episode_id);
+            info.append(element("div", "waxa-studio-proj-title", cut.title || "成片"));
+            info.append(
+                element(
+                    "div",
+                    "waxa-studio-proj-meta",
+                    `${epInfo ? `${epInfo.code} · ` : ""}${cut.duration_sec ? `${Number(cut.duration_sec).toFixed(1)}s · ` : ""}${cut.created_at || ""}`,
+                ),
+            );
+            const actions = element("div", "waxa-studio-proj-actions");
+            if (cut.media?.url) {
+                const playBtn = element("button", "waxa-studio-btn is-primary", "▶ 播放");
+                playBtn.type = "button";
+                playBtn.addEventListener("click", () => openCutPlayerModal(cut));
+                const dlBtn = element("a", "waxa-studio-btn", "下载");
+                dlBtn.href = cut.media.url;
+                dlBtn.download = cut.media.name || `${cut.title || "cut"}.mp4`;
+                actions.append(playBtn, dlBtn);
+            }
+            const delCutBtn = element("button", "waxa-studio-btn is-danger", T.remove);
+            delCutBtn.type = "button";
+            delCutBtn.addEventListener("click", async () => {
+                if (!window.confirm("确认移除这条成片记录？（磁盘文件保留）")) return;
+                await call("/waxa/projects/cuts", {
+                    json: { action: "delete", project_id: proj.id, cut_id: cut.id },
                 });
                 await reloadProject();
             });
-            actions.append(verBtn, delBtn);
+            actions.append(delCutBtn);
             info.append(actions);
             card.append(cover, info);
-            assetGrid.append(card);
+            cutsGrid.append(card);
         }
-        assetSection.append(assetGrid);
+        cutsSection.append(cutsGrid);
     }
-    host.append(assetSection);
+    host.append(cutsSection);
+}
+
+function paintEpisodeHome(host) {
+    const proj = state.project;
+    const ep = currentEpisode();
+    if (!proj || !ep) {
+        host.append(element("div", "waxa-studio-empty-box", "未找到当前单集"));
+        return;
+    }
+    const epShots = currentShots();
+    const epCuts = (proj.cuts || []).filter((c) => c.episode_id === ep.id);
+    const wrap = element("div", "waxa-ep-home");
+
+    // Hero bar
+    const hero = element("div", "waxa-ep-hero");
+    const heroInfo = element("div");
+    heroInfo.append(
+        element("h2", "waxa-studio-home-title", `${ep.code} · ${ep.title}`),
+        element(
+            "div",
+            "waxa-studio-hint",
+            `${epShots.length} 个激活分镜 · ${epCuts.length} 个成片版本${ep.synopsis ? ` · ${ep.synopsis}` : ""}`,
+        ),
+    );
+    const heroBtns = element("div");
+    heroBtns.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
+    const goTimelineBtn = element("button", "waxa-studio-btn is-primary", "编辑分镜时间轴 →");
+    goTimelineBtn.type = "button";
+    goTimelineBtn.addEventListener("click", () => {
+        state.tab = "timeline";
+        state.mobileDetailOpen = false;
+        state.selectedShotId = epShots[0]?.id || null;
+        go(proj.id, ep.id);
+    });
+    heroBtns.append(goTimelineBtn);
+    hero.append(heroInfo, heroBtns);
+    wrap.append(hero);
+
+    // 1. 本集成片
+    const cutSec = element("section", "waxa-studio-home-section");
+    const cutHead = element("div", "waxa-studio-home-head");
+    cutHead.append(element("h3", "waxa-studio-home-title", "本集成片"));
+    const cutBtns = element("div");
+    cutBtns.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;";
+    const scanBtn = element("button", "waxa-studio-btn", "扫描 Cuts 目录");
+    scanBtn.type = "button";
+    scanBtn.addEventListener("click", async () => {
+        const res = await call("/waxa/projects/cuts", {
+            json: { action: "scan", project_id: proj.id, episode_id: ep.id },
+        });
+        flash(res.imported ? `已同步 ${res.imported} 条成片` : "未发现新成片", res.imported ? "success" : "info");
+        if (res.imported) await reloadProject();
+    });
+    const impCutBtn = element("button", "waxa-studio-btn is-primary", "＋ 导入外部成片");
+    impCutBtn.type = "button";
+    impCutBtn.addEventListener("click", () => {
+        const title = window.prompt("外部成片名称（如：v1_抖音古风bgm版）", `${ep.code} 外部成片`);
+        if (!title || !title.trim()) return;
+        openAssetPicker({
+            kind: "video",
+            title: `为「${ep.code}」选择成片视频`,
+            onPick: async (asset) => {
+                await call("/waxa/projects/cuts", {
+                    json: {
+                        action: "create",
+                        project_id: proj.id,
+                        episode_id: ep.id,
+                        title: title.trim(),
+                        asset_id: asset.id,
+                        duration_sec: Number(asset.duration || 0),
+                    },
+                });
+                flash("已导入成片", "success");
+                await reloadProject();
+            },
+        });
+    });
+    cutBtns.append(scanBtn, impCutBtn);
+    cutHead.append(cutBtns);
+    cutSec.append(cutHead);
+    if (!epCuts.length) {
+        cutSec.append(element("div", "waxa-studio-empty-box", "本集暂无成片。可进入分镜时间轴「导出成片」，或将外部剪辑好的 v1/v2.mp4 放入 Cuts 目录后点击扫描。"));
+    } else {
+        const cGrid = element("div", "waxa-studio-proj-grid");
+        for (const cut of epCuts) {
+            const card = element("article", "waxa-studio-proj-card");
+            const cover = element("div", "waxa-studio-proj-cover");
+            const thumb = mediaThumbUrl(cut.media);
+            if (thumb) {
+                const img = element("img");
+                img.src = thumb;
+                cover.append(img);
+            } else {
+                cover.append(element("div", "waxa-studio-proj-placeholder", "🎬 成片"));
+            }
+            const info = element("div", "waxa-studio-proj-info");
+            info.append(element("div", "waxa-studio-proj-title", cut.title || "成片"));
+            info.append(element("div", "waxa-studio-proj-meta", `${cut.duration_sec ? `${Number(cut.duration_sec).toFixed(1)}s · ` : ""}${cut.created_at || ""}`));
+            const acts = element("div", "waxa-studio-proj-actions");
+            if (cut.media?.url) {
+                const pBtn = element("button", "waxa-studio-btn is-primary", "▶ 播放");
+                pBtn.type = "button";
+                pBtn.addEventListener("click", () => openCutPlayerModal(cut));
+                const dBtn = element("a", "waxa-studio-btn", "下载");
+                dBtn.href = cut.media.url;
+                dBtn.download = cut.media.name || `${cut.title || "cut"}.mp4`;
+                acts.append(pBtn, dBtn);
+            }
+            const rmBtn = element("button", "waxa-studio-btn is-danger", T.remove);
+            rmBtn.type = "button";
+            rmBtn.addEventListener("click", async () => {
+                if (!window.confirm("确认移除这条成片记录？")) return;
+                await call("/waxa/projects/cuts", { json: { action: "delete", project_id: proj.id, cut_id: cut.id } });
+                await reloadProject();
+            });
+            acts.append(rmBtn);
+            info.append(acts);
+            card.append(cover, info);
+            cGrid.append(card);
+        }
+        cutSec.append(cGrid);
+    }
+    wrap.append(cutSec);
+
+    // 2. 发布基本信息（标题 / 描述 / 标签三件套）
+    const pubInfoSec = element("section", "waxa-studio-home-section");
+    const pubInfoHead = element("div", "waxa-studio-home-head");
+    pubInfoHead.append(element("h3", "waxa-studio-home-title", "发布基本信息"));
+    const savePubBtn = element("button", "waxa-studio-btn is-primary", "保存发布信息");
+    savePubBtn.type = "button";
+    pubInfoHead.append(savePubBtn);
+    pubInfoSec.append(pubInfoHead);
+
+    const ptIn = element("input", "waxa-studio-input");
+    ptIn.placeholder = `发布标题（默认可填：${ep.title}）`;
+    ptIn.value = ep.publish_title || "";
+    const pdIn = element("textarea", "waxa-studio-textarea");
+    pdIn.rows = 3;
+    pdIn.placeholder = "发布文案 / 简介…";
+    pdIn.value = ep.publish_desc || "";
+    const ptagIn = element("input", "waxa-studio-input");
+    ptagIn.placeholder = "标签1, 标签2, 标签3（支持中英文逗号）";
+    ptagIn.value = ep.publish_tags || "";
+    const mkPF = (l, c) => {
+        const f = element("div", "waxa-studio-field");
+        f.append(element("label", "waxa-studio-label", l), c);
+        return f;
+    };
+    const pubForm = element("div");
+    pubForm.style.cssText = "display:flex;flex-direction:column;gap:10px;";
+    pubForm.append(mkPF("发布标题", ptIn), mkPF("发布描述", pdIn), mkPF("发布标签", ptagIn));
+    savePubBtn.addEventListener("click", async () => {
+        await call("/waxa/projects/episodes", {
+            json: {
+                action: "update_publish",
+                project_id: proj.id,
+                episode_id: ep.id,
+                publish_title: ptIn.value.trim(),
+                publish_desc: pdIn.value.trim(),
+                publish_tags: ptagIn.value.trim(),
+            },
+        });
+        ep.publish_title = ptIn.value.trim();
+        ep.publish_desc = pdIn.value.trim();
+        ep.publish_tags = ptagIn.value.trim();
+        flash("发布基本信息已保存", "success");
+    });
+    pubInfoSec.append(pubForm);
+    wrap.append(pubInfoSec);
+
+    // 3. 多比例封面设置 (3:4, 16:9, 4:3, 9:16)
+    const covSec = element("section", "waxa-studio-home-section");
+    covSec.append(element("div", "waxa-studio-home-head", element("h3", "waxa-studio-home-title", "多比例平台封面")));
+    const covGrid = element("div", "waxa-ep-cover-grid");
+    const COVER_RATIOS = [
+        ["3:4", "3:4 竖版海报（小红书/B站竖屏）", "3 / 4"],
+        ["16:9", "16:9 横版封面（B站/YouTube）", "16 / 9"],
+        ["4:3", "4:3 传统封面", "4 / 3"],
+        ["9:16", "9:16 竖屏封面（抖音/快手）", "9 / 16"],
+    ];
+    for (const [ratio, label, cssRatio] of COVER_RATIOS) {
+        const covCard = element("div", "waxa-ep-cover-card");
+        const covData = (ep.covers || {})[ratio] || null;
+        const frame = element("div", "waxa-ep-cover-frame");
+        frame.style.aspectRatio = cssRatio;
+        const thumb = mediaThumbUrl(covData?.media);
+        if (thumb) {
+            const im = document.createElement("img");
+            im.src = thumb;
+            frame.append(im);
+        } else {
+            frame.append(element("span", "waxa-studio-hint", ratio));
+        }
+        const btns = element("div");
+        btns.style.cssText = "display:flex;gap:6px;";
+        const pickCBtn = element("button", "waxa-studio-btn", covData ? "更换" : "设置封面");
+        pickCBtn.type = "button";
+        pickCBtn.style.flex = "1";
+        pickCBtn.addEventListener("click", () => {
+            openAssetPicker({
+                kind: "image",
+                title: `选择 ${ratio} 封面图`,
+                onPick: async (asset) => {
+                    await call("/waxa/projects/episodes", {
+                        json: {
+                            action: "update_publish",
+                            project_id: proj.id,
+                            episode_id: ep.id,
+                            covers: { [ratio]: { asset_id: asset.id } },
+                        },
+                    });
+                    flash(`已设置 ${ratio} 封面`, "success");
+                    await reloadProject();
+                },
+            });
+        });
+        btns.append(pickCBtn);
+        if (covData) {
+            const clrBtn = element("button", "waxa-studio-btn is-danger", "清除");
+            clrBtn.type = "button";
+            clrBtn.addEventListener("click", async () => {
+                await call("/waxa/projects/episodes", {
+                    json: {
+                        action: "update_publish",
+                        project_id: proj.id,
+                        episode_id: ep.id,
+                        covers: { [ratio]: { asset_id: "" } },
+                    },
+                });
+                await reloadProject();
+            });
+            btns.append(clrBtn);
+        }
+        covCard.append(frame, element("div", "waxa-studio-hint", label), btns);
+        covGrid.append(covCard);
+    }
+    covSec.append(covGrid);
+    wrap.append(covSec);
+
+    // 4. 平台发布与数据统计
+    const statSec = element("section", "waxa-studio-home-section");
+    const statHead = element("div", "waxa-studio-home-head");
+    statHead.append(element("h3", "waxa-studio-home-title", "平台发布与数据统计"));
+    const addPubBtn = element("button", "waxa-studio-btn is-primary", "＋ 添加发布记录");
+    addPubBtn.type = "button";
+    const openPubModal = (existing = null) => {
+        const back = element("div", "waxa-studio-modal-back");
+        const mod = element("div", "waxa-studio-modal");
+        mod.style.maxWidth = "480px";
+        const close = () => back.remove();
+        const hd = element("div", "waxa-studio-modal-head");
+        hd.append(element("h3", "", existing ? `更新数据 · ${existing.platform}` : "添加发布平台记录"));
+        const xb = element("button", "waxa-studio-iconbtn", "×");
+        xb.type = "button";
+        xb.addEventListener("click", close);
+        hd.append(xb);
+        const bd = element("div", "waxa-studio-modal-body");
+        const platSel = element("select", "waxa-studio-select");
+        for (const p of ["B站", "抖音", "小红书", "YouTube", "微信视频号", "CivitAI", "其他"]) {
+            const opt = element("option", "", p);
+            opt.value = p;
+            platSel.append(opt);
+        }
+        platSel.value = existing?.platform || "B站";
+        const urlIn = element("input", "waxa-studio-input");
+        urlIn.placeholder = "作品链接（可选）";
+        urlIn.value = existing?.url || "";
+        const mkNum = (v) => {
+            const i = element("input", "waxa-studio-input");
+            i.type = "number";
+            i.min = "0";
+            i.value = String(v ?? 0);
+            return i;
+        };
+        const viewsIn = mkNum(existing?.views);
+        const likesIn = mkNum(existing?.likes);
+        const favIn = mkNum(existing?.favorites);
+        const cmtIn = mkNum(existing?.comments);
+        const grid2 = element("div");
+        grid2.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:10px;";
+        grid2.append(mkPF("播放 / 浏览", viewsIn), mkPF("点赞", likesIn), mkPF("收藏", favIn), mkPF("评论", cmtIn));
+        bd.append(mkPF("发布平台", platSel), mkPF("作品链接", urlIn), grid2);
+
+        const ft = element("div", "waxa-studio-modal-foot");
+        const cBtn = element("button", "waxa-studio-btn", T.cancel);
+        cBtn.type = "button";
+        cBtn.addEventListener("click", close);
+        const sBtn = element("button", "waxa-studio-btn is-primary", T.save);
+        sBtn.type = "button";
+        sBtn.addEventListener("click", async () => {
+            await call("/waxa/projects/episodes", {
+                json: {
+                    action: "save_publication",
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    publication_id: existing?.id || "",
+                    platform: platSel.value,
+                    url: urlIn.value.trim(),
+                    views: Number(viewsIn.value) || 0,
+                    likes: Number(likesIn.value) || 0,
+                    favorites: Number(favIn.value) || 0,
+                    comments: Number(cmtIn.value) || 0,
+                },
+            });
+            close();
+            flash("发布统计已保存", "success");
+            await reloadProject();
+        });
+        ft.append(cBtn, sBtn);
+        mod.append(hd, bd, ft);
+        back.append(mod);
+        back.addEventListener("click", (ev) => { if (ev.target === back) close(); });
+        document.body.append(back);
+    };
+    addPubBtn.addEventListener("click", () => openPubModal(null));
+    statHead.append(addPubBtn);
+    statSec.append(statHead);
+
+    const pubs = ep.publications || [];
+    if (!pubs.length) {
+        statSec.append(element("div", "waxa-studio-empty-box", "暂无平台发布记录。发布成片后可在此登记各平台链接与播放/点赞/收藏数据。"));
+    } else {
+        const pList = element("div", "waxa-ep-pub-list");
+        for (const pub of pubs) {
+            const row = element("div", "waxa-ep-pub-row");
+            const left = element("div");
+            left.append(
+                element("div", "waxa-studio-proj-title", `${pub.platform} · 播放 ${pub.views || 0} · 点赞 ${pub.likes || 0} · 收藏 ${pub.favorites || 0} · 评论 ${pub.comments || 0}`),
+                element("div", "waxa-studio-hint", `${pub.url ? `${pub.url} · ` : ""}更新于 ${pub.updated_at || ""}`),
+            );
+            const right = element("div");
+            right.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+            if (pub.url) {
+                const openLink = element("a", "waxa-studio-btn", "打开");
+                openLink.href = pub.url;
+                openLink.target = "_blank";
+                openLink.rel = "noopener";
+                right.append(openLink);
+            }
+            const editPBtn = element("button", "waxa-studio-btn", "更新数据");
+            editPBtn.type = "button";
+            editPBtn.addEventListener("click", () => openPubModal(pub));
+            const delPBtn = element("button", "waxa-studio-btn is-danger", T.remove);
+            delPBtn.type = "button";
+            delPBtn.addEventListener("click", async () => {
+                await call("/waxa/projects/episodes", {
+                    json: { action: "delete_publication", project_id: proj.id, episode_id: ep.id, publication_id: pub.id },
+                });
+                await reloadProject();
+            });
+            right.append(editPBtn, delPBtn);
+            row.append(left, right);
+            pList.append(row);
+        }
+        statSec.append(pList);
+    }
+    wrap.append(statSec);
+    host.append(wrap);
 }
 
 let openShotMenuEl = null;
@@ -1542,6 +3002,20 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
             },
         },
         {
+            text: "整理分镜到文件夹",
+            onClick: () => {
+                if (!ep) return;
+                openReconcileModal(proj, ep, "organize");
+            },
+        },
+        {
+            text: "扫描文件夹改动",
+            onClick: () => {
+                if (!ep) return;
+                openReconcileModal(proj, ep, "scan");
+            },
+        },
+        {
             text: "一键清理重复分镜",
             onClick: async () => {
                 if (!ep) return;
@@ -1598,9 +3072,18 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
             return;
         }
         try {
+            const note = window.prompt("成片备注（可留空，如：抖音古风bgm版；留空则命名为 v1.mp4 / v2.mp4）", "");
+            if (note === null) return;
             flash(`正在提交成片渲染（共 ${videoClips.length} 段）…`, "info");
             const started = await call("/waxa/video/stitch", {
-                json: { clips: videoClips, fit: "contain", audio: true },
+                json: {
+                    clips: videoClips,
+                    fit: "contain",
+                    audio: true,
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    note: note.trim(),
+                },
             });
             const jobId = started.job;
             if (!jobId) throw new Error("未获取到渲染任务 ID");
@@ -1608,13 +3091,14 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
                 await new Promise((r) => window.setTimeout(r, 900));
                 const prog = await call(`/waxa/video/progress?job=${encodeURIComponent(jobId)}`);
                 if (prog.state === "done") {
-                    flash("成片导出完成！", "success");
+                    flash("成片导出完成并已写入成片记录！", "success");
                     if (prog.url) {
                         const a = document.createElement("a");
                         a.href = prog.url;
                         a.download = prog.result?.filename || `${ep.code || "episode"}.mp4`;
                         a.click();
                     }
+                    await reloadProject();
                     break;
                 }
                 if (prog.state === "error" || prog.state === "failed") {
@@ -1726,7 +3210,7 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
     host.append(epBar);
 
     const archived = archivedShots();
-    const validIds = new Set(shots.map((s) => s.id));
+    const validIds = new Set([...shots, ...archived].map((s) => s.id));
     for (const id of [...state.selectedShotIds]) {
         if (!validIds.has(id)) state.selectedShotIds.delete(id);
     }
@@ -1751,21 +3235,27 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
     mergeVerBtn.type = "button";
     const archiveBatchBtn = element("button", "waxa-studio-btn", "归档");
     archiveBatchBtn.type = "button";
+    const restoreBatchBtn = element("button", "waxa-studio-btn is-primary", "批量启用");
+    restoreBatchBtn.type = "button";
     const removeBatchBtn = element("button", "waxa-studio-btn is-danger", "");
     removeBatchBtn.type = "button";
-    batchActions.append(selectAllShotsBtn, clearShotsBtn, mergeVerBtn, moveBatchBtn, copyBatchBtn, archiveBatchBtn, removeBatchBtn);
+    batchActions.append(selectAllShotsBtn, clearShotsBtn, mergeVerBtn, moveBatchBtn, copyBatchBtn, restoreBatchBtn, archiveBatchBtn, removeBatchBtn);
     batchBar.append(batchText, batchActions);
     host.append(batchBar);
 
     const shotCardMap = new Map();
     const shotTargetMap = new Map();
+    const archivedIdSet = new Set(archived.map((s) => s.id));
     const syncShotBatchBar = () => {
         const count = state.selectedShotIds.size;
+        const archivedSelCount = [...state.selectedShotIds].filter((id) => archivedIdSet.has(id)).length;
         const activeMulti = state.multiSelectMode || count > 0;
         batchBar.hidden = !activeMulti;
         mergeVerBtn.hidden = count < 2;
         moveBatchBtn.disabled = count === 0;
         copyBatchBtn.disabled = count === 0;
+        restoreBatchBtn.hidden = archivedSelCount === 0;
+        restoreBatchBtn.textContent = archivedSelCount > 0 ? `批量启用 (${archivedSelCount})` : "批量启用";
         archiveBatchBtn.disabled = count === 0;
         removeBatchBtn.disabled = count === 0;
         batchText.textContent = count > 0 ? `已选中：${count}` : "点击分镜卡片进行多选";
@@ -1834,6 +3324,17 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
         state.lastShotIdx = -1;
         if (res.shot_id) state.selectedShotId = res.shot_id;
         flash(`已合并为多版本分镜（共 ${res.versions || ids.length} 个版本）`, "success");
+        await reloadProject();
+    });
+    restoreBatchBtn.addEventListener("click", async () => {
+        const ids = [...state.selectedShotIds].filter((id) => archivedIdSet.has(id));
+        if (!ids.length) return;
+        await call("/waxa/projects/shots", {
+            json: { action: "archive_batch", project_id: proj.id, shot_ids: ids, archived: false },
+        });
+        state.selectedShotIds.clear();
+        state.lastShotIdx = -1;
+        flash(`已恢复启用 ${ids.length} 个片段`, "success");
         await reloadProject();
     });
     archiveBatchBtn.addEventListener("click", async () => {
@@ -1983,10 +3484,11 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
 
     const doDropToTarget = async (targetShot, targetClipNum, zone = "before") => {
         if (!draggedShotId || draggedShotId === targetShot.id) return;
+        const allSelectable = [...shots, ...archived];
         const movingIds = state.selectedShotIds.has(draggedShotId) && state.selectedShotIds.size > 1
-            ? shots.filter((s) => state.selectedShotIds.has(s.id)).map((s) => s.id)
+            ? allSelectable.filter((s) => state.selectedShotIds.has(s.id)).map((s) => s.id)
             : [draggedShotId];
-        const dragShot = shots.find((s) => s.id === draggedShotId);
+        const dragShot = allSelectable.find((s) => s.id === draggedShotId);
         draggedShotId = null;
 
         if (zone === "merge") {
@@ -2442,6 +3944,7 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                 `waxa-studio-shot-card is-archived-card${shot.id === state.selectedShotId ? " is-selected" : ""}`,
             );
             card.dataset.shotId = shot.id;
+            shotCardMap.set(shot.id, card);
             card.draggable = true;
             card.addEventListener("dragstart", (e) => {
                 draggedShotId = shot.id;
@@ -2575,7 +4078,18 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                 window.addEventListener("pointercancel", onUp);
             });
 
-            mediaBox.append(moreBtn);
+            const chk = element("button", "waxa-studio-shot-check", "");
+            chk.type = "button";
+            chk.title = "多选 / 批量启用";
+            chk.addEventListener("pointerdown", (e) => e.stopPropagation());
+            chk.addEventListener("click", (e) => {
+                e.stopPropagation();
+                if (state.selectedShotIds.has(shot.id)) state.selectedShotIds.delete(shot.id);
+                else state.selectedShotIds.add(shot.id);
+                syncShotBatchBar();
+            });
+
+            mediaBox.append(chk, moreBtn);
             mediaBox.append(element("span", "waxa-studio-shot-code", "已归档"));
             mediaBox.append(element("span", "waxa-studio-shot-dur", `${shot.seconds || 5}s`));
 
@@ -2583,8 +4097,15 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
             body.append(element("div", "waxa-studio-shot-title", shot.title || `归档 ${aIdx + 1}`));
             body.append(element("div", "waxa-studio-shot-meta", `${shot.act || "第一幕"} · ${shot.scene || "SCN 1"}`));
             card.append(mediaBox, body, dragHandle);
-            card.addEventListener("click", () => {
+            card.addEventListener("click", (e) => {
+                if (suppressShotClick) return;
                 closeCardMenu();
+                if (state.multiSelectMode || e.ctrlKey || e.metaKey) {
+                    if (state.selectedShotIds.has(shot.id)) state.selectedShotIds.delete(shot.id);
+                    else state.selectedShotIds.add(shot.id);
+                    syncShotBatchBar();
+                    return;
+                }
                 state.selectedShotId = shot.id;
                 state.mobileDetailOpen = true;
                 paint();
@@ -2633,7 +4154,7 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
             if (additive || toggle) {
                 for (const id of base) state.selectedShotIds.add(id);
             }
-            for (const s of shots) {
+            for (const s of [...shots, ...archived]) {
                 const el = shotCardMap.get(s.id);
                 if (!el) continue;
                 const r = el.getBoundingClientRect();
@@ -2887,8 +4408,6 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     const saveTrimQuiet = async (nextIn, nextOut) => {
         shot.trim_in_sec = Number(nextIn.toFixed(2));
         shot.trim_out_sec = nextOut >= fullDur - 0.05 ? 0 : Number(nextOut.toFixed(2));
-        inIn.value = String(shot.trim_in_sec);
-        outIn.value = String(shot.trim_out_sec);
         await call("/waxa/projects/shots", {
             json: {
                 action: "update",
@@ -3126,22 +4645,33 @@ function paintShotDetail(host, proj, ep, shot, shots) {
         return row;
     };
 
+    const curActNum = parseActNum(curAct);
+    const curScnNum = Number((curScene.match(/(\d+)/) || [])[1]) || 1;
+
     const titleIn = element("input", "waxa-studio-input");
     titleIn.value = shot.title || "";
-    const actIn = element("input", "waxa-studio-input");
-    actIn.value = shot.act || "第一幕";
-    const sceneIn = element("input", "waxa-studio-input");
-    sceneIn.value = shot.scene || "SCN 1";
-    const sizeIn = element("input", "waxa-studio-input");
-    sizeIn.value = shot.shot_size || "中景";
-    const inIn = element("input", "waxa-studio-input");
-    inIn.type = "number";
-    inIn.step = "0.1";
-    inIn.value = String(shot.trim_in_sec || 0);
-    const outIn = element("input", "waxa-studio-input");
-    outIn.type = "number";
-    outIn.step = "0.1";
-    outIn.value = String(shot.trim_out_sec || 0);
+    const mkNumIn = (val) => {
+        const inp = element("input", "waxa-studio-input");
+        inp.type = "number";
+        inp.min = "1";
+        inp.step = "1";
+        inp.inputMode = "numeric";
+        inp.value = String(val);
+        return inp;
+    };
+    const actIn = mkNumIn(curActNum);
+    const sceneIn = mkNumIn(curScnNum);
+    const clipIn = mkNumIn(clipNum);
+    const SHOT_SIZES = ["远景", "全景", "中景", "中近景", "近景", "特写", "大特写", "微距"];
+    const sizeIn = element("select", "waxa-studio-select");
+    const curSize = (shot.shot_size || "中景").trim() || "中景";
+    const sizeOpts = SHOT_SIZES.includes(curSize) ? SHOT_SIZES : [curSize, ...SHOT_SIZES];
+    for (const sz of sizeOpts) {
+        const opt = element("option", "", sz);
+        opt.value = sz;
+        sizeIn.append(opt);
+    }
+    sizeIn.value = curSize;
     const promptIn = element("textarea", "waxa-studio-textarea");
     promptIn.value = shot.prompt || "";
 
@@ -3152,37 +4682,173 @@ function paintShotDetail(host, proj, ep, shot, shots) {
                 project_id: proj.id,
                 shot_id: shot.id,
                 title: titleIn.value.trim(),
-                act: actIn.value.trim() || "第一幕",
-                scene: sceneIn.value.trim() || "SCN 1",
                 shot_size: sizeIn.value.trim(),
                 seconds: Number(fullDur.toFixed(2)) || Number(shot.seconds) || 5,
-                trim_in_sec: Number(inIn.value) || 0,
-                trim_out_sec: Number(outIn.value) || 0,
+                trim_in_sec: Number(shot.trim_in_sec) || 0,
+                trim_out_sec: Number(shot.trim_out_sec) || 0,
                 prompt: promptIn.value,
             },
         });
         shot.title = titleIn.value.trim();
-        shot.act = actIn.value.trim() || "第一幕";
-        shot.scene = sceneIn.value.trim() || "SCN 1";
         shot.shot_size = sizeIn.value.trim();
         shot.prompt = promptIn.value;
         if (!silent) flash("已自动保存", "success");
     };
 
-    for (const inp of [titleIn, promptIn, actIn, sceneIn, sizeIn, inIn, outIn]) {
+    const moveShotByNumbers = async () => {
+        const nextAct = Math.max(1, Number.parseInt(actIn.value, 10) || 1);
+        const nextScn = Math.max(1, Number.parseInt(sceneIn.value, 10) || 1);
+        const nextClip = Math.max(1, Number.parseInt(clipIn.value, 10) || 1);
+        actIn.value = String(nextAct);
+        sceneIn.value = String(nextScn);
+        clipIn.value = String(nextClip);
+        try {
+            await call("/waxa/projects/shots", {
+                json: {
+                    action: "move",
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    shot_ids: [shot.id],
+                    act: String(nextAct),
+                    scene: String(nextScn),
+                    clip: nextClip,
+                },
+            });
+            flash(`已移动到 ACT ${nextAct} / SCN ${nextScn} / Clip ${nextClip}`, "success");
+            await reloadProject();
+        } catch (err) {
+            flash(err?.message || "移动失败", "error");
+        }
+    };
+
+    for (const inp of [titleIn, promptIn, sizeIn]) {
         inp.addEventListener("change", () => void saveFieldsQuiet(false));
     }
+    for (const inp of [actIn, sceneIn, clipIn]) {
+        inp.addEventListener("change", () => void moveShotByNumbers());
+    }
+
+    const twoColGrid = element("div");
+    twoColGrid.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:10px;";
+    twoColGrid.append(
+        field("幕次 (ACT)", actIn),
+        field("场景 (SCN)", sceneIn),
+        field("分镜 (CLIP)", clipIn),
+        field("景别", sizeIn),
+    );
 
     form.append(
         field("镜头标题", titleIn),
         field("画面提示词 / 备注", promptIn),
-        field("幕次 (ACT)", actIn),
-        field("场景 (SCN)", sceneIn),
-        field("景别", sizeIn),
-        field("入点 (秒)", inIn),
-        field("出点 (0=全长)", outIn),
+        twoColGrid,
     );
     host.append(form);
+
+    // 本镜引用参考 (shot_asset_refs)
+    const refsBox = element("div", "waxa-studio-genmeta");
+    const renderShotRefs = () => {
+        refsBox.replaceChildren();
+        const rHead = element("div");
+        rHead.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;";
+        rHead.append(element("div", "waxa-studio-genmeta-title", "本镜引用参考"));
+        const addRefBtn = element("button", "waxa-studio-btn", "＋ 关联项目资产");
+        addRefBtn.type = "button";
+        addRefBtn.style.padding = "4px 10px";
+        addRefBtn.style.fontSize = "12px";
+        addRefBtn.addEventListener("click", () => {
+            const avail = (proj.assets || []).filter((a) => !(shot.asset_refs || []).includes(a.id));
+            if (!avail.length) {
+                flash("没有可关联的新项目资产（可在项目主页新建）", "info");
+                return;
+            }
+            const back = element("div", "waxa-studio-modal-back");
+            const mod = element("div", "waxa-studio-modal");
+            mod.style.maxWidth = "560px";
+            const hd = element("div", "waxa-studio-modal-head");
+            hd.append(element("h3", "", "选择要关联到本镜的项目资产"));
+            const xb = element("button", "waxa-studio-iconbtn", "×");
+            xb.type = "button";
+            xb.addEventListener("click", () => back.remove());
+            hd.append(xb);
+            const bd = element("div", "waxa-studio-modal-body");
+            const grid = element("div");
+            grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;";
+            for (const a of avail) {
+                const tile = element("button", "waxa-studio-btn");
+                tile.type = "button";
+                tile.style.cssText = "display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;height:auto;";
+                const tUrl = mediaThumbUrl(a.media);
+                if (tUrl) {
+                    const im = document.createElement("img");
+                    im.src = tUrl;
+                    im.style.cssText = "width:100%;height:76px;object-fit:cover;border-radius:6px;";
+                    tile.append(im);
+                }
+                tile.append(element("span", "", `${studioTypeLabel(a.type)} · ${a.name}`));
+                tile.addEventListener("click", async () => {
+                    const nextRefs = [...(shot.asset_refs || []), a.id];
+                    await call("/waxa/projects/shots", {
+                        json: { action: "update", project_id: proj.id, shot_id: shot.id, asset_refs: nextRefs },
+                    });
+                    shot.asset_refs = nextRefs;
+                    back.remove();
+                    renderShotRefs();
+                    flash("已关联参考资产", "success");
+                });
+                grid.append(tile);
+            }
+            bd.append(grid);
+            mod.append(hd, bd);
+            back.append(mod);
+            back.addEventListener("click", (ev) => { if (ev.target === back) back.remove(); });
+            document.body.append(back);
+        });
+        rHead.append(addRefBtn);
+        refsBox.append(rHead);
+
+        const refIds = shot.asset_refs || [];
+        const assetMap = new Map((proj.assets || []).map((a) => [a.id, a]));
+        const resolved = refIds.map((id) => assetMap.get(id)).filter(Boolean);
+        if (!resolved.length) {
+            refsBox.append(element("div", "waxa-studio-genmeta-empty", "暂无引用参考（使用「Waxa Load Project Asset」节点或 LoadImage 时会自动记录）"));
+            return;
+        }
+        const row = element("div");
+        row.style.cssText = "display:flex;gap:10px;flex-wrap:wrap;";
+        for (const a of resolved) {
+            const chip = element("div");
+            chip.style.cssText = "display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);cursor:pointer;";
+            const tUrl = mediaThumbUrl(a.media);
+            if (tUrl) {
+                const im = document.createElement("img");
+                im.src = tUrl;
+                im.style.cssText = "width:36px;height:36px;object-fit:cover;border-radius:6px;";
+                chip.append(im);
+            }
+            const txt = element("div");
+            txt.style.fontSize = "12px";
+            txt.append(element("div", "", a.name), element("div", "waxa-studio-hint", studioTypeLabel(a.type)));
+            chip.append(txt);
+            const rm = element("button", "waxa-studio-iconbtn", "×");
+            rm.type = "button";
+            rm.title = "移除关联";
+            rm.addEventListener("click", async (ev) => {
+                ev.stopPropagation();
+                const nextRefs = (shot.asset_refs || []).filter((id) => id !== a.id);
+                await call("/waxa/projects/shots", {
+                    json: { action: "update", project_id: proj.id, shot_id: shot.id, asset_refs: nextRefs },
+                });
+                shot.asset_refs = nextRefs;
+                renderShotRefs();
+            });
+            chip.append(rm);
+            chip.addEventListener("click", () => openStudioAssetDetailModal(proj, a));
+            row.append(chip);
+        }
+        refsBox.append(row);
+    };
+    renderShotRefs();
+    host.append(refsBox);
 
     // Asset & generation metadata section (scroll down to inspect)
     const genBox = element("div", "waxa-studio-genmeta");

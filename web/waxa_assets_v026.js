@@ -114,6 +114,11 @@ const STRINGS = {
         dupMerged: "已合并",
         dupRetired: "条记录，回收",
         dupContents: "条内容行",
+        scanOutputTitle: "Output 目录扫描",
+        scanOutputHint: "在资源管理器手动移动、重命名或删除 Output 下的文件后，点击触发 ComfyUI 后台重新扫描同步。",
+        scanOutputBtn: "扫描 Output 目录变动",
+        scanOutputStarted: "已启动 Output 目录后台扫描，稍后列表将自动更新",
+        scanOutputRunning: "Output 扫描已在运行中，请稍候",
         versionMenu: "版本…",
         versionJoin: "合并为多版本",
         versionLeave: "移出版本",
@@ -514,6 +519,11 @@ const STRINGS = {
         dupMerged: "Merged",
         dupRetired: "record(s), retired",
         dupContents: "content row(s)",
+        scanOutputTitle: "Output Directory Scan",
+        scanOutputHint: "After manually moving, renaming, or deleting files in Output, trigger ComfyUI's background scan to sync.",
+        scanOutputBtn: "Scan Output Changes",
+        scanOutputStarted: "Started background scan for Output; the list will update shortly",
+        scanOutputRunning: "An Output scan is already in progress",
         versionMenu: "Versions…",
         versionJoin: "Group as versions",
         versionLeave: "Remove from set",
@@ -2382,7 +2392,33 @@ async function openSettingsDialog() {
         actionsRow(dupStatus, dupButton),
     );
 
+    const scanStatus = element("span", "waxa-assets-hint", "");
+    const scanButton = element("button", "waxa-assets-button", T.scanOutputBtn);
+    scanButton.type = "button";
+    scanButton.addEventListener("click", async () => {
+        scanButton.disabled = true;
+        try {
+            const res = await apiJson("/waxa/assets/scan", { method: "POST" });
+            say("info", res?.started ? T.scanOutputStarted : T.scanOutputRunning);
+            scanStatus.textContent = res?.started ? T.scanOutputStarted : T.scanOutputRunning;
+            window.setTimeout(() => {
+                if (state.results?.reload) void state.results.reload(false);
+            }, 3000);
+        } catch (error) {
+            say("error", error.message || String(error));
+        } finally {
+            scanButton.disabled = false;
+        }
+    });
+    const scanBox = element("div", "waxa-assets-settingsgroup");
+    scanBox.append(
+        element("p", "waxa-assets-hint", T.scanOutputHint),
+        actionsRow(scanStatus, scanButton),
+    );
+
     generalPanel.append(
+        element("h3", "waxa-assets-sectionhead", T.scanOutputTitle),
+        scanBox,
         element("h3", "waxa-assets-sectionhead", T.dupTitle),
         dupBox,
     );
@@ -4104,7 +4140,10 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
         head.append(element("h4", "", T.genResources));
         section.append(head);
         for (const item of meta.resources) {
-            const row = element("div", "waxa-assets-gen-res");
+            const row = element("div", "waxa-assets-gen-res is-clickable");
+            row.tabIndex = 0;
+            row.setAttribute("role", "button");
+            row.title = `筛选使用同一 ${item.type === "lora" ? "LoRA" : "Checkpoint"} 的资产`;
             row.append(
                 element(
                     "span",
@@ -4118,6 +4157,18 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
                     element("span", "waxa-assets-gen-weight", String(item.weight)),
                 );
             }
+            const trigger = () => {
+                if (state.results?.filterByResource) {
+                    closeLightbox();
+                    state.results.filterByResource(cleanModelName(item.name), item.type);
+                }
+            };
+            row.addEventListener("click", trigger);
+            row.addEventListener("keydown", (event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                trigger();
+            });
             section.append(row);
         }
         box.append(section);
@@ -5920,6 +5971,7 @@ async function openResults(options = {}) {
         if (current.prompt) count += 1;
         if (current.after || current.before) count += 1;
         if (current.tag) count += 1;
+        if (current.resource) count += 1;
         filterButton.textContent = count
             ? `${T.filterButton} · ${T.filterActive.replace("{n}", String(count))}`
             : T.filterButton;
@@ -6019,6 +6071,8 @@ async function openResults(options = {}) {
         Object.assign(current, {
             q: "",
             tag: "",
+            resource: "",
+            resourceType: "",
             rating: "all",
             sort: "generated:desc",
             source: "media",
@@ -6060,6 +6114,18 @@ async function openResults(options = {}) {
         compactButton.classList.remove("is-active");
         compactButton.setAttribute("aria-expanded", "false");
         runFilters();
+    };
+    current.filterByResource = (resourceName, resourceType = "") => {
+        if (!resourceName) return;
+        if (activeView !== "assets") switchView("assets");
+        current.resource = resourceName;
+        current.resourceType = resourceType || "";
+        popover.hidden = true;
+        compactPanel.hidden = true;
+        compactButton.classList.remove("is-active");
+        compactButton.setAttribute("aria-expanded", "false");
+        updateFilterBadge();
+        void current.fetchPage(1);
     };
     current.openProject = (projectId) => {
         if (projectId) switchView("projects", projectId);
@@ -6352,6 +6418,10 @@ async function openResults(options = {}) {
             if (current.rating !== "all") params.set("rating", current.rating);
             if (current.q) params.set("q", current.q);
             if (current.tag) params.set("tags", current.tag);
+            if (current.resource) {
+                params.set("resource", current.resource);
+                if (current.resourceType) params.set("resource_type", current.resourceType);
+            }
             if (current.meta) params.set("has_meta", "1");
             if (current.workflow) params.set("has_workflow", "1");
             if (current.prompt) params.set("has_prompt", "1");
@@ -6397,7 +6467,23 @@ async function openResults(options = {}) {
             // The row only exists for messages now; the count moved into the
             // pager, where it sits next to what it describes.
             status.dataset.kind = "info";
-            status.textContent = "";
+            if (current.resource) {
+                const lbl = current.resourceType === "lora" ? "LoRA" : "底模";
+                const clearBtn = element("button", "waxa-assets-linkbtn", " × 清除");
+                clearBtn.type = "button";
+                clearBtn.addEventListener("click", () => {
+                    current.resource = "";
+                    current.resourceType = "";
+                    updateFilterBadge();
+                    void current.fetchPage(1);
+                });
+                status.replaceChildren(
+                    document.createTextNode(`已按 ${lbl} 筛选：${current.resource}`),
+                    clearBtn,
+                );
+            } else {
+                status.textContent = "";
+            }
         } catch (error) {
             if (token !== current.token) return;
             if (error.status === 409 && error.payload?.error === "index_missing") {

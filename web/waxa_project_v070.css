@@ -1874,6 +1874,14 @@ html, body {
     font-size: 15px;
 }
 
+.waxa-studio-modal-body {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+}
+
 .waxa-studio-iconbtn {
     width: 28px;
     height: 28px;
@@ -3748,4 +3756,141 @@ html, body {
     .waxa-prj-subtitle {
         font-size: 11px;
     }
+}
+
+/* Project Assets: natural aspect-ratio cards (visually distinct from 16:9 episodes) */
+.waxa-studio-asset-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 14px;
+    align-items: start;
+}
+
+.waxa-studio-asset-card {
+    background: var(--waxa-prj-panel, #18181c);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.waxa-studio-asset-card:hover {
+    border-color: rgba(255, 255, 255, 0.24);
+}
+
+.waxa-studio-asset-cover {
+    position: relative;
+    background: #0d0d11;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 120px;
+}
+
+.waxa-studio-asset-cover img {
+    width: 100%;
+    height: auto;
+    max-height: 260px;
+    object-fit: contain;
+    display: block;
+}
+
+.waxa-studio-asset-badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(0, 0, 0, 0.68);
+    color: #e4e4e7;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.waxa-studio-asset-colbadge {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(36, 196, 142, 0.22);
+    color: #5eead4;
+    border: 1px solid rgba(36, 196, 142, 0.45);
+}
+
+/* Episode Home */
+.waxa-ep-home {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding-bottom: 36px;
+}
+
+.waxa-ep-hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 14px 18px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.waxa-ep-cover-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 14px;
+    align-items: end;
+}
+
+.waxa-ep-cover-card {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.waxa-ep-cover-frame {
+    width: 100%;
+    max-height: 220px;
+    background: #0d0d11;
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto;
+}
+
+.waxa-ep-cover-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.waxa-ep-pub-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.waxa-ep-pub-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
 }

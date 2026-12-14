@@ -150,6 +150,16 @@ class FilterClauseTests(unittest.TestCase):
         )
         self.assertIn("asset_tags st", " ".join(where))
 
+    def test_match_resource_handles_subfolders_and_type_boundary(self):
+        res = (
+            "checkpoint:moss\\pornmastermoss_v1.safetensors\n"
+            "lora:moss\\characters\\jiangshuying-moss_c1-st10000.safetensors"
+        )
+        self.assertEqual(assets_query._match_resource(res, "pornmastermoss_v1", "checkpoint"), 1)
+        self.assertEqual(assets_query._match_resource(res, "jiangshuying-moss_c1-st10000", "lora"), 1)
+        self.assertEqual(assets_query._match_resource(res, "jiangshuying-moss_c1-st10000", "checkpoint"), 0)
+        self.assertEqual(assets_query._match_resource(res, "pornmastermoss_v1", "lora"), 0)
+
     def test_meta_flags(self):
         where, _ = assets_query._build_where(
             {
@@ -366,6 +376,20 @@ class DuplicateAssetTests(unittest.TestCase):
             ]
         )
         self.assertEqual(assets_query._duplicate_asset_ids(), ["a-new"])
+
+    def test_live_row_beats_missing_older_duplicate(self):
+        import sqlite3
+
+        path = r"D:\AI\Output\Moss\2026-12-14\side_view.png"
+        con = sqlite3.connect(self.db)
+        con.execute("insert into asset_contents (id, path, is_missing) values ('c-miss', ?, 1)", (path,))
+        con.execute("insert into asset_contents (id, path, is_missing) values ('c-live', ?, 0)", (path,))
+        con.execute("insert into assets values ('a-miss', 'c-miss', 'side_view.png', '2026-12-14 14:15:50.770', null)")
+        con.execute("insert into assets values ('a-live', 'c-live', 'side_view.png', '2026-12-14 14:15:50.786', null)")
+        con.commit()
+        con.close()
+        assets_query._reset_dupe_cache()
+        self.assertEqual(assets_query._duplicate_asset_ids(), ["a-miss"])
 
     def test_one_content_many_assets_hides_all_but_the_oldest(self):
         path = r"D:\AI\Input\ref.png"

@@ -308,7 +308,10 @@ class WaxaSaveImageToProject(io.ComfyNode):
                 db.set_asset_title_description(asset_id, title=title, description=description)
             if link_to_project and target and target.get("linked") and asset_id:
                 try:
-                    db.attach_node_saved_asset(target, asset_id)
+                    refs = db.extract_project_asset_refs_from_prompt(
+                        cls.hidden.prompt, str(target.get("project_id") or "")
+                    )
+                    db.attach_node_saved_asset(target, asset_id, asset_refs=refs)
                 except Exception as error:  # noqa: BLE001
                     print(f"[waxa-tools] attach to project failed: {error}")
 
@@ -456,7 +459,10 @@ class WaxaSaveVideoToProject(io.ComfyNode):
             db.set_asset_title_description(asset_id, title=title, description=description)
         if link_to_project and target and target.get("linked") and asset_id:
             try:
-                db.attach_node_saved_asset(target, asset_id)
+                refs = db.extract_project_asset_refs_from_prompt(
+                    cls.hidden.prompt, str(target.get("project_id") or "")
+                )
+                db.attach_node_saved_asset(target, asset_id, asset_refs=refs)
             except Exception as error:  # noqa: BLE001
                 print(f"[waxa-tools] attach to project failed: {error}")
 
@@ -467,12 +473,97 @@ class WaxaSaveVideoToProject(io.ComfyNode):
         )
 
 
+def _all_studio_asset_options() -> list[str]:
+    db = _studio_db()
+    opts = ["<none>"]
+    try:
+        for p in db.list_project_choices():
+            if p in ("<none>", db.NEW_PROJECT_CHOICE):
+                continue
+            for item in db.list_studio_asset_choices(p):
+                if item not in opts:
+                    opts.append(item)
+    except Exception:  # noqa: BLE001
+        pass
+    return opts
+
+
+class WaxaLoadProjectAsset(io.ComfyNode):
+    """Load a project reference asset (character/scene/prop) and record its reference in workflows."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
+        asset_opts = _all_studio_asset_options()
+        return io.Schema(
+            node_id="WaxaLoadProjectAsset",
+            display_name="Load Waxa Project Asset",
+            category="Waxa Tools",
+            description=(
+                "Load an active reference image from a Waxa Studio project asset "
+                "(character, scene, prop, style) and automatically link it to saved shots."
+            ),
+            search_aliases=["Load Project Asset", "Waxa Ref", "waxa load project asset"],
+            inputs=[
+                io.Combo.Input("project", options=proj_opts, default=proj_opts[0]),
+                io.Combo.Input("asset", options=asset_opts, default=asset_opts[0]),
+                io.Image.Input("fallback_image", optional=True),
+            ],
+            outputs=[
+                io.Image.Output(display_name="IMAGE"),
+                io.Mask.Output(display_name="MASK"),
+                io.String.Output(display_name="studio_asset_id"),
+                io.String.Output(display_name="asset_name"),
+            ],
+        )
+
+    @classmethod
+    def validate_inputs(cls, **kwargs: Any) -> bool:
+        return True
+
+    @classmethod
+    def execute(
+        cls,
+        project: str,
+        asset: str,
+        fallback_image: Any = None,
+    ) -> io.NodeOutput:
+        import torch
+        from PIL import ImageOps
+
+        db = _studio_db()
+        info = db.resolve_studio_asset_media(project, asset)
+        media = info.get("media") or {}
+        path = str(media.get("path") or "")
+        sa_id = str(info.get("studio_asset_id") or "")
+        sa_name = str(info.get("name") or "")
+
+        if path and os.path.isfile(path) and media.get("kind", "image") == "image":
+            with Image.open(path) as img:
+                img = ImageOps.exif_transpose(img)
+                rgba = img.convert("RGBA")
+                arr = np.asarray(rgba, dtype=np.float32) / 255.0
+                rgb_t = torch.from_numpy(arr[:, :, :3])[None, ...]
+                mask_t = torch.from_numpy(1.0 - arr[:, :, 3])[None, ...]
+                return io.NodeOutput(rgb_t, mask_t, sa_id, sa_name)
+
+        if fallback_image is not None:
+            h, w = int(fallback_image.shape[1]), int(fallback_image.shape[2])
+            return io.NodeOutput(fallback_image, torch.zeros((1, h, w), dtype=torch.float32), sa_id, sa_name)
+
+        empty_img = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
+        empty_mask = torch.zeros((1, 64, 64), dtype=torch.float32)
+        return io.NodeOutput(empty_img, empty_mask, sa_id, sa_name)
+
+
 NODES = {
     "WaxaSaveImageToProject": WaxaSaveImageToProject,
     "WaxaSaveVideoToProject": WaxaSaveVideoToProject,
+    "WaxaLoadProjectAsset": WaxaLoadProjectAsset,
 }
 
 DISPLAY_NAMES = {
     "WaxaSaveImageToProject": "Save Image to Waxa Project",
     "WaxaSaveVideoToProject": "Save Video to Waxa Project",
+    "WaxaLoadProjectAsset": "Load Waxa Project Asset",
 }

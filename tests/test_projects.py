@@ -279,6 +279,431 @@ class StudioDbTests(unittest.TestCase):
         self.assertIn(studio_db.NEW_EPISODE_CHOICE, ep_choices)
         self.assertTrue(any(ep2["id"] in c for c in ep_choices))
 
+    def test_node_save_sparse_clip_padding_and_empty_slot_fill(self) -> None:
+        proj = studio_db.create_project({"title": "Sparse Test"})
+        ep1 = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "First"})
+        choice_str = f"Sparse Test [{proj['id']}]"
+        ep_choice = f"EP01 · First [{ep1['id']}]"
+
+        # Save directly to Act 1, Scn 5, Clip 9 on an empty scene -> pads Clip 1..8 as empty shots
+        t_sparse = studio_db.resolve_node_save_target(
+            choice_str,
+            episode_choice=ep_choice,
+            act="1",
+            scene="5",
+            clip="9",
+            clip_mode="update",
+            title="第九镜",
+        )
+        self.assertEqual(t_sparse["clip_num"], 9)
+        self.assertEqual(t_sparse["pad_empty_count"], 8)
+        self.assertEqual(t_sparse["pad_empty_scenes"], ["SCN 1", "SCN 2", "SCN 3", "SCN 4"])
+        self.assertEqual(t_sparse["version_num"], 1)
+        self.assertEqual(t_sparse["filename_stem"], "Act01_Scn05_Clip009_第九镜_v1")
+        res_sparse = studio_db.attach_node_saved_asset(t_sparse, "asset_c9")
+        self.assertEqual(res_sparse["version"], "v1")
+
+        full = studio_db.get_project_full(proj["id"])
+        for scn_n in range(1, 5):
+            pad_scn = [s for s in full["shots"] if s["episode_id"] == ep1["id"] and s["scene"] == f"SCN {scn_n}"]
+            self.assertEqual(len(pad_scn), 1)
+            self.assertEqual(pad_scn[0]["title"], "空镜")
+            self.assertEqual(pad_scn[0]["asset_id"], "")
+        scn5_shots = [s for s in full["shots"] if s["episode_id"] == ep1["id"] and s["scene"] == "SCN 5"]
+        self.assertEqual(len(scn5_shots), 9)
+        for i in range(8):
+            self.assertEqual(scn5_shots[i]["title"], "空镜")
+            self.assertEqual(scn5_shots[i]["asset_id"], "")
+            self.assertEqual(len(scn5_shots[i]["versions"]), 0)
+        self.assertEqual(scn5_shots[8]["title"], "第九镜")
+        self.assertEqual(scn5_shots[8]["asset_id"], "asset_c9")
+        self.assertEqual(len(scn5_shots[8]["versions"]), 1)
+
+        # Fill empty placeholder Clip 3 in update mode -> becomes v1 and updates title
+        t_fill = studio_db.resolve_node_save_target(
+            choice_str,
+            episode_choice=ep_choice,
+            act="1",
+            scene="5",
+            clip="3",
+            clip_mode="update",
+            title="补拍第三镜",
+        )
+        self.assertEqual(t_fill["target_shot_id"], scn5_shots[2]["id"])
+        self.assertEqual(t_fill["version_num"], 1)
+        self.assertEqual(t_fill["filename_stem"], "Act01_Scn05_Clip003_补拍第三镜_v1")
+        res_fill = studio_db.attach_node_saved_asset(t_fill, "asset_c3")
+        self.assertEqual(res_fill["version"], "v1")
+
+        # Update Clip 9 -> becomes v2
+        t_v2 = studio_db.resolve_node_save_target(
+            choice_str,
+            episode_choice=ep_choice,
+            act="1",
+            scene="5",
+            clip="9",
+            clip_mode="update",
+            title="第九镜",
+        )
+        self.assertEqual(t_v2["target_shot_id"], scn5_shots[8]["id"])
+        self.assertEqual(t_v2["version_num"], 2)
+        self.assertEqual(t_v2["filename_stem"], "Act01_Scn05_Clip009_第九镜_v2")
+        res_v2 = studio_db.attach_node_saved_asset(t_v2, "asset_c9_v2")
+        self.assertEqual(res_v2["version"], "v2")
+
+        full_after = studio_db.get_project_full(proj["id"])
+        scn5_after = [s for s in full_after["shots"] if s["episode_id"] == ep1["id"] and s["scene"] == "SCN 5"]
+        self.assertEqual(len(scn5_after), 9)
+        self.assertEqual(scn5_after[2]["title"], "补拍第三镜")
+        self.assertEqual(scn5_after[2]["asset_id"], "asset_c3")
+        self.assertEqual([v["version"] for v in scn5_after[2]["versions"]], ["v1"])
+        self.assertEqual([v["version"] for v in scn5_after[8]["versions"]], ["v1", "v2"])
+
+    def test_sync_episode_from_directory(self) -> None:
+        self.assertEqual(
+            studio_db.parse_project_clip_filename("act01_scn02_clip03_风起_v2.png"),
+            {"act_num": 1, "scene_num": 2, "clip_num": 3, "title": "风起", "version_num": 2},
+        )
+        self.assertEqual(
+            studio_db.parse_project_clip_filename("Act02_Scn01_Clip005_v1_1.mp4"),
+            {"act_num": 2, "scene_num": 1, "clip_num": 5, "title": "", "version_num": 1},
+        )
+        self.assertIsNone(studio_db.parse_project_clip_filename("random_image.png"))
+
+        proj = studio_db.create_project({"title": "Sync Demo"})
+        ep1 = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "雪满空山"})
+
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = os.path.join(tmp, "output")
+            ep_dir = os.path.join(out_root, "Projects", "Sync Demo", "EP01_雪满空山")
+            os.makedirs(ep_dir, exist_ok=True)
+            files = {
+                "act01_scn02_clip03_风起_v1.png": "aid_c3_v1",
+                "act01_scn02_clip03_风起_v2.png": "aid_c3_v2",
+                "act01_scn02_clip01_v1.mp4": "aid_c1_v1",
+                "ignored_misc.png": "aid_ignored",
+            }
+            for fname in files:
+                with open(os.path.join(ep_dir, fname), "wb") as fp:
+                    fp.write(b"x")
+
+            resolver = lambda p: files.get(os.path.basename(p), "")
+            res = studio_db.sync_episode_from_directory(
+                proj["id"], ep1["id"], output_root=out_root, asset_resolver=resolver
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["scanned"], 3)
+            self.assertEqual(res["imported"], 3)
+            self.assertEqual(res["skipped_unmatched"], 1)
+
+            full = studio_db.get_project_full(proj["id"])
+            scn2 = [s for s in full["shots"] if s["episode_id"] == ep1["id"] and s["scene"] == "SCN 2"]
+            self.assertEqual(len(scn2), 3)
+            self.assertEqual(scn2[0]["asset_id"], "aid_c1_v1")
+            self.assertEqual(scn2[1]["title"], "空镜")
+            self.assertEqual(scn2[1]["asset_id"], "")
+            self.assertEqual(scn2[2]["title"], "风起")
+            self.assertEqual([v["asset_id"] for v in scn2[2]["versions"]], ["aid_c3_v1", "aid_c3_v2"])
+
+            # Re-running sync is idempotent
+            res2 = studio_db.sync_episode_from_directory(
+                proj["id"], ep1["id"], output_root=out_root, asset_resolver=resolver
+            )
+            self.assertEqual(res2["imported"], 0)
+            self.assertEqual(res2["skipped_existing"], 3)
+
+    def test_reconcile_episode_preview_shared_protection_and_execute(self) -> None:
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        proj1 = studio_db.create_project({"title": "Reconcile P1"})
+        ep1 = studio_db.create_episode(proj1["id"], {"code": "EP01", "title": "First"})
+        proj2 = studio_db.create_project({"title": "Reconcile P2"})
+        ep2 = studio_db.create_episode(proj2["id"], {"code": "EP01", "title": "Other"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = os.path.join(tmp, "output")
+            loose_dir = os.path.join(out_root, "loose")
+            ep_dir = os.path.join(out_root, "Projects", "Reconcile P1", "EP01_First")
+            os.makedirs(loose_dir, exist_ok=True)
+            os.makedirs(ep_dir, exist_ok=True)
+
+            excl_src = os.path.join(loose_dir, "excl_raw.png")
+            shared_src = os.path.join(loose_dir, "shared_raw.png")
+            imp_src = os.path.join(ep_dir, "act01_scn01_clip03_新镜_v1.png")
+            arc_src = os.path.join(ep_dir, "stray_draft.png")
+            for p in (excl_src, shared_src, imp_src, arc_src):
+                with open(p, "wb") as fp:
+                    fp.write(b"data")
+
+            path_to_aid = {
+                os.path.abspath(excl_src): "aid_excl",
+                os.path.abspath(shared_src): "aid_shared",
+                os.path.abspath(imp_src): "aid_imp",
+                os.path.abspath(arc_src): "aid_arc",
+            }
+            aid_to_media = {
+                "aid_excl": {"id": "aid_excl", "path": excl_src, "kind": "image"},
+                "aid_shared": {"id": "aid_shared", "path": shared_src, "kind": "image"},
+            }
+
+            # Attach exclusive + shared shots to proj1 ep1, and shared shot to proj2 ep2
+            studio_db.create_shot(proj1["id"], ep1["id"], {"act": "第一幕", "scene": "SCN 1", "title": "独享", "asset_id": "aid_excl"})
+            shared_shot_p1 = studio_db.create_shot(proj1["id"], ep1["id"], {"act": "第一幕", "scene": "SCN 1", "title": "共享", "asset_id": "aid_shared"})
+            studio_db.create_shot(proj2["id"], ep2["id"], {"act": "第一幕", "scene": "SCN 1", "title": "别处引用", "asset_id": "aid_shared"})
+
+            def fake_resolver(p: str) -> str:
+                return path_to_aid.get(os.path.abspath(p), "")
+
+            def fake_mover(old_p: str, new_p: str, copy_only: bool) -> str:
+                os.makedirs(os.path.dirname(new_p), exist_ok=True)
+                if copy_only:
+                    shutil.copy2(old_p, new_p)
+                    new_aid = "aid_shared_copy"
+                    path_to_aid[os.path.abspath(new_p)] = new_aid
+                    aid_to_media[new_aid] = {"id": new_aid, "path": new_p, "kind": "image"}
+                    return new_aid
+                shutil.move(old_p, new_p)
+                old_aid = path_to_aid.pop(os.path.abspath(old_p), "aid_excl")
+                path_to_aid[os.path.abspath(new_p)] = old_aid
+                aid_to_media[old_aid] = {"id": old_aid, "path": new_p, "kind": "image"}
+                return old_aid
+
+            with mock.patch.object(studio_db, "resolve_media_map", side_effect=lambda ids: {i: aid_to_media[i] for i in ids if i in aid_to_media}):
+                preview = studio_db.reconcile_episode(
+                    proj1["id"], ep1["id"], dry_run=True, copy_shared=False, output_root=out_root, asset_resolver=fake_resolver
+                )
+                self.assertEqual(preview["summary"]["import_count"], 1)
+                self.assertEqual(preview["summary"]["migrate_count"], 1)
+                self.assertEqual(preview["summary"]["shared_skip_count"], 1)
+                self.assertEqual(preview["summary"]["archive_count"], 1)
+
+                # Execute with copy_shared=True
+                executed = studio_db.reconcile_episode(
+                    proj1["id"],
+                    ep1["id"],
+                    dry_run=False,
+                    copy_shared=True,
+                    output_root=out_root,
+                    asset_resolver=fake_resolver,
+                    file_mover=fake_mover,
+                )
+                self.assertEqual(executed["executed"]["imported"], 1)
+                self.assertEqual(executed["executed"]["migrated"], 1)
+                self.assertEqual(executed["executed"]["copied"], 1)
+                self.assertEqual(executed["executed"]["archived"], 1)
+                self.assertEqual(executed["executed"]["errors"], [])
+
+                # Original exclusive moved; original shared still exists
+                self.assertFalse(os.path.exists(excl_src))
+                self.assertTrue(os.path.exists(shared_src))
+                self.assertTrue(os.path.isfile(os.path.join(ep_dir, "Act01_Scn01_Clip001_独享_v1.png")))
+                self.assertTrue(os.path.isfile(os.path.join(ep_dir, "Act01_Scn01_Clip002_共享_v1.png")))
+
+                # proj1 shared shot now points to copied asset_id
+                full1 = studio_db.get_project_full(proj1["id"])
+                p1_shared = next(s for s in full1["shots"] if s["id"] == shared_shot_p1["id"])
+                self.assertEqual(p1_shared["asset_id"], "aid_shared_copy")
+                archived_shots = [s for s in full1["shots"] if s["episode_id"] == ep1["id"] and s["lifecycle"] == "archived"]
+                self.assertEqual(len(archived_shots), 1)
+                self.assertEqual(archived_shots[0]["asset_id"], "aid_arc")
+
+                # Second preview should show everything is already reconciled
+                preview2 = studio_db.reconcile_episode(
+                    proj1["id"], ep1["id"], dry_run=True, copy_shared=False, output_root=out_root, asset_resolver=fake_resolver
+                )
+                self.assertEqual(preview2["summary"]["import_count"], 0)
+                self.assertEqual(preview2["summary"]["migrate_count"], 0)
+                self.assertEqual(preview2["summary"]["archive_count"], 0)
+
+    def test_projects_for_asset_resolves_pruned_sibling_via_asset_paths(self) -> None:
+        import sqlite3
+        import tempfile
+        from unittest import mock
+
+        proj = studio_db.create_project({"title": "Pruned Link"})
+        ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "First"})
+        studio_db.create_shot(proj["id"], ep["id"], {"act": "第一幕", "scene": "SCN 1", "title": "V1", "asset_id": "aid_old_pruned"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            media_path = os.path.join(tmp, "Act01_Scn01_Clip001_V1_v1.mp4")
+            with open(media_path, "wb") as fp:
+                fp.write(b"v")
+
+            # Record old asset_id -> path before ComfyUI prunes it
+            studio_db._record_asset_paths({"aid_old_pruned": media_path})
+
+            # Create a mock ComfyUI assets DB that only has the new re-seeded asset_id
+            comfy_db = os.path.join(tmp, "comfyui.db")
+            con = sqlite3.connect(comfy_db)
+            con.executescript(
+                "create table asset_contents (id text primary key, path text, is_missing integer default 0);"
+                "create table assets (id text primary key, content_id text, name text, created_at text, user_metadata text);"
+            )
+            con.execute("insert into asset_contents values ('c_new', ?, 0)", (media_path,))
+            con.execute("insert into assets values ('aid_new_live', 'c_new', 'clip.mp4', '2026-12-14', null)")
+            con.commit()
+            con.close()
+
+            with mock.patch.object(studio_db._common(), "assets_db_path", return_value=comfy_db):
+                projs = studio_db.projects_for_asset("aid_new_live")
+                self.assertEqual(len(projs), 1)
+                self.assertEqual(projs[0]["id"], proj["id"])
+
+    def test_studio_asset_versions_merge_cut_delete_and_prompt_refs(self) -> None:
+        proj = studio_db.create_project({"title": "Asset Suite"})
+        ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "First"})
+        sa1 = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "小吴", "active_asset_id": "a_wu1"})
+        sa2 = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "小吴战损", "active_asset_id": "a_wu2"})
+        sa3 = studio_db.create_studio_asset(proj["id"], {"type": "bgm", "name": "雪夜笛声", "active_asset_id": "a_bgm1"})
+
+        # Update metadata
+        self.assertTrue(studio_db.update_studio_asset(proj["id"], sa1["id"], {"summary": "主角", "appearance_prompt": "Song robe"}))
+        # Merge sa2 into sa1
+        merged = studio_db.merge_studio_assets(proj["id"], [sa1["id"], sa2["id"]], name="小吴全集")
+        self.assertEqual(merged["id"], sa1["id"])
+        self.assertEqual(merged["versions"], 2)
+
+        full = studio_db.get_project_full(proj["id"])
+        merged_item = next(a for a in full["assets"] if a["id"] == sa1["id"])
+        self.assertEqual(merged_item["name"], "小吴全集")
+        self.assertEqual(len(merged_item["versions"]), 2)
+
+        # Remove one version
+        v2_id = next(v["id"] for v in merged_item["versions"] if v["asset_id"] == "a_wu2")
+        self.assertTrue(studio_db.remove_studio_asset_version(proj["id"], sa1["id"], v2_id))
+
+        # Choices & prompt ref extraction
+        choices = studio_db.list_studio_asset_choices(f"[{proj['id']}]")
+        self.assertTrue(any(sa1["id"] in c for c in choices))
+        self.assertTrue(any(sa3["id"] in c for c in choices))
+
+        prompt_graph = {
+            "1": {"class_type": "WaxaLoadProjectAsset", "inputs": {"asset": f"角色 · 小吴全集 [{sa1['id']}]"}},
+            "2": {"class_type": "WaxaLoadProjectAsset", "inputs": {"studio_asset_id": sa3["id"]}},
+        }
+        refs = studio_db.extract_project_asset_refs_from_prompt(prompt_graph, proj["id"])
+        self.assertEqual(refs, [sa1["id"], sa3["id"]])
+
+        target = studio_db.resolve_node_save_target(f"[{proj['id']}]", episode_choice=f"[{ep['id']}]")
+        attached = studio_db.attach_node_saved_asset(target, "a_vid1", asset_refs=refs)
+        full2 = studio_db.get_project_full(proj["id"])
+        shot = next(s for s in full2["shots"] if s["id"] == attached["shot_id"])
+        self.assertEqual(shot["asset_refs"], [sa1["id"], sa3["id"]])
+
+        # Record & delete cut
+        cut = studio_db.record_cut(proj["id"], ep["id"], "EP01 Cut", "a_cut1", 12.5)
+        self.assertTrue(studio_db.delete_cut(proj["id"], cut["id"]))
+        full3 = studio_db.get_project_full(proj["id"])
+        self.assertEqual(full3["cuts"], [])
+
+    def test_episode_cuts_reserve_and_directory_scan(self) -> None:
+        import tempfile
+
+        self.assertEqual(studio_db.parse_cut_filename("v1.mp4"), {"version": 1, "note": ""})
+        self.assertEqual(
+            studio_db.parse_cut_filename("v3_抖音古风bgm版.mp4"),
+            {"version": 3, "note": "抖音古风bgm版"},
+        )
+        self.assertIsNone(studio_db.parse_cut_filename("preview_raw.mp4"))
+
+        proj = studio_db.create_project({"title": "Cuts Demo"})
+        ep = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "Second"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = os.path.join(tmp, "output")
+            p1, fn1, sub1, title1 = studio_db.reserve_episode_cut_path(proj["id"], ep["id"], output_root=out_root)
+            self.assertEqual(fn1, "v1.mp4")
+            self.assertEqual(sub1, "Projects/Cuts Demo/EP02_Second/Cuts")
+            self.assertEqual(title1, "EP02 · v1")
+            self.assertTrue(os.path.isfile(p1))
+
+            p2, fn2, _sub2, title2 = studio_db.reserve_episode_cut_path(
+                proj["id"], ep["id"], note="抖音古风bgm版", output_root=out_root
+            )
+            self.assertEqual(fn2, "v2_抖音古风bgm版.mp4")
+            self.assertEqual(title2, "EP02 · v2_抖音古风bgm版")
+            self.assertTrue(os.path.isfile(p2))
+
+            # Scan Cuts directory (idempotent)
+            aids = {os.path.abspath(p1): "aid_cut1", os.path.abspath(p2): "aid_cut2"}
+            res = studio_db.sync_project_cuts_from_directory(
+                proj["id"], output_root=out_root, asset_resolver=lambda p: aids.get(os.path.abspath(p), "")
+            )
+            self.assertEqual(res["scanned"], 2)
+            self.assertEqual(res["imported"], 2)
+
+            res2 = studio_db.sync_project_cuts_from_directory(
+                proj["id"], output_root=out_root, asset_resolver=lambda p: aids.get(os.path.abspath(p), "")
+            )
+            self.assertEqual(res2["imported"], 0)
+            self.assertEqual(res2["skipped_existing"], 2)
+
+    def test_place_shots_activates_archived_shot_on_move(self) -> None:
+        proj = studio_db.create_project({"title": "Archive Move"})
+        ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "First"})
+        s1 = studio_db.create_shot(proj["id"], ep["id"], {"act": "第一幕", "scene": "SCN 1", "title": "A1", "asset_id": "a1"})
+        s2 = studio_db.create_shot(proj["id"], ep["id"], {"act": "已归档", "scene": "目录扫描", "title": "Arch", "asset_id": "a2"})
+        studio_db.archive_shots_batch(proj["id"], [s2["id"]], archived=True)
+
+        moved = studio_db.place_shots(proj["id"], ep["id"], [s2["id"]], "第一幕", "SCN 1", 1, mode="move")
+        self.assertEqual(moved, 1)
+
+        full = studio_db.get_project_full(proj["id"])
+        active = [s for s in full["shots"] if s["episode_id"] == ep["id"] and s["lifecycle"] != "archived"]
+        self.assertEqual([s["id"] for s in active], [s2["id"], s1["id"]])
+        self.assertEqual(active[0]["scene"], "SCN 1")
+
+    def test_asset_collections_and_episode_publish_home(self) -> None:
+        proj = studio_db.create_project({"title": "Collection & EpHome"})
+        ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "First"})
+
+        parent = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "战士", "active_asset_id": "a_w"})
+        child = studio_db.create_studio_asset(proj["id"], {"type": "prop", "name": "长剑", "active_asset_id": "a_sw"})
+        grp = studio_db.group_studio_assets(proj["id"], [parent["id"], child["id"]])
+        self.assertEqual(grp["parent_id"], parent["id"])
+        self.assertEqual(grp["updated"], 1)
+
+        # Update episode publish info + multi-aspect covers + publications
+        self.assertTrue(
+            studio_db.update_episode_publish(
+                proj["id"],
+                ep["id"],
+                {
+                    "publish_title": "雪满空山 EP01",
+                    "publish_desc": "AI 动画短片第一集",
+                    "publish_tags": "国风, AI动画",
+                    "covers": {"3:4": {"asset_id": "a_cov34"}, "16:9": {"asset_id": "a_cov169"}},
+                },
+            )
+        )
+        pub = studio_db.save_episode_publication(
+            proj["id"],
+            ep["id"],
+            {"platform": "B站", "url": "https://bilibili.com/video/BV1xx", "views": 1200, "likes": 85, "favorites": 40, "comments": 12},
+        )
+        self.assertTrue(pub["id"].startswith("pub_"))
+
+        full = studio_db.get_project_full(proj["id"])
+        child_row = next(a for a in full["assets"] if a["id"] == child["id"])
+        self.assertEqual(child_row["parent_id"], parent["id"])
+
+        ep_row = next(e for e in full["episodes"] if e["id"] == ep["id"])
+        self.assertEqual(ep_row["publish_title"], "雪满空山 EP01")
+        self.assertIn("3:4", ep_row["covers"])
+        self.assertIn("16:9", ep_row["covers"])
+        self.assertEqual(len(ep_row["publications"]), 1)
+        self.assertEqual(ep_row["publications"][0]["views"], 1200)
+
+        self.assertTrue(studio_db.delete_episode_publication(proj["id"], ep["id"], pub["id"]))
+        self.assertTrue(studio_db.delete_studio_asset(proj["id"], parent["id"]))
+        full2 = studio_db.get_project_full(proj["id"])
+        child_after = next(a for a in full2["assets"] if a["id"] == child["id"])
+        self.assertEqual(child_after["parent_id"], "")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

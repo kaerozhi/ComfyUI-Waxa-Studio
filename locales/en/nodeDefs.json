@@ -135,5 +135,20 @@
       "0": { "name": "Video", "tooltip": "The input video, unchanged." },
       "1": { "name": "Project Name", "tooltip": "Linked project name (empty when not linked)." }
     }
+  },
+  "WaxaLoadProjectAsset": {
+    "display_name": "Load Waxa Project Asset",
+    "description": "Load an active reference image from a Waxa Studio project asset (character, scene, prop, style) and automatically link it to saved shots.",
+    "inputs": {
+      "project": { "name": "Project", "tooltip": "Source Waxa Studio project.", "options": { "<none>": "<none>" } },
+      "asset": { "name": "Asset", "tooltip": "Select a project asset (character, scene, prop, style).", "options": { "<none>": "<none>" } },
+      "fallback_image": { "name": "Fallback Image", "tooltip": "Optional image passthrough if no project asset is chosen." }
+    },
+    "outputs": {
+      "0": { "name": "Image", "tooltip": "Loaded reference image." },
+      "1": { "name": "Mask", "tooltip": "Alpha mask of the reference image." },
+      "2": { "name": "Studio Asset ID", "tooltip": "Internal Waxa Studio asset ID." },
+      "3": { "name": "Asset Name", "tooltip": "Name of the project asset." }
+    }
   }
 }

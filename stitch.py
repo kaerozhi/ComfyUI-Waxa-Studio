@@ -451,7 +451,15 @@ def _remove_partial(path: str) -> None:
 
 
 def _run_job(
-    job_id: str, cmd: list[str], total: float, out_path: str, filename: str
+    job_id: str,
+    cmd: list[str],
+    total: float,
+    out_path: str,
+    filename: str,
+    subfolder: str = OUTPUT_SUBDIR,
+    project_id: str = "",
+    episode_id: str = "",
+    cut_title: str = "",
 ) -> None:
     try:
         proc = subprocess.Popen(
@@ -530,6 +538,17 @@ def _run_job(
         return
 
     _register(out_path, filename, "video/mp4")
+    if project_id and episode_id:
+        try:
+            try:
+                from . import studio_db as _sdb
+            except ImportError:
+                import studio_db as _sdb  # type: ignore
+            aid = _sdb._find_or_register_asset_id(out_path)
+            if aid:
+                _sdb.record_cut(project_id, episode_id, cut_title or filename, aid, round(total, 2))
+        except Exception as error:  # noqa: BLE001
+            print(f"[waxa-tools] record cut skipped: {error}")
     _job_update(
         job_id,
         state="done",
@@ -537,7 +556,7 @@ def _run_job(
         result={
             "path": out_path,
             "filename": filename,
-            "subfolder": OUTPUT_SUBDIR,
+            "subfolder": subfolder,
         },
     )
 
@@ -812,7 +831,24 @@ async def stitch(request: web.Request) -> web.Response:
     except ValueError as error:
         return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
 
-    out_path, filename = _unique_path()
+    project_id = str(payload.get("project_id") or "").strip()
+    episode_id = str(payload.get("episode_id") or "").strip()
+    cut_note = str(payload.get("note") or "").strip()
+    subfolder = OUTPUT_SUBDIR
+    cut_title = ""
+    if project_id and episode_id:
+        try:
+            try:
+                from . import studio_db as _sdb
+            except ImportError:
+                import studio_db as _sdb  # type: ignore
+            out_path, filename, subfolder, cut_title = _sdb.reserve_episode_cut_path(
+                project_id, episode_id, note=cut_note
+            )
+        except Exception:  # noqa: BLE001
+            out_path, filename = _unique_path()
+    else:
+        out_path, filename = _unique_path()
     cmd = _build_command(
         ffmpeg, clips, width, height, fps, fit, keep_audio, out_path
     )
@@ -829,7 +865,9 @@ async def stitch(request: web.Request) -> web.Response:
             "result": None,
             "title": filename,
         }
-    _JOB_EXECUTOR.submit(_run_job, job_id, cmd, total, out_path, filename)
+    _JOB_EXECUTOR.submit(
+        _run_job, job_id, cmd, total, out_path, filename, subfolder, project_id, episode_id, cut_title
+    )
 
     return web.json_response(
         {

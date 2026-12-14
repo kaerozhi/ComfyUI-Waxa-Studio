@@ -2664,6 +2664,22 @@
     padding: 3px 0;
 }
 
+.waxa-assets-gen-res.is-clickable {
+    cursor: pointer;
+    border-radius: 6px;
+    padding: 4px 6px;
+    margin: 0 -6px;
+    transition: background 0.14s ease;
+}
+
+.waxa-assets-gen-res.is-clickable:hover {
+    background: rgb(255 255 255 / 0.06);
+}
+
+.waxa-assets-gen-res.is-clickable:hover .waxa-assets-gen-name {
+    color: var(--waxa-accent, #12c584);
+}
+
 .waxa-assets-gen-badge {
     flex: none;
     padding: 1px 6px;
