@@ -473,19 +473,84 @@ class WaxaSaveVideoToProject(io.ComfyNode):
         )
 
 
-def _all_studio_asset_options() -> list[str]:
+def _all_studio_asset_options(*, audio_only: bool = False) -> list[str]:
     db = _studio_db()
     opts = ["<none>"]
     try:
         for p in db.list_project_choices():
             if p in ("<none>", db.NEW_PROJECT_CHOICE):
                 continue
-            for item in db.list_studio_asset_choices(p):
+            for item in db.list_studio_asset_choices(p, audio_only=audio_only):
                 if item not in opts:
                     opts.append(item)
     except Exception:  # noqa: BLE001
         pass
     return opts
+
+
+def _load_audio_tensor(path: str) -> dict[str, Any] | None:
+    """Load an audio file into ComfyUI's standard AUDIO dict ``{'waveform': [1, C, T], 'sample_rate': sr}``."""
+    import torch
+
+    # 1. Try PyAV (standard in ComfyUI)
+    try:
+        import av  # type: ignore
+
+        with av.open(path) as container:
+            stream = next((s for s in container.streams if s.type == "audio"), None)
+            if stream is not None:
+                sr = int(stream.rate or 44100)
+                frames = []
+                for frame in container.decode(stream):
+                    arr = frame.to_ndarray()
+                    if arr.ndim == 1:
+                        arr = arr[None, :]
+                    elif arr.shape[0] != stream.channels and arr.shape[1] == stream.channels:
+                        arr = arr.T
+                    if arr.dtype.kind in ("i", "u"):
+                        info = np.iinfo(arr.dtype)
+                        scale = float(max(abs(info.min), info.max)) or 1.0
+                        arr = arr.astype(np.float32) / scale
+                    else:
+                        arr = arr.astype(np.float32)
+                    frames.append(arr)
+                if frames:
+                    cat = np.concatenate(frames, axis=1)
+                    return {"waveform": torch.from_numpy(cat)[None, ...], "sample_rate": sr}
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 2. Try torchaudio
+    try:
+        import torchaudio  # type: ignore
+
+        wav, sr = torchaudio.load(path)
+        return {"waveform": wav.float()[None, ...], "sample_rate": int(sr)}
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 3. Fallback stdlib wave (PCM WAV)
+    try:
+        import wave
+
+        with wave.open(path, "rb") as wf:
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+            dtype = {1: np.uint8, 2: np.int16, 4: np.int32}.get(sw)
+            if dtype is not None:
+                arr = np.frombuffer(raw, dtype=dtype).astype(np.float32)
+                if sw == 1:
+                    arr = (arr - 128.0) / 128.0
+                else:
+                    arr = arr / float(2 ** (8 * sw - 1))
+                arr = arr.reshape(-1, ch).T
+                return {"waveform": torch.from_numpy(arr)[None, ...], "sample_rate": int(sr)}
+    except Exception:  # noqa: BLE001
+        pass
+
+    return None
 
 
 class WaxaLoadProjectAsset(io.ComfyNode):
@@ -556,14 +621,76 @@ class WaxaLoadProjectAsset(io.ComfyNode):
         return io.NodeOutput(empty_img, empty_mask, sa_id, sa_name)
 
 
+class WaxaLoadProjectAudio(io.ComfyNode):
+    """Load a project audio asset (BGM/SFX/dialogue/voice ref) and record its reference in workflows."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
+        audio_opts = _all_studio_asset_options(audio_only=True)
+        return io.Schema(
+            node_id="WaxaLoadProjectAudio",
+            display_name="Load Waxa Project Audio",
+            category="Waxa Tools",
+            description=(
+                "Load an active audio asset (BGM, SFX, dialogue, voice reference) from a Waxa Studio project "
+                "and automatically link it to saved shots."
+            ),
+            search_aliases=["Load Project Audio", "Waxa Audio", "Waxa Voice Ref", "waxa load project audio"],
+            inputs=[
+                io.Combo.Input("project", options=proj_opts, default=proj_opts[0]),
+                io.Combo.Input("asset", options=audio_opts, default=audio_opts[0]),
+                io.Audio.Input("fallback_audio", optional=True),
+            ],
+            outputs=[
+                io.Audio.Output(display_name="AUDIO"),
+                io.String.Output(display_name="studio_asset_id"),
+                io.String.Output(display_name="asset_name"),
+            ],
+        )
+
+    @classmethod
+    def validate_inputs(cls, **kwargs: Any) -> bool:
+        return True
+
+    @classmethod
+    def execute(
+        cls,
+        project: str,
+        asset: str,
+        fallback_audio: Any = None,
+    ) -> io.NodeOutput:
+        import torch
+
+        db = _studio_db()
+        info = db.resolve_studio_asset_media(project, asset)
+        media = info.get("media") or {}
+        path = str(media.get("path") or "")
+        sa_id = str(info.get("studio_asset_id") or "")
+        sa_name = str(info.get("name") or "")
+
+        if path and os.path.isfile(path):
+            loaded = _load_audio_tensor(path)
+            if loaded is not None:
+                return io.NodeOutput(loaded, sa_id, sa_name)
+
+        if fallback_audio is not None:
+            return io.NodeOutput(fallback_audio, sa_id, sa_name)
+
+        silent = {"waveform": torch.zeros((1, 2, 44100), dtype=torch.float32), "sample_rate": 44100}
+        return io.NodeOutput(silent, sa_id, sa_name)
+
+
 NODES = {
     "WaxaSaveImageToProject": WaxaSaveImageToProject,
     "WaxaSaveVideoToProject": WaxaSaveVideoToProject,
     "WaxaLoadProjectAsset": WaxaLoadProjectAsset,
+    "WaxaLoadProjectAudio": WaxaLoadProjectAudio,
 }
 
 DISPLAY_NAMES = {
     "WaxaSaveImageToProject": "Save Image to Waxa Project",
     "WaxaSaveVideoToProject": "Save Video to Waxa Project",
     "WaxaLoadProjectAsset": "Load Waxa Project Asset",
+    "WaxaLoadProjectAudio": "Load Waxa Project Audio",
 }

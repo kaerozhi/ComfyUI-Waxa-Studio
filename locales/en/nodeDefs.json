@@ -150,5 +150,19 @@
       "2": { "name": "Studio Asset ID", "tooltip": "Internal Waxa Studio asset ID." },
       "3": { "name": "Asset Name", "tooltip": "Name of the project asset." }
     }
+  },
+  "WaxaLoadProjectAudio": {
+    "display_name": "Load Waxa Project Audio",
+    "description": "Load an active audio asset (BGM, SFX, dialogue, voice reference) from a Waxa Studio project and automatically link it to saved shots.",
+    "inputs": {
+      "project": { "name": "Project", "tooltip": "Source Waxa Studio project.", "options": { "<none>": "<none>" } },
+      "asset": { "name": "Audio Asset", "tooltip": "Select a project audio asset (BGM, SFX, dialogue, voice reference).", "options": { "<none>": "<none>" } },
+      "fallback_audio": { "name": "Fallback Audio", "tooltip": "Optional audio passthrough if no project audio asset is chosen." }
+    },
+    "outputs": {
+      "0": { "name": "Audio", "tooltip": "Loaded audio waveform and sample rate." },
+      "1": { "name": "Studio Asset ID", "tooltip": "Internal Waxa Studio asset ID." },
+      "2": { "name": "Asset Name", "tooltip": "Name of the project audio asset." }
+    }
   }
 }

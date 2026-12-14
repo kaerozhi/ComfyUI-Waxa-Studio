@@ -150,5 +150,19 @@
       "2": { "name": "项目资产 ID", "tooltip": "Waxa Studio 项目资产内部 ID。" },
       "3": { "name": "资产名称", "tooltip": "项目资产名称。" }
     }
+  },
+  "WaxaLoadProjectAudio": {
+    "display_name": "引用 Waxa 项目音频",
+    "description": "从 Waxa Studio 项目资产库（BGM、音效、台词、角色音色参考）加载音频，并在保存分镜时自动记录引用关系。",
+    "inputs": {
+      "project": { "name": "项目", "tooltip": "选择所属 Waxa Studio 项目。", "options": { "<none>": "<无>" } },
+      "asset": { "name": "项目音频", "tooltip": "选择要引用的项目音频资产（BGM / 音效 / 台词 / 音色）。", "options": { "<none>": "<无>" } },
+      "fallback_audio": { "name": "备用音频", "tooltip": "未选择项目音频时可选透传此备用音频。" }
+    },
+    "outputs": {
+      "0": { "name": "音频", "tooltip": "加载的音频波形与采样率。" },
+      "1": { "name": "项目资产 ID", "tooltip": "Waxa Studio 项目资产内部 ID。" },
+      "2": { "name": "资产名称", "tooltip": "项目音频资产名称。" }
+    }
   }
 }

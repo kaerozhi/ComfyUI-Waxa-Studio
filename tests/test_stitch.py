@@ -129,6 +129,34 @@ class NormaliseAndCommandTests(unittest.TestCase):
         self.assertIn("Seq &amp; &lt;Main&gt;", xml)
         self.assertIn("Clip &lt;1&gt; &amp;", xml)
 
+    def test_image_clips_normalise_and_build_animatic_command(self):
+        import tempfile
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = os.path.join(tmp, "board.png")
+            Image.new("RGB", (1280, 720), (40, 80, 120)).save(img_path)
+
+            rows = {"img1": {"name": "board.png", "path": img_path, "title": "分镜图1"}}
+            clips = stitch._normalise([{"id": "img1", "duration": 3.0}], rows)
+            self.assertEqual(len(clips), 1)
+            self.assertTrue(clips[0]["is_image"])
+            self.assertEqual(clips[0]["duration"], 3.0)
+            self.assertEqual(clips[0]["info"]["width"], 1280)
+
+            cmd = stitch._build_command(
+                "ffmpeg",
+                clips,
+                1280,
+                720,
+                24.0,
+                "contain",
+                True,
+                os.path.join(tmp, "animatic.mp4"),
+            )
+            self.assertIn("-loop", cmd)
+            self.assertIn("anullsrc=r=48000:cl=stereo", cmd)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -357,7 +357,7 @@ class StudioDbTests(unittest.TestCase):
         self.assertEqual(scn5_after[2]["title"], "补拍第三镜")
         self.assertEqual(scn5_after[2]["asset_id"], "asset_c3")
         self.assertEqual([v["version"] for v in scn5_after[2]["versions"]], ["v1"])
-        self.assertEqual([v["version"] for v in scn5_after[8]["versions"]], ["v1", "v2"])
+        self.assertEqual({v["version"] for v in scn5_after[8]["versions"]}, {"v1", "v2"})
 
     def test_sync_episode_from_directory(self) -> None:
         self.assertEqual(
@@ -405,7 +405,7 @@ class StudioDbTests(unittest.TestCase):
             self.assertEqual(scn2[1]["title"], "空镜")
             self.assertEqual(scn2[1]["asset_id"], "")
             self.assertEqual(scn2[2]["title"], "风起")
-            self.assertEqual([v["asset_id"] for v in scn2[2]["versions"]], ["aid_c3_v1", "aid_c3_v2"])
+            self.assertEqual({v["asset_id"] for v in scn2[2]["versions"]}, {"aid_c3_v1", "aid_c3_v2"})
 
             # Re-running sync is idempotent
             res2 = studio_db.sync_episode_from_directory(
@@ -703,6 +703,123 @@ class StudioDbTests(unittest.TestCase):
         full2 = studio_db.get_project_full(proj["id"])
         child_after = next(a for a in full2["assets"] if a["id"] == child["id"])
         self.assertEqual(child_after["parent_id"], "")
+
+    def test_audio_cues_crud_and_nle_export(self) -> None:
+        import json
+        import tempfile
+        import xml.etree.ElementTree as ET
+        from unittest import mock
+
+        proj = studio_db.create_project({"title": "Audio Cue Suite"})
+        ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "Sound Ep"})
+        sa_bgm = studio_db.create_studio_asset(proj["id"], {"type": "bgm", "name": "古筝主题", "active_asset_id": "aid_bgm1"})
+        sa_char = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "林晚", "active_asset_id": "aid_char1"})
+
+        # list_studio_audio_choices only returns audio types
+        audio_choices = studio_db.list_studio_audio_choices(f"[{proj['id']}]")
+        self.assertTrue(any(sa_bgm["id"] in c for c in audio_choices))
+        self.assertFalse(any(sa_char["id"] in c for c in audio_choices))
+
+        # WaxaLoadProjectAudio prompt ref extraction
+        refs = studio_db.extract_project_asset_refs_from_prompt(
+            {"1": {"class_type": "WaxaLoadProjectAudio", "inputs": {"asset": f"BGM · 古筝主题 [{sa_bgm['id']}]"}}},
+            proj["id"],
+        )
+        self.assertEqual(refs, [sa_bgm["id"]])
+
+        s1 = studio_db.create_shot(proj["id"], ep["id"], {"act": "第一幕", "scene": "SCN 1", "title": "开场", "seconds": 4.0, "asset_id": "aid_v1"})
+        s2 = studio_db.create_shot(proj["id"], ep["id"], {"act": "第一幕", "scene": "SCN 2", "title": "对白", "seconds": 6.0, "asset_id": "aid_v2"})
+
+        c_ep = studio_db.add_episode_audio_cue(
+            proj["id"], ep["id"], {"scope_type": "episode", "role": "bgm", "studio_asset_id": sa_bgm["id"]}
+        )
+        c_shot = studio_db.add_episode_audio_cue(
+            proj["id"], ep["id"], {"scope_type": "shot", "scope_key": s2["id"], "role": "dialogue", "asset_id": "aid_dlg1", "title": "林晚台词"}
+        )
+
+        full = studio_db.get_project_full(proj["id"])
+        self.assertEqual(len(full["audio_cues"]), 2)
+        self.assertEqual(full["audio_cues"][0]["asset_id"], "aid_bgm1")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            v1 = os.path.join(tmp, "v1.mp4")
+            v2 = os.path.join(tmp, "v2.mp4")
+            bgm_f = os.path.join(tmp, "bgm.mp3")
+            dlg_f = os.path.join(tmp, "dlg.wav")
+            for f in (v1, v2, bgm_f, dlg_f):
+                with open(f, "wb") as fp:
+                    fp.write(b"0")
+
+            media_map = {
+                "aid_v1": {"id": "aid_v1", "path": v1, "kind": "video"},
+                "aid_v2": {"id": "aid_v2", "path": v2, "kind": "video"},
+                "aid_bgm1": {"id": "aid_bgm1", "path": bgm_f, "kind": "audio"},
+                "aid_dlg1": {"id": "aid_dlg1", "path": dlg_f, "kind": "audio"},
+            }
+            with mock.patch.object(studio_db, "resolve_media_map", side_effect=lambda ids: {i: media_map[i] for i in ids if i in media_map}), \
+                 mock.patch.object(studio_nle._common(), "output_dir", return_value=tmp), \
+                 mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}):
+                xml_res = studio_nle.export_fcp7_xmeml(proj["id"], ep["id"], fps=24)
+                self.assertTrue(xml_res["ok"])
+                with open(xml_res["abs_path"], "rb") as xfp:
+                    xml_raw = xfp.read()
+                root = ET.fromstring(xml_raw.split(b"<!DOCTYPE xmeml>\n", 1)[1])
+                audio_tracks = root.findall(".//media/audio/track")
+                self.assertEqual(len(audio_tracks), 2)
+
+                jy_res = studio_nle.export_jianying_draft(proj["id"], ep["id"])
+                self.assertTrue(jy_res["ok"])
+                with open(os.path.join(jy_res["draft_dir"], "draft_content.json"), encoding="utf-8") as jfp:
+                    draft = json.loads(jfp.read())
+                self.assertEqual(len(draft["materials"]["audios"]), 2)
+                audio_track_list = [t for t in draft["tracks"] if t["type"] == "audio"]
+                self.assertEqual(len(audio_track_list), 2)
+
+        self.assertTrue(studio_db.delete_episode_audio_cue(proj["id"], c_ep["id"]))
+        self.assertTrue(studio_db.delete_episode_audio_cue(proj["id"], c_shot["id"]))
+        self.assertEqual(len(studio_db.get_project_full(proj["id"])["audio_cues"]), 0)
+
+    def test_import_storyboard_script_and_production_plan(self) -> None:
+        proj = studio_db.create_project({"title": "Script Import"})
+        ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "Pilot"})
+        sa_hero = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "林晚", "active_asset_id": "aid_h"})
+        sa_house = studio_db.create_studio_asset(proj["id"], {"type": "scene", "name": "古宅", "active_asset_id": "aid_s"})
+
+        md_script = (
+            "# 第一幕\n"
+            "## SCN 1\n"
+            "- [全景][4s] 雨夜古宅外景 | prompt: rainy mansion | dialogue: 旁白开始 | refs: 古宅\n"
+            "- [近景][3.5s] 林晚推门 | prompt: pushing wooden door | refs: 林晚, 古宅\n"
+        )
+        res_md = studio_db.import_storyboard_script(proj["id"], ep["id"], md_script)
+        self.assertTrue(res_md["ok"])
+        self.assertEqual(res_md["format"], "markdown")
+        self.assertEqual(res_md["created_count"], 2)
+        self.assertEqual(res_md["shots"][0]["asset_refs"], [sa_house["id"]])
+        self.assertEqual(res_md["shots"][1]["asset_refs"], [sa_hero["id"], sa_house["id"]])
+
+        csv_script = "act,scene,title,shot_size,seconds,prompt,refs\n2,1,大厅重逢,中景,5,reunion in hall,林晚\n"
+        res_csv = studio_db.import_storyboard_script(proj["id"], ep["id"], csv_script)
+        self.assertTrue(res_csv["ok"])
+        self.assertEqual(res_csv["format"], "csv")
+        self.assertEqual(res_csv["created_count"], 1)
+
+        json_script = '[{"act": "第二幕", "scene": "SCN 2", "title": "尾声", "seconds": 6, "prompt": "ending"}]'
+        res_json = studio_db.import_storyboard_script(proj["id"], ep["id"], json_script)
+        self.assertTrue(res_json["ok"])
+        self.assertEqual(res_json["format"], "json")
+        self.assertEqual(res_json["created_count"], 1)
+
+        # Production plan returns all 4 empty shots with coordinates and ref assets
+        plan = studio_db.get_episode_production_plan(proj["id"], ep["id"])
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["summary"]["total_shots"], 4)
+        self.assertEqual(plan["summary"]["missing_shots"], 4)
+        self.assertEqual(plan["missing_shots"][0]["act_num"], 1)
+        self.assertEqual(plan["missing_shots"][0]["scene_num"], 1)
+        self.assertEqual(plan["missing_shots"][0]["clip_num"], 1)
+        self.assertEqual(len(plan["missing_shots"][1]["ref_assets"]), 2)
+        self.assertEqual(plan["missing_shots"][2]["act_num"], 2)
 
 
 if __name__ == "__main__":

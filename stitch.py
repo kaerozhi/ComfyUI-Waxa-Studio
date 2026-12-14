@@ -55,6 +55,8 @@ CRF = 20
 PRESET = "veryfast"
 OUTPUT_SUBDIR = "waxa_stitch"
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi")
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+DEFAULT_IMAGE_DURATION = 2.5
 MAX_JOBS = 64
 
 _JOBS: dict[str, dict[str, Any]] = {}
@@ -272,8 +274,29 @@ def _plan(
     return _even(width), _even(height), round(fps, 3)
 
 
+def _probe_image(path: str) -> dict[str, Any] | None:
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(path) as img:
+            img = ImageOps.exif_transpose(img)
+            w, h = img.size
+        if w <= 0 or h <= 0:
+            return None
+        return {
+            "width": int(w),
+            "height": int(h),
+            "fps": DEFAULT_FPS,
+            "duration": DEFAULT_IMAGE_DURATION,
+            "has_audio": False,
+            "is_image": True,
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _normalise(raw: Any, rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """``[{id, in, out}]`` from the request, clipped to each real duration."""
+    """``[{id, in, out, duration?}]`` from the request, supporting video and still-image clips."""
     clips = []
     for entry in raw or []:
         if not isinstance(entry, dict):
@@ -282,7 +305,31 @@ def _normalise(raw: Any, rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]
         row = rows.get(asset_id)
         if not row or not row.get("path") or not os.path.isfile(row["path"]):
             continue
-        if os.path.splitext(row["path"])[1].lower() not in VIDEO_EXTENSIONS:
+        ext = os.path.splitext(row["path"])[1].lower()
+        if ext in IMAGE_EXTENSIONS:
+            info = _probe_image(row["path"])
+            if not info:
+                continue
+            try:
+                raw_dur = entry.get("duration") or entry.get("seconds") or entry.get("out") or DEFAULT_IMAGE_DURATION
+                dur = float(raw_dur)
+            except (TypeError, ValueError) as error:
+                raise ValueError("图片分镜时长必须是数字。") from error
+            dur = max(MIN_CLIP, min(60.0, dur))
+            clips.append(
+                {
+                    "id": asset_id,
+                    "path": row["path"],
+                    "name": row.get("title") or row.get("name") or os.path.basename(row["path"]),
+                    "info": {**info, "duration": dur},
+                    "in": 0.0,
+                    "out": round(dur, 3),
+                    "duration": round(dur, 3),
+                    "is_image": True,
+                }
+            )
+            continue
+        if ext not in VIDEO_EXTENSIONS:
             continue
         info = _probe(row["path"])
         if not info or float(info.get("duration") or 0) <= 0:
@@ -336,16 +383,28 @@ def _build_command(
 
     count = len(clips)
     for clip in clips:
-        # Input-side seek plus an explicit length: accurate with a re-encode and
-        # far cheaper than decoding from zero on a five-minute clip.
-        cmd += [
-            "-ss",
-            f"{clip['in']:.3f}",
-            "-t",
-            f"{clip['duration']:.3f}",
-            "-i",
-            clip["path"],
-        ]
+        if clip.get("is_image") or clip["info"].get("is_image"):
+            cmd += [
+                "-loop",
+                "1",
+                "-framerate",
+                f"{fps:g}",
+                "-t",
+                f"{clip['duration']:.3f}",
+                "-i",
+                clip["path"],
+            ]
+        else:
+            # Input-side seek plus an explicit length: accurate with a re-encode and
+            # far cheaper than decoding from zero on a five-minute clip.
+            cmd += [
+                "-ss",
+                f"{clip['in']:.3f}",
+                "-t",
+                f"{clip['duration']:.3f}",
+                "-i",
+                clip["path"],
+            ]
 
     silent_audio: dict[int, int] = {}
     if keep_audio:

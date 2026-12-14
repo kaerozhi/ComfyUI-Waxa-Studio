@@ -799,7 +799,7 @@ function buildPanel(node) {
   refreshProjectChoices().then(() => refreshEpisodeChoices());
 }
 
-function attachLoadProjectAssetHooks(node) {
+function attachLoadProjectAssetHooks(node, { audioOnly = false } = {}) {
   if (node.__waxaAssetHooks) return;
   node.__waxaAssetHooks = true;
   const projW = getWidget(node, "project");
@@ -809,7 +809,10 @@ function attachLoadProjectAssetHooks(node) {
   const refreshAssets = async () => {
     try {
       const pVal = String(projW.value || "");
-      const res = await fetch(`/waxa/projects/asset_choices?project=${encodeURIComponent(pVal)}`);
+      const url = audioOnly
+        ? `/waxa/projects/audio_choices?project=${encodeURIComponent(pVal)}`
+        : `/waxa/projects/asset_choices?project=${encodeURIComponent(pVal)}`;
+      const res = await fetch(url);
       if (!res.ok) return;
       const data = await res.json();
       const opts = Array.isArray(data?.choices) && data.choices.length ? data.choices : ["<none>"];
@@ -850,11 +853,12 @@ function attachLoadProjectAssetHooks(node) {
 app.registerExtension({
   name: "Waxa.SaveProjectNodes",
   beforeRegisterNodeDef(nodeType, nodeData) {
-    if (nodeData?.name === "WaxaLoadProjectAsset") {
+    if (nodeData?.name === "WaxaLoadProjectAsset" || nodeData?.name === "WaxaLoadProjectAudio") {
+      const audioOnly = nodeData.name === "WaxaLoadProjectAudio";
       const origOnNodeCreated = nodeType.prototype.onNodeCreated;
       nodeType.prototype.onNodeCreated = function () {
         const ret = origOnNodeCreated ? origOnNodeCreated.apply(this, arguments) : undefined;
-        attachLoadProjectAssetHooks(this);
+        attachLoadProjectAssetHooks(this, { audioOnly });
         return ret;
       };
       return;

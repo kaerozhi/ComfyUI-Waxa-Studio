@@ -160,6 +160,21 @@ CREATE TABLE IF NOT EXISTS episode_publications (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ep_pub_ep ON episode_publications(episode_id);
+CREATE TABLE IF NOT EXISTS episode_audio_cues (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+    scope_type TEXT NOT NULL DEFAULT 'episode',
+    scope_key TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'bgm',
+    studio_asset_id TEXT NOT NULL DEFAULT '',
+    asset_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    volume REAL NOT NULL DEFAULT 1.0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ep_audio_ep ON episode_audio_cues(episode_id, scope_type);
 """
 
 _INIT_LOCK = threading.Lock()
@@ -666,7 +681,13 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
         ).fetchall():
             pubs_by_ep.setdefault(str(pub["episode_id"]), []).append(dict(pub))
 
+        audio_cues = conn.execute(
+            "SELECT * FROM episode_audio_cues WHERE project_id = ? ORDER BY created_at ASC",
+            (project_id,),
+        ).fetchall()
+
     # Batch resolve all ComfyUI asset_ids
+    sa_active_by_id = {str(a["id"]): str(a["active_asset_id"] or "") for a in assets}
     all_media_ids: list[str] = []
     if proj["cover_asset_id"]:
         all_media_ids.append(proj["cover_asset_id"])
@@ -693,6 +714,10 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
     for c in cuts:
         if c["output_asset_id"]:
             all_media_ids.append(c["output_asset_id"])
+    for cue in audio_cues:
+        aid = str(cue["asset_id"] or "") or sa_active_by_id.get(str(cue["studio_asset_id"] or ""), "")
+        if aid:
+            all_media_ids.append(aid)
 
     media = resolve_media_map(all_media_ids)
     lib_versions = resolve_library_versions([s["asset_id"] for s in shots if s["asset_id"]])
@@ -795,6 +820,25 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
                 "created_at": c["created_at"],
             }
             for c in cuts
+        ],
+        "audio_cues": [
+            {
+                "id": cue["id"],
+                "episode_id": cue["episode_id"],
+                "scope_type": cue["scope_type"],
+                "scope_key": cue["scope_key"],
+                "role": cue["role"],
+                "studio_asset_id": cue["studio_asset_id"],
+                "asset_id": str(cue["asset_id"] or "") or sa_active_by_id.get(str(cue["studio_asset_id"] or ""), ""),
+                "title": cue["title"],
+                "volume": float(cue["volume"] if cue["volume"] is not None else 1.0),
+                "notes": cue["notes"],
+                "created_at": cue["created_at"],
+                "media": media.get(
+                    str(cue["asset_id"] or "") or sa_active_by_id.get(str(cue["studio_asset_id"] or ""), "")
+                ),
+            }
+            for cue in audio_cues
         ],
     }
 
@@ -2009,25 +2053,41 @@ _STUDIO_TYPE_LABELS = {
 }
 
 
-def list_studio_asset_choices(project_choice: str) -> list[str]:
-    """Formatted project asset choices for WaxaLoadProjectAsset node dropdowns."""
+_AUDIO_ASSET_TYPES = ("bgm", "sfx", "dialogue", "voice_ref")
+
+
+def list_studio_asset_choices(project_choice: str, *, audio_only: bool = False) -> list[str]:
+    """Formatted project asset choices for WaxaLoadProjectAsset / WaxaLoadProjectAudio node dropdowns."""
     choices = ["<none>"]
     project_id = parse_project_choice(project_choice)
     if not project_id:
         return choices
     try:
         with connect() as conn:
-            rows = conn.execute(
-                "SELECT id, type, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived' "
-                "ORDER BY type ASC, created_at ASC",
-                (project_id,),
-            ).fetchall()
+            if audio_only:
+                ph = ",".join("?" * len(_AUDIO_ASSET_TYPES))
+                rows = conn.execute(
+                    f"SELECT id, type, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived' "
+                    f"AND type IN ({ph}) ORDER BY type ASC, created_at ASC",
+                    (project_id, *_AUDIO_ASSET_TYPES),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, type, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived' "
+                    "ORDER BY type ASC, created_at ASC",
+                    (project_id,),
+                ).fetchall()
         for r in rows:
             t_lbl = _STUDIO_TYPE_LABELS.get(str(r["type"] or ""), str(r["type"] or "资产"))
             choices.append(f"{t_lbl} · {r['name']} [{r['id']}]")
     except Exception:  # noqa: BLE001
         pass
     return choices
+
+
+def list_studio_audio_choices(project_choice: str) -> list[str]:
+    """Formatted audio asset choices for WaxaLoadProjectAudio node dropdowns."""
+    return list_studio_asset_choices(project_choice, audio_only=True)
 
 
 def resolve_studio_asset_media(project_choice: str, asset_choice: str) -> dict[str, Any]:
@@ -2085,7 +2145,7 @@ def extract_project_asset_refs_from_prompt(prompt_graph: Any, project_id: str) -
         inputs = node.get("inputs") or {}
         if not isinstance(inputs, dict):
             continue
-        if cls == "WaxaLoadProjectAsset":
+        if cls in {"WaxaLoadProjectAsset", "WaxaLoadProjectAudio"}:
             raw = str(inputs.get("asset") or inputs.get("studio_asset_id") or "").strip()
             m = re.search(r"\[(sa_[a-f0-9]+)\]$", raw)
             if m:
@@ -3458,3 +3518,487 @@ def reconcile_episode(
 
     result["executed"]["errors"] = errors
     return result
+
+
+# ------------------------------------------------------------------ audio cues (v0.7.2)
+
+_AUDIO_CUE_SCOPES = {"episode", "act", "scene", "shot"}
+_AUDIO_CUE_ROLES = {"bgm", "sfx", "dialogue"}
+
+
+def add_episode_audio_cue(project_id: str, episode_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Attach a semantic audio cue (BGM / SFX / Dialogue) to an episode, act, scene, or shot."""
+    scope_type = str(payload.get("scope_type") or "episode").strip().lower()
+    if scope_type not in _AUDIO_CUE_SCOPES:
+        scope_type = "episode"
+    scope_key = str(payload.get("scope_key") or "").strip()[:160]
+    role = str(payload.get("role") or "bgm").strip().lower()
+    if role not in _AUDIO_CUE_ROLES:
+        role = "bgm"
+    studio_asset_id = str(payload.get("studio_asset_id") or "").strip()
+    asset_id = str(payload.get("asset_id") or "").strip()
+    title = str(payload.get("title") or "").strip()[:120]
+    try:
+        volume = max(0.0, min(2.0, float(payload.get("volume", 1.0))))
+    except (TypeError, ValueError):
+        volume = 1.0
+    notes = str(payload.get("notes") or "").strip()[:500]
+
+    now = _now()
+    cid = _new_id("ac")
+    with connect() as conn:
+        if studio_asset_id:
+            sa = conn.execute(
+                "SELECT name, active_asset_id FROM studio_assets WHERE id = ? AND project_id = ?",
+                (studio_asset_id, project_id),
+            ).fetchone()
+            if sa:
+                if not asset_id:
+                    asset_id = str(sa["active_asset_id"] or "")
+                if not title:
+                    title = str(sa["name"] or "")
+        if not title:
+            title = {"bgm": "背景音乐", "sfx": "音效", "dialogue": "台词"}.get(role, "音频")
+        conn.execute(
+            "INSERT INTO episode_audio_cues "
+            "(id, project_id, episode_id, scope_type, scope_key, role, studio_asset_id, asset_id, title, volume, notes, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (cid, project_id, episode_id, scope_type, scope_key, role, studio_asset_id, asset_id, title, volume, notes, now),
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+
+    media = resolve_media_map([asset_id]).get(asset_id) if asset_id else None
+    return {
+        "id": cid,
+        "episode_id": episode_id,
+        "scope_type": scope_type,
+        "scope_key": scope_key,
+        "role": role,
+        "studio_asset_id": studio_asset_id,
+        "asset_id": asset_id,
+        "title": title,
+        "volume": volume,
+        "notes": notes,
+        "created_at": now,
+        "media": media,
+    }
+
+
+def delete_episode_audio_cue(project_id: str, cue_id: str) -> bool:
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM episode_audio_cues WHERE id = ? AND project_id = ?",
+            (cue_id, project_id),
+        )
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (_now(), project_id))
+            return True
+    return False
+
+
+# ------------------------------------------------------------------ storyboard script import (v0.7.2)
+
+_SCRIPT_COL_ALIASES = {
+    "act": "act", "幕": "act", "幕次": "act",
+    "scene": "scene", "scn": "scene", "场景": "scene",
+    "title": "title", "镜头": "title", "标题": "title", "分镜": "title", "画面": "title", "shot": "title",
+    "shot_size": "shot_size", "size": "shot_size", "景别": "shot_size",
+    "camera_move": "camera_move", "camera": "camera_move", "运镜": "camera_move",
+    "seconds": "seconds", "duration": "seconds", "dur": "seconds", "时长": "seconds", "秒": "seconds",
+    "prompt": "prompt", "提示词": "prompt", "画面描述": "prompt",
+    "dialogue_sfx": "dialogue_sfx", "dialogue": "dialogue_sfx", "sfx": "dialogue_sfx",
+    "台词": "dialogue_sfx", "音效": "dialogue_sfx", "台词/音效": "dialogue_sfx", "对白": "dialogue_sfx",
+    "refs": "refs", "ref": "refs", "assets": "refs", "参考": "refs", "资产": "refs", "角色": "refs",
+}
+
+
+def _parse_seconds_value(raw: Any, default: float = 5.0) -> float:
+    if raw is None or raw == "":
+        return default
+    m = re.search(r"(\d+(?:\.\d+)?)", str(raw))
+    if not m:
+        return default
+    return max(0.5, min(600.0, float(m.group(1))))
+
+
+def _split_refs(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    return [tok.strip() for tok in re.split(r"[,，、;/；]+", text) if tok.strip()]
+
+
+def _parse_script_items(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Parse JSON, CSV, or Markdown storyboard script into normalized shot dicts."""
+    text = str(raw_text or "").strip().lstrip("\ufeff")
+    if not text:
+        return "empty", []
+
+    # 1. JSON
+    if text.startswith("{") or text.startswith("["):
+        try:
+            data = json.loads(text)
+            rows = data if isinstance(data, list) else (data.get("shots") or data.get("clips") or [])
+            if isinstance(rows, list):
+                items: list[dict[str, Any]] = []
+                cur_act = "第一幕"
+                cur_scn = "SCN 1"
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    act_raw = row.get("act") or row.get("幕")
+                    scn_raw = row.get("scene") or row.get("scn") or row.get("场景")
+                    if act_raw:
+                        cur_act = _norm_act_label(act_raw)
+                    if scn_raw:
+                        cur_scn = _norm_scene_label(scn_raw)
+                    title = str(row.get("title") or row.get("镜头") or row.get("name") or "").strip()
+                    prompt = str(row.get("prompt") or row.get("提示词") or "").strip()
+                    if not title and not prompt:
+                        continue
+                    items.append({
+                        "act": cur_act,
+                        "scene": cur_scn,
+                        "title": (title or prompt[:32])[:120],
+                        "shot_size": str(row.get("shot_size") or row.get("景别") or "中景").strip()[:20] or "中景",
+                        "camera_move": str(row.get("camera_move") or row.get("运镜") or "").strip()[:40],
+                        "seconds": _parse_seconds_value(row.get("seconds") or row.get("duration") or row.get("时长")),
+                        "prompt": prompt[:2000],
+                        "dialogue_sfx": str(
+                            row.get("dialogue_sfx") or row.get("dialogue") or row.get("台词") or ""
+                        ).strip()[:1000],
+                        "refs": _split_refs(row.get("refs") or row.get("assets") or row.get("参考")),
+                    })
+                return "json", items
+        except (ValueError, TypeError):
+            pass
+
+    lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+
+    # 2. Markdown pipe table
+    pipe_lines = [ln for ln in lines if ln.strip().startswith("|") and ln.count("|") >= 2]
+    if len(pipe_lines) >= 2:
+        headers = [c.strip().lower() for c in pipe_lines[0].strip().strip("|").split("|")]
+        mapped = [_SCRIPT_COL_ALIASES.get(h, "") for h in headers]
+        if any(mapped):
+            items = []
+            cur_act = "第一幕"
+            cur_scn = "SCN 1"
+            for ln in pipe_lines[1:]:
+                cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                if all(re.fullmatch(r"[-:\s]+", c or "-") for c in cells):
+                    continue
+                row: dict[str, str] = {}
+                for idx, key in enumerate(mapped):
+                    if key and idx < len(cells):
+                        row[key] = cells[idx]
+                if row.get("act"):
+                    cur_act = _norm_act_label(row["act"])
+                if row.get("scene"):
+                    cur_scn = _norm_scene_label(row["scene"])
+                title = row.get("title", "").strip()
+                prompt = row.get("prompt", "").strip()
+                if not title and not prompt:
+                    continue
+                items.append({
+                    "act": cur_act,
+                    "scene": cur_scn,
+                    "title": (title or prompt[:32])[:120],
+                    "shot_size": (row.get("shot_size") or "中景")[:20],
+                    "camera_move": row.get("camera_move", "")[:40],
+                    "seconds": _parse_seconds_value(row.get("seconds")),
+                    "prompt": prompt[:2000],
+                    "dialogue_sfx": row.get("dialogue_sfx", "")[:1000],
+                    "refs": _split_refs(row.get("refs")),
+                })
+            if items:
+                return "markdown_table", items
+
+    # 3. CSV
+    import csv
+    import io as _io
+
+    first_row = next(csv.reader([lines[0]]), [])
+    if len(first_row) >= 2:
+        csv_mapped = [_SCRIPT_COL_ALIASES.get(c.strip().lower(), "") for c in first_row]
+        if any(csv_mapped) and not lines[0].lstrip().startswith("#"):
+            reader = csv.reader(_io.StringIO(text))
+            next(reader, None)
+            items = []
+            cur_act = "第一幕"
+            cur_scn = "SCN 1"
+            for cells in reader:
+                if not any(c.strip() for c in cells):
+                    continue
+                row = {}
+                for idx, key in enumerate(csv_mapped):
+                    if key and idx < len(cells):
+                        row[key] = cells[idx].strip()
+                if row.get("act"):
+                    cur_act = _norm_act_label(row["act"])
+                if row.get("scene"):
+                    cur_scn = _norm_scene_label(row["scene"])
+                title = row.get("title", "").strip()
+                prompt = row.get("prompt", "").strip()
+                if not title and not prompt:
+                    continue
+                items.append({
+                    "act": cur_act,
+                    "scene": cur_scn,
+                    "title": (title or prompt[:32])[:120],
+                    "shot_size": (row.get("shot_size") or "中景")[:20],
+                    "camera_move": row.get("camera_move", "")[:40],
+                    "seconds": _parse_seconds_value(row.get("seconds")),
+                    "prompt": prompt[:2000],
+                    "dialogue_sfx": row.get("dialogue_sfx", "")[:1000],
+                    "refs": _split_refs(row.get("refs")),
+                })
+            if items:
+                return "csv", items
+
+    # 4. Markdown headings + bullet/numbered lines
+    items = []
+    cur_act = "第一幕"
+    cur_scn = "SCN 1"
+    for ln in lines:
+        s = ln.strip()
+        hm = re.match(r"^(#{1,4})\s+(.+)$", s)
+        if hm:
+            heading = hm.group(2).strip()
+            if re.search(r"第[零一二三四五六七八九十\d]+幕|act\s*\d+", heading, re.I):
+                m_act = re.search(r"(第[零一二三四五六七八九十\d]+幕)", heading)
+                if m_act:
+                    cur_act = m_act.group(1)
+                else:
+                    m_num = re.search(r"act\s*(\d+)", heading, re.I)
+                    cur_act = _norm_act_label(m_num.group(1)) if m_num else _norm_act_label(heading)
+            elif re.search(r"(scn|scene|场景)\s*\d+", heading, re.I):
+                m_scn = re.search(r"(?:scn|scene|场景)\s*(\d+)", heading, re.I)
+                cur_scn = _norm_scene_label(m_scn.group(1)) if m_scn else _norm_scene_label(heading)
+            continue
+
+        bm = re.match(r"^(?:[-*•]|\d+[.)、])\s+(.+)$", s)
+        if not bm:
+            continue
+        body = bm.group(1).strip()
+        parts = [p.strip() for p in body.split("|")]
+        head = parts[0]
+        shot_size = "中景"
+        seconds = 5.0
+        for tag in re.findall(r"[\[【]([^\]】]+)[\]】]", head):
+            t = tag.strip()
+            if re.fullmatch(r"\d+(?:\.\d+)?\s*[sS秒]", t):
+                seconds = _parse_seconds_value(t)
+            elif t in ("远景", "全景", "中景", "中近景", "近景", "特写", "大特写", "微距", "俯拍", "仰拍", "主观"):
+                shot_size = t
+        title = re.sub(r"[\[【][^\]】]+[\]】]", "", head).strip()
+        prompt = ""
+        dialogue = ""
+        refs: list[str] = []
+        camera_move = ""
+        for seg in parts[1:]:
+            kv = re.match(r"^([^:：]{1,12})[:：]\s*(.+)$", seg)
+            if kv:
+                k = _SCRIPT_COL_ALIASES.get(kv.group(1).strip().lower(), "")
+                v = kv.group(2).strip()
+                if k == "prompt":
+                    prompt = v
+                elif k == "dialogue_sfx":
+                    dialogue = v
+                elif k == "refs":
+                    refs = _split_refs(v)
+                elif k == "shot_size":
+                    shot_size = v[:20]
+                elif k == "seconds":
+                    seconds = _parse_seconds_value(v)
+                elif k == "camera_move":
+                    camera_move = v[:40]
+            elif not prompt:
+                prompt = seg
+        if not title and not prompt:
+            continue
+        items.append({
+            "act": cur_act,
+            "scene": cur_scn,
+            "title": (title or prompt[:32])[:120],
+            "shot_size": shot_size,
+            "camera_move": camera_move,
+            "seconds": seconds,
+            "prompt": prompt[:2000],
+            "dialogue_sfx": dialogue[:1000],
+            "refs": refs,
+        })
+    return "markdown", items
+
+
+def import_storyboard_script(project_id: str, episode_id: str, raw_text: str) -> dict[str, Any]:
+    """Batch-create empty placeholder shots from Markdown / CSV / JSON script text."""
+    fmt, items = _parse_script_items(raw_text)
+    if not items:
+        return {"ok": False, "error": "未能解析出任何分镜条目，请检查格式（支持 Markdown / CSV / JSON）。", "format": fmt}
+
+    with connect() as conn:
+        sa_rows = conn.execute(
+            "SELECT id, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived'",
+            (project_id,),
+        ).fetchall()
+    sa_by_id = {str(r["id"]): str(r["id"]) for r in sa_rows}
+    sa_by_name = {str(r["name"]).strip().lower(): str(r["id"]) for r in sa_rows if r["name"]}
+
+    created: list[dict[str, Any]] = []
+    for item in items:
+        shot = create_shot(
+            project_id,
+            episode_id,
+            {
+                "act": item["act"],
+                "scene": item["scene"],
+                "title": item["title"],
+                "shot_size": item["shot_size"],
+                "camera_move": item["camera_move"],
+                "seconds": item["seconds"],
+                "prompt": item["prompt"],
+                "dialogue_sfx": item["dialogue_sfx"],
+                "asset_id": "",
+            },
+        )
+        matched_refs: list[str] = []
+        for token in item.get("refs") or []:
+            rid = sa_by_id.get(token) or sa_by_name.get(token.lower())
+            if rid and rid not in matched_refs:
+                matched_refs.append(rid)
+        if matched_refs:
+            with connect() as conn:
+                for order, rid in enumerate(matched_refs):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO shot_asset_refs (shot_id, studio_asset_id, sort_order) VALUES (?, ?, ?)",
+                        (shot["id"], rid, order),
+                    )
+        shot["asset_refs"] = matched_refs
+        created.append(shot)
+
+    return {"ok": True, "format": fmt, "created_count": len(created), "shots": created}
+
+
+# ------------------------------------------------------------------ agent production plan (v0.7.2)
+
+
+def get_episode_production_plan(project_id: str, episode_id: str = "") -> dict[str, Any] | None:
+    """Return an Agent-friendly structured production plan for an episode."""
+    proj = get_project_full(project_id)
+    if not proj:
+        return None
+    episodes = proj.get("episodes") or []
+    ep = next((e for e in episodes if e["id"] == episode_id), None) if episode_id else None
+    if not ep:
+        ep = episodes[0] if episodes else None
+    if not ep:
+        return None
+
+    asset_by_id: dict[str, dict[str, Any]] = {}
+    for a in proj.get("assets") or []:
+        m = a.get("media") or {}
+        asset_by_id[a["id"]] = {
+            "id": a["id"],
+            "type": a["type"],
+            "name": a["name"],
+            "summary": a.get("summary") or "",
+            "appearance_prompt": a.get("appearance_prompt") or "",
+            "active_asset_id": a.get("active_asset_id") or "",
+            "path": m.get("path") or "",
+            "url": m.get("url") or "",
+            "kind": m.get("kind") or "",
+        }
+
+    ep_shots = [
+        s for s in (proj.get("shots") or [])
+        if s.get("episode_id") == ep["id"] and s.get("lifecycle", "active") != "archived"
+    ]
+    ep_shots.sort(key=lambda x: int(x.get("timeline_order") or 0))
+
+    act_order: dict[str, int] = {}
+    scene_order: dict[tuple[str, str], int] = {}
+    clip_counter: dict[tuple[str, str], int] = {}
+
+    all_plans: list[dict[str, Any]] = []
+    missing_plans: list[dict[str, Any]] = []
+    for s in ep_shots:
+        act_lbl = s.get("act") or "第一幕"
+        scn_lbl = s.get("scene") or "SCN 1"
+        if act_lbl not in act_order:
+            act_order[act_lbl] = _parse_act_num(act_lbl) or (len(act_order) + 1)
+        if (act_lbl, scn_lbl) not in scene_order:
+            same_act_count = sum(1 for a_k, _ in scene_order if a_k == act_lbl)
+            scene_order[(act_lbl, scn_lbl)] = _parse_scene_num(scn_lbl) or (same_act_count + 1)
+        clip_counter[(act_lbl, scn_lbl)] = clip_counter.get((act_lbl, scn_lbl), 0) + 1
+
+        is_empty = not bool(s.get("asset_id"))
+        m = s.get("media") or {}
+        ref_assets = [asset_by_id[rid] for rid in (s.get("asset_refs") or []) if rid in asset_by_id]
+        entry = {
+            "shot_id": s["id"],
+            "timeline_order": s["timeline_order"],
+            "act": act_lbl,
+            "act_num": act_order[act_lbl],
+            "scene": scn_lbl,
+            "scene_num": scene_order[(act_lbl, scn_lbl)],
+            "clip_num": clip_counter[(act_lbl, scn_lbl)],
+            "title": s.get("title") or "",
+            "shot_size": s.get("shot_size") or "中景",
+            "camera_move": s.get("camera_move") or "",
+            "seconds": float(s.get("seconds") or 5.0),
+            "prompt": s.get("prompt") or "",
+            "dialogue_sfx": s.get("dialogue_sfx") or "",
+            "is_empty": is_empty,
+            "asset_id": s.get("asset_id") or "",
+            "media_path": m.get("path") or "",
+            "ref_assets": ref_assets,
+        }
+        all_plans.append(entry)
+        if is_empty:
+            missing_plans.append(entry)
+
+    ep_cues = [
+        {
+            "id": c["id"],
+            "scope_type": c["scope_type"],
+            "scope_key": c["scope_key"],
+            "role": c["role"],
+            "title": c["title"],
+            "volume": c["volume"],
+            "notes": c["notes"],
+            "asset_id": c["asset_id"],
+            "path": (c.get("media") or {}).get("path") or "",
+        }
+        for c in (proj.get("audio_cues") or [])
+        if c.get("episode_id") == ep["id"]
+    ]
+
+    return {
+        "ok": True,
+        "project": {
+            "id": proj["id"],
+            "title": proj["title"],
+            "aspect_ratio": proj.get("aspect_ratio") or "16:9",
+            "style": proj.get("style") or "",
+            "genre": proj.get("genre") or "",
+        },
+        "episode": {
+            "id": ep["id"],
+            "code": ep.get("code") or "EP01",
+            "title": ep.get("title") or "",
+            "synopsis": ep.get("synopsis") or "",
+        },
+        "summary": {
+            "total_shots": len(all_plans),
+            "filled_shots": len(all_plans) - len(missing_plans),
+            "missing_shots": len(missing_plans),
+            "audio_cues": len(ep_cues),
+        },
+        "missing_shots": missing_plans,
+        "all_shots": all_plans,
+        "project_assets": list(asset_by_id.values()),
+        "audio_cues": ep_cues,
+    }

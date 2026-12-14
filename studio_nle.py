@@ -60,7 +60,10 @@ def _collect_episode_clips(
     if not ep:
         ep = episodes[0] if episodes else {"id": episode_id, "code": "EP01", "title": proj["title"]}
 
-    shots = [s for s in (proj.get("shots") or []) if s.get("episode_id") == ep["id"]]
+    shots = [
+        s for s in (proj.get("shots") or [])
+        if s.get("episode_id") == ep["id"] and s.get("lifecycle", "active") != "archived"
+    ]
     shots.sort(key=lambda x: int(x.get("timeline_order") or 0))
 
     clips: list[dict[str, Any]] = []
@@ -77,6 +80,8 @@ def _collect_episode_clips(
         clips.append({
             "index": idx,
             "id": s["id"],
+            "act": str(s.get("act") or "第一幕"),
+            "scene": str(s.get("scene") or "SCN 1"),
             "asset_id": s.get("asset_id") or "",
             "name": f"{ep.get('code', 'EP01')}_S{idx:02d}_{str(s.get('title') or 'Shot')[:24]}",
             "title": s.get("title") or f"Shot {idx}",
@@ -90,6 +95,59 @@ def _collect_episode_clips(
         })
         cursor_sec += eff_dur
     return proj, ep, clips
+
+
+def _collect_episode_audio_cues(
+    proj: dict[str, Any], ep: dict[str, Any], vclips: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    total_dur = sum(c["duration_sec"] for c in vclips)
+    if total_dur <= 0:
+        return []
+    result: list[dict[str, Any]] = []
+    for cue in proj.get("audio_cues") or []:
+        if cue.get("episode_id") != ep["id"]:
+            continue
+        media = cue.get("media") or {}
+        raw_path = str(media.get("path") or "")
+        if not raw_path or not os.path.isfile(raw_path):
+            continue
+        scope_type = str(cue.get("scope_type") or "episode").lower()
+        scope_key = str(cue.get("scope_key") or "")
+        start_sec = 0.0
+        dur_sec = total_dur
+        if scope_type == "act":
+            matched = [c for c in vclips if c.get("act") == scope_key]
+            if not matched:
+                continue
+            start_sec = matched[0]["start_sec"]
+            dur_sec = (matched[-1]["start_sec"] + matched[-1]["duration_sec"]) - start_sec
+        elif scope_type == "scene":
+            matched = [
+                c for c in vclips
+                if f"{c.get('act')}||{c.get('scene')}" == scope_key or c.get("scene") == scope_key
+            ]
+            if not matched:
+                continue
+            start_sec = matched[0]["start_sec"]
+            dur_sec = (matched[-1]["start_sec"] + matched[-1]["duration_sec"]) - start_sec
+        elif scope_type == "shot":
+            matched = [c for c in vclips if c.get("id") == scope_key]
+            if not matched:
+                continue
+            start_sec = matched[0]["start_sec"]
+            dur_sec = matched[0]["duration_sec"]
+        if dur_sec <= 0:
+            continue
+        result.append({
+            "id": cue["id"],
+            "role": str(cue.get("role") or "bgm").lower(),
+            "title": str(cue.get("title") or Path(raw_path).stem),
+            "start_sec": start_sec,
+            "duration_sec": dur_sec,
+            "volume": float(cue.get("volume") if cue.get("volume") is not None else 1.0),
+            "abs_path": Path(raw_path).resolve(),
+        })
+    return result
 
 
 _ASPECT_DIMS = {
@@ -172,6 +230,41 @@ def export_fcp7_xmeml(project_id: str, episode_id: str, fps: int = 24) -> dict[s
             fv = ET.SubElement(fm, "video")
             ET.SubElement(fv, "duration").text = str(full_f)
         cursor_f += dur_f
+
+    acues = _collect_episode_audio_cues(proj, ep, vclips)
+    if acues:
+        audio_el = ET.SubElement(media, "audio")
+        by_role: dict[str, list[dict[str, Any]]] = {}
+        for cue in acues:
+            by_role.setdefault(cue["role"], []).append(cue)
+        for role_name in ("dialogue", "sfx", "bgm"):
+            role_cues = by_role.get(role_name) or []
+            if not role_cues:
+                continue
+            atrack = ET.SubElement(audio_el, "track")
+            for cue in role_cues:
+                st_f = max(0, int(round(cue["start_sec"] * fps)))
+                du_f = max(1, int(round(cue["duration_sec"] * fps)))
+                aci = ET.SubElement(atrack, "clipitem", id=f"aclip_{cue['id']}")
+                ET.SubElement(aci, "name").text = f"[{role_name.upper()}] {cue['title']}"
+                ET.SubElement(aci, "duration").text = str(du_f)
+                acr = ET.SubElement(aci, "rate")
+                ET.SubElement(acr, "timebase").text = str(fps)
+                ET.SubElement(acr, "ntsc").text = "FALSE"
+                ET.SubElement(aci, "start").text = str(st_f)
+                ET.SubElement(aci, "end").text = str(st_f + du_f)
+                ET.SubElement(aci, "in").text = "0"
+                ET.SubElement(aci, "out").text = str(du_f)
+                af = ET.SubElement(aci, "file", id=f"afile_{cue['id']}")
+                ET.SubElement(af, "name").text = cue["abs_path"].name
+                ET.SubElement(af, "pathurl").text = _path_to_file_url(cue["abs_path"])
+                afr = ET.SubElement(af, "rate")
+                ET.SubElement(afr, "timebase").text = str(fps)
+                ET.SubElement(afr, "ntsc").text = "FALSE"
+                ET.SubElement(af, "duration").text = str(du_f)
+                afm = ET.SubElement(af, "media")
+                afa = ET.SubElement(afm, "audio")
+                ET.SubElement(afa, "channelcount").text = "2"
 
     out_dir = _export_dir()
     safe_code = (ep.get("code") or "EP01").replace("/", "_").replace("\\", "_")
@@ -286,6 +379,42 @@ def export_jianying_draft(project_id: str, episode_id: str) -> dict[str, Any]:
             })
         cursor_us += dur_us
 
+    mat_audios = []
+    tracks: list[dict[str, Any]] = [
+        {"id": uuid.uuid4().hex.upper(), "type": "video", "segments": v_segments}
+    ]
+    acues = _collect_episode_audio_cues(proj, ep, vclips)
+    if acues:
+        by_role: dict[str, list[dict[str, Any]]] = {}
+        for cue in acues:
+            by_role.setdefault(cue["role"], []).append(cue)
+        for role_name in ("dialogue", "sfx", "bgm"):
+            role_cues = by_role.get(role_name) or []
+            if not role_cues:
+                continue
+            a_segments = []
+            for cue in role_cues:
+                st_us = int(round(cue["start_sec"] * 1_000_000))
+                du_us = int(round(cue["duration_sec"] * 1_000_000))
+                amid = uuid.uuid4().hex.upper()
+                mat_audios.append({
+                    "id": amid,
+                    "type": "extract_music" if role_name == "bgm" else "sound",
+                    "path": str(cue["abs_path"]),
+                    "name": cue["title"],
+                    "duration": du_us,
+                })
+                a_segments.append({
+                    "id": uuid.uuid4().hex.upper(),
+                    "material_id": amid,
+                    "source_timerange": {"start": 0, "duration": du_us},
+                    "target_timerange": {"start": st_us, "duration": du_us},
+                    "speed": 1.0,
+                    "volume": cue["volume"],
+                    "visible": True,
+                })
+            tracks.append({"id": uuid.uuid4().hex.upper(), "type": "audio", "segments": a_segments})
+
     w, h, ratio = _project_dims(proj)
     draft_content = {
         "id": draft_id,
@@ -293,8 +422,8 @@ def export_jianying_draft(project_id: str, episode_id: str) -> dict[str, Any]:
         "duration": cursor_us,
         "fps": 24.0,
         "canvas_config": {"width": w, "height": h, "ratio": ratio},
-        "materials": {"videos": mat_videos, "audios": [], "texts": []},
-        "tracks": [{"id": uuid.uuid4().hex.upper(), "type": "video", "segments": v_segments}],
+        "materials": {"videos": mat_videos, "audios": mat_audios, "texts": []},
+        "tracks": tracks,
     }
 
     local_app = os.environ.get("LOCALAPPDATA", "")

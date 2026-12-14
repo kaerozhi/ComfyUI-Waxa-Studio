@@ -102,8 +102,62 @@ async def project_choices(_request: web.Request) -> web.Response:
 
 async def studio_asset_choices(request: web.Request) -> web.Response:
     project = request.query.get("project") or ""
-    choices = await asyncio.to_thread(_db().list_studio_asset_choices, project)
+    audio_only = (request.query.get("audio_only") or "").strip().lower() in ("1", "true", "yes")
+    choices = await asyncio.to_thread(_db().list_studio_asset_choices, project, audio_only=audio_only)
     return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
+
+
+async def studio_audio_choices(request: web.Request) -> web.Response:
+    project = request.query.get("project") or ""
+    choices = await asyncio.to_thread(_db().list_studio_audio_choices, project)
+    return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
+
+
+async def project_audio_cues(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    action = str(payload.get("action") or "create").lower()
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+    if action == "create":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        if not episode_id:
+            return web.json_response({"error": "episode_id_required"}, status=400)
+        cue = await asyncio.to_thread(_db().add_episode_audio_cue, project_id, episode_id, payload)
+        return web.json_response({"ok": True, "cue": cue}, status=201)
+    if action == "delete":
+        cue_id = str(payload.get("cue_id") or "").strip()
+        if not cue_id:
+            return web.json_response({"error": "cue_id_required"}, status=400)
+        ok = await asyncio.to_thread(_db().delete_episode_audio_cue, project_id, cue_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    return web.json_response({"error": "unknown_action"}, status=400)
+
+
+async def project_import_script(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    project_id = str(payload.get("project_id") or "").strip()
+    episode_id = str(payload.get("episode_id") or "").strip()
+    raw_text = str(payload.get("text") or payload.get("script") or "")
+    if not project_id or not episode_id:
+        return web.json_response({"error": "project_and_episode_required"}, status=400)
+    res = await asyncio.to_thread(_db().import_storyboard_script, project_id, episode_id, raw_text)
+    return web.json_response(res, status=200 if res.get("ok") else 400, headers={"Cache-Control": "no-store"})
+
+
+async def project_plan(request: web.Request) -> web.Response:
+    project_id = (request.query.get("project_id") or request.query.get("id") or "").strip()
+    episode_id = (request.query.get("episode_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+    plan = await asyncio.to_thread(_db().get_episode_production_plan, project_id, episode_id)
+    if plan is None:
+        return web.json_response({"error": "not_found"}, status=404)
+    return web.json_response(plan, headers={"Cache-Control": "no-store"})
 
 
 async def project_cuts(request: web.Request) -> web.Response:
@@ -566,11 +620,11 @@ PROJECT_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Waxa Studio · 项目视图</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23008E59' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='3' width='13' height='10' rx='1.6'/%3E%3Cpath d='M1.5 6.2h13M5.2 3v10M10.8 3v10'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css?v=0.7.0">
+<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css?v=0.7.2">
 </head>
 <body>
 <div id="waxa-project-root" class="waxa-prj-app"></div>
-<script type="module" src="/waxa/static/waxa_project_v070.js?v=0.7.0"></script>
+<script type="module" src="/waxa/static/waxa_project_v070.js?v=0.7.2"></script>
 </body>
 </html>
 """
@@ -613,12 +667,16 @@ def register_routes() -> None:
     routes.get(f"{ROUTE_PREFIX}/choices")(project_choices)
     routes.get(f"{ROUTE_PREFIX}/episode_choices")(episode_choices)
     routes.get(f"{ROUTE_PREFIX}/asset_choices")(studio_asset_choices)
+    routes.get(f"{ROUTE_PREFIX}/audio_choices")(studio_audio_choices)
     routes.get(f"{ROUTE_PREFIX}/get")(project_get)
+    routes.get(f"{ROUTE_PREFIX}/plan")(project_plan)
     routes.post(f"{ROUTE_PREFIX}/create")(project_create)
     routes.post(f"{ROUTE_PREFIX}/update")(project_update)
     routes.post(f"{ROUTE_PREFIX}/episodes")(project_episodes)
     routes.post(f"{ROUTE_PREFIX}/shots")(project_shots)
     routes.post(f"{ROUTE_PREFIX}/assets")(project_studio_assets)
+    routes.post(f"{ROUTE_PREFIX}/audio_cues")(project_audio_cues)
+    routes.post(f"{ROUTE_PREFIX}/import_script")(project_import_script)
     routes.post(f"{ROUTE_PREFIX}/cuts")(project_cuts)
     routes.post(f"{ROUTE_PREFIX}/clips")(project_add_clips)
     routes.post(f"{ROUTE_PREFIX}/sync_dir")(project_sync_dir)
