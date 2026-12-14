@@ -1,4 +1,4 @@
-"""Logic tests for the Civitai publish bridge.
+﻿"""Logic tests for the Civitai publish bridge.
 
 Run with the ComfyUI venv so ``folder_paths`` and Pillow are importable:
 
@@ -19,7 +19,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 
-PACK_DIR = Path(__file__).resolve().parent
+PACK_DIR = Path(__file__).resolve().parents[1]
 COMFY_ROOT = PACK_DIR.parents[1]
 sys.path.insert(0, str(COMFY_ROOT))
 os.environ["WAXA_DISABLE_ROUTES"] = "1"

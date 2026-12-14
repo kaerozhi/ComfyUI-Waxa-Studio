@@ -1,4 +1,4 @@
-"""Thumbnail route: cache keys, clamps, decoding, and the handler's replies.
+﻿"""Thumbnail route: cache keys, clamps, decoding, and the handler's replies.
 
 Run with the ComfyUI venv:
 
@@ -18,7 +18,7 @@ import types
 import unittest
 from pathlib import Path
 
-PACK_DIR = Path(__file__).resolve().parent
+PACK_DIR = Path(__file__).resolve().parents[1]
 COMFY_ROOT = PACK_DIR.parents[1]
 sys.path.insert(0, str(COMFY_ROOT))
 os.environ["WAXA_DISABLE_ROUTES"] = "1"

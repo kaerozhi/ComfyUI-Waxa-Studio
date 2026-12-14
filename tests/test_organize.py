@@ -1,4 +1,4 @@
-"""Offline tests for the output organizer.
+﻿"""Offline tests for the output organizer.
 
 Run with the ComfyUI venv (aiohttp + Pillow are available there):
 
@@ -21,7 +21,7 @@ from pathlib import Path
 from PIL import Image
 
 
-PACK_DIR = Path(__file__).resolve().parent
+PACK_DIR = Path(__file__).resolve().parents[1]
 COMFY_ROOT = PACK_DIR.parents[1]
 sys.path.insert(0, str(COMFY_ROOT))
 os.environ["WAXA_DISABLE_ROUTES"] = "1"

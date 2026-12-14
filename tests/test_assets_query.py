@@ -1,4 +1,4 @@
-"""Offline tests for the asset query WHERE-builder and path helpers.
+﻿"""Offline tests for the asset query WHERE-builder and path helpers.
 
 These never open the real ComfyUI database: ``_build_where`` only produces a
 SQL string and parameters, and the media roots are redirected to a temp dir.
@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-PACK_DIR = Path(__file__).resolve().parent
+PACK_DIR = Path(__file__).resolve().parents[1]
 COMFY_ROOT = PACK_DIR.parents[1]
 sys.path.insert(0, str(COMFY_ROOT))
 os.environ["WAXA_DISABLE_ROUTES"] = "1"

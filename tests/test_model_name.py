@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Assert the pack turns every real model on this box into the intended save prefix.
 
 Run with plain CPython from the pack folder: ``python test_model_name.py``.
@@ -10,7 +10,7 @@ import types
 from datetime import datetime
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[1]
 
 # ---- stub comfy_api so the node module imports without ComfyUI -----------------
 class _Any:
