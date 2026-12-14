@@ -175,6 +175,35 @@ CREATE TABLE IF NOT EXISTS episode_audio_cues (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ep_audio_ep ON episode_audio_cues(episode_id, scope_type);
+CREATE TABLE IF NOT EXISTS studio_documents (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    episode_id TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'note',
+    sort_order INTEGER NOT NULL DEFAULT 1,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    lifecycle TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_docs_proj ON studio_documents(project_id, sort_order);
+CREATE TABLE IF NOT EXISTS document_slots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    document_id TEXT NOT NULL REFERENCES studio_documents(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 1,
+    title TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'image',
+    prompt TEXT NOT NULL DEFAULT '',
+    ref_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+    asset_id TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_doc_slots_doc ON document_slots(document_id, sort_order);
 """
 
 _INIT_LOCK = threading.Lock()
@@ -302,7 +331,7 @@ def view_url(path: str) -> str | None:
             "temp": folder_paths.get_temp_directory(),
         }
     except Exception:  # noqa: BLE001
-        return None
+        roots = {"output": _common().output_dir()}
     target = os.path.normpath(os.path.abspath(path))
     for kind, root in roots.items():
         base = os.path.normpath(os.path.abspath(root))
@@ -321,7 +350,14 @@ def view_url(path: str) -> str | None:
             + "&subfolder=" + quote(subfolder)
             + "&type=" + kind
         )
-    return None
+    try:
+        from . import media_store
+    except ImportError:
+        try:
+            import media_store  # type: ignore
+        except Exception:  # noqa: BLE001
+            return None
+    return media_store.standalone_view_url(target)
 
 
 def _record_asset_paths(mapping: dict[str, str]) -> None:
@@ -686,6 +722,17 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
             (project_id,),
         ).fetchall()
 
+        documents = conn.execute(
+            "SELECT * FROM studio_documents WHERE project_id = ? AND lifecycle != 'archived' ORDER BY sort_order ASC, created_at ASC",
+            (project_id,),
+        ).fetchall()
+        doc_slots_by_doc: dict[str, list[dict[str, Any]]] = {}
+        for sl in conn.execute(
+            "SELECT * FROM document_slots WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC",
+            (project_id,),
+        ).fetchall():
+            doc_slots_by_doc.setdefault(str(sl["document_id"]), []).append(dict(sl))
+
     # Batch resolve all ComfyUI asset_ids
     sa_active_by_id = {str(a["id"]): str(a["active_asset_id"] or "") for a in assets}
     all_media_ids: list[str] = []
@@ -718,6 +765,10 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
         aid = str(cue["asset_id"] or "") or sa_active_by_id.get(str(cue["studio_asset_id"] or ""), "")
         if aid:
             all_media_ids.append(aid)
+    for sl_list in doc_slots_by_doc.values():
+        for sl in sl_list:
+            if sl.get("asset_id"):
+                all_media_ids.append(str(sl["asset_id"]))
 
     media = resolve_media_map(all_media_ids)
     lib_versions = resolve_library_versions([s["asset_id"] for s in shots if s["asset_id"]])
@@ -839,6 +890,35 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
                 ),
             }
             for cue in audio_cues
+        ],
+        "documents": [
+            {
+                "id": d["id"],
+                "episode_id": d["episode_id"],
+                "kind": d["kind"],
+                "sort_order": d["sort_order"],
+                "title": d["title"],
+                "content": d["content"],
+                "tags": _json_list(d["tags_json"]),
+                "created_at": d["created_at"],
+                "updated_at": d["updated_at"],
+                "slots": [
+                    {
+                        "id": sl["id"],
+                        "document_id": sl["document_id"],
+                        "sort_order": sl["sort_order"],
+                        "title": sl["title"],
+                        "kind": sl["kind"],
+                        "prompt": sl["prompt"],
+                        "ref_asset_ids": _json_list(sl["ref_asset_ids_json"]),
+                        "asset_id": sl["asset_id"],
+                        "notes": sl["notes"],
+                        "media": media.get(sl["asset_id"] or ""),
+                    }
+                    for sl in doc_slots_by_doc.get(str(d["id"]), [])
+                ],
+            }
+            for d in documents
         ],
     }
 
@@ -4001,4 +4081,299 @@ def get_episode_production_plan(project_id: str, episode_id: str = "") -> dict[s
         "all_shots": all_plans,
         "project_assets": list(asset_by_id.values()),
         "audio_cues": ep_cues,
+    }
+
+
+# ------------------------------------------------------------------ documents, notes & media slots (v0.8.0)
+
+_DOC_KINDS = {"note", "chapter", "script", "outline"}
+_SLOT_KINDS = {"image", "video", "audio"}
+
+
+def create_document(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    now = _now()
+    did = _new_id("doc")
+    kind = str(payload.get("kind") or "note").strip().lower()
+    if kind not in _DOC_KINDS:
+        kind = "note"
+    title = str(payload.get("title") or "").strip()[:160]
+    if not title:
+        title = {"note": "灵感随记", "chapter": "新章节", "script": "新脚本", "outline": "故事大纲"}.get(kind, "未命名文档")
+    content = str(payload.get("content") or "")
+    episode_id = str(payload.get("episode_id") or "").strip()
+    tags = payload.get("tags")
+    if isinstance(tags, str):
+        tags = [t.strip() for t in re.split(r"[,，]+", tags) if t.strip()]
+    elif not isinstance(tags, list):
+        tags = []
+
+    with connect() as conn:
+        row = conn.execute("SELECT MAX(sort_order) AS m FROM studio_documents WHERE project_id = ?", (project_id,)).fetchone()
+        next_order = int(row["m"] if row and row["m"] is not None else 0) + 1
+        conn.execute(
+            "INSERT INTO studio_documents "
+            "(id, project_id, episode_id, kind, sort_order, title, content, tags_json, lifecycle, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+            (did, project_id, episode_id, kind, next_order, title, content, json.dumps(tags, ensure_ascii=False), now, now),
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return {
+        "id": did,
+        "episode_id": episode_id,
+        "kind": kind,
+        "sort_order": next_order,
+        "title": title,
+        "content": content,
+        "tags": tags,
+        "slots": [],
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+def update_document(project_id: str, document_id: str, payload: dict[str, Any]) -> bool:
+    fields: list[str] = []
+    params: list[Any] = []
+    if "title" in payload:
+        fields.append("title = ?")
+        params.append(str(payload["title"] or "").strip()[:160] or "未命名文档")
+    if "kind" in payload:
+        k = str(payload["kind"] or "note").strip().lower()
+        fields.append("kind = ?")
+        params.append(k if k in _DOC_KINDS else "note")
+    if "content" in payload:
+        fields.append("content = ?")
+        params.append(str(payload["content"] or ""))
+    if "episode_id" in payload:
+        fields.append("episode_id = ?")
+        params.append(str(payload["episode_id"] or "").strip())
+    if "sort_order" in payload:
+        try:
+            fields.append("sort_order = ?")
+            params.append(int(payload["sort_order"]))
+        except (TypeError, ValueError):
+            pass
+    if "tags" in payload:
+        tags = payload["tags"]
+        if isinstance(tags, str):
+            tags = [t.strip() for t in re.split(r"[,，]+", tags) if t.strip()]
+        elif not isinstance(tags, list):
+            tags = []
+        fields.append("tags_json = ?")
+        params.append(json.dumps(tags, ensure_ascii=False))
+    if not fields:
+        return False
+    now = _now()
+    fields.append("updated_at = ?")
+    params.extend([now, document_id, project_id])
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE studio_documents SET {', '.join(fields)} WHERE id = ? AND project_id = ?",
+            params,
+        )
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            return True
+    return False
+
+
+def delete_document(project_id: str, document_id: str) -> bool:
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM studio_documents WHERE id = ? AND project_id = ?",
+            (document_id, project_id),
+        )
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (_now(), project_id))
+            return True
+    return False
+
+
+def create_document_slot(project_id: str, document_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    now = _now()
+    sid = _new_id("slot")
+    kind = str(payload.get("kind") or "image").strip().lower()
+    if kind not in _SLOT_KINDS:
+        kind = "image"
+    title = str(payload.get("title") or "").strip()[:120] or {"image": "插图槽", "video": "视频槽", "audio": "音频槽"}[kind]
+    prompt = str(payload.get("prompt") or "").strip()[:2000]
+    asset_id = str(payload.get("asset_id") or "").strip()
+    notes = str(payload.get("notes") or "").strip()[:500]
+    refs = payload.get("ref_asset_ids")
+    if isinstance(refs, str):
+        refs = [r.strip() for r in re.split(r"[,，]+", refs) if r.strip()]
+    elif not isinstance(refs, list):
+        refs = []
+
+    with connect() as conn:
+        row = conn.execute("SELECT MAX(sort_order) AS m FROM document_slots WHERE document_id = ?", (document_id,)).fetchone()
+        next_order = int(row["m"] if row and row["m"] is not None else 0) + 1
+        conn.execute(
+            "INSERT INTO document_slots "
+            "(id, project_id, document_id, sort_order, title, kind, prompt, ref_asset_ids_json, asset_id, notes, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (sid, project_id, document_id, next_order, title, kind, prompt, json.dumps(refs, ensure_ascii=False), asset_id, notes, now, now),
+        )
+        conn.execute("UPDATE studio_documents SET updated_at = ? WHERE id = ?", (now, document_id))
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    media = resolve_media_map([asset_id]).get(asset_id) if asset_id else None
+    return {
+        "id": sid,
+        "document_id": document_id,
+        "sort_order": next_order,
+        "title": title,
+        "kind": kind,
+        "prompt": prompt,
+        "ref_asset_ids": refs,
+        "asset_id": asset_id,
+        "notes": notes,
+        "media": media,
+    }
+
+
+def update_document_slot(project_id: str, slot_id: str, payload: dict[str, Any]) -> bool:
+    fields: list[str] = []
+    params: list[Any] = []
+    if "title" in payload:
+        fields.append("title = ?")
+        params.append(str(payload["title"] or "").strip()[:120])
+    if "kind" in payload:
+        k = str(payload["kind"] or "image").strip().lower()
+        fields.append("kind = ?")
+        params.append(k if k in _SLOT_KINDS else "image")
+    if "prompt" in payload:
+        fields.append("prompt = ?")
+        params.append(str(payload["prompt"] or "").strip()[:2000])
+    if "asset_id" in payload:
+        fields.append("asset_id = ?")
+        params.append(str(payload["asset_id"] or "").strip())
+    if "notes" in payload:
+        fields.append("notes = ?")
+        params.append(str(payload["notes"] or "").strip()[:500])
+    if "ref_asset_ids" in payload:
+        refs = payload["ref_asset_ids"]
+        if isinstance(refs, str):
+            refs = [r.strip() for r in re.split(r"[,，]+", refs) if r.strip()]
+        elif not isinstance(refs, list):
+            refs = []
+        fields.append("ref_asset_ids_json = ?")
+        params.append(json.dumps(refs, ensure_ascii=False))
+    if not fields:
+        return False
+    now = _now()
+    fields.append("updated_at = ?")
+    params.extend([now, slot_id, project_id])
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE document_slots SET {', '.join(fields)} WHERE id = ? AND project_id = ?",
+            params,
+        )
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            return True
+    return False
+
+
+def delete_document_slot(project_id: str, slot_id: str) -> bool:
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM document_slots WHERE id = ? AND project_id = ?",
+            (slot_id, project_id),
+        )
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (_now(), project_id))
+            return True
+    return False
+
+
+def promote_document_to_storyboard(project_id: str, document_id: str, episode_id: str) -> dict[str, Any]:
+    """Optional bridge: push a document's media slots (or script text) into an episode storyboard."""
+    proj = get_project_full(project_id)
+    if not proj:
+        return {"ok": False, "error": "project_not_found"}
+    doc = next((d for d in (proj.get("documents") or []) if d["id"] == document_id), None)
+    if not doc:
+        return {"ok": False, "error": "document_not_found"}
+
+    slots = doc.get("slots") or []
+    if slots:
+        created: list[dict[str, Any]] = []
+        for sl in slots:
+            if sl.get("kind") == "audio":
+                continue
+            shot = create_shot(
+                project_id,
+                episode_id,
+                {
+                    "act": "第一幕",
+                    "scene": "SCN 1",
+                    "title": sl.get("title") or doc["title"],
+                    "prompt": sl.get("prompt") or "",
+                    "asset_id": sl.get("asset_id") or "",
+                },
+            )
+            refs = sl.get("ref_asset_ids") or []
+            if refs:
+                with connect() as conn:
+                    for order, rid in enumerate(refs):
+                        conn.execute(
+                            "INSERT OR IGNORE INTO shot_asset_refs (shot_id, studio_asset_id, sort_order) VALUES (?, ?, ?)",
+                            (shot["id"], str(rid), order),
+                        )
+            shot["asset_refs"] = refs
+            created.append(shot)
+        return {"ok": True, "source": "slots", "created_count": len(created), "shots": created}
+
+    # Otherwise try parsing document Markdown/CSV/JSON content as a storyboard script
+    return import_storyboard_script(project_id, episode_id, doc.get("content") or "")
+
+
+def get_project_workspace_plan(project_id: str) -> dict[str, Any] | None:
+    """Return a unified Agent-friendly overview of missing document slots + missing episode shots."""
+    proj = get_project_full(project_id)
+    if not proj:
+        return None
+    asset_by_id = {
+        a["id"]: {
+            "id": a["id"],
+            "type": a["type"],
+            "name": a["name"],
+            "path": (a.get("media") or {}).get("path") or "",
+        }
+        for a in (proj.get("assets") or [])
+    }
+    missing_doc_slots: list[dict[str, Any]] = []
+    for d in proj.get("documents") or []:
+        for sl in d.get("slots") or []:
+            if not sl.get("asset_id"):
+                missing_doc_slots.append({
+                    "document_id": d["id"],
+                    "document_title": d["title"],
+                    "document_kind": d["kind"],
+                    "slot_id": sl["id"],
+                    "title": sl["title"],
+                    "kind": sl["kind"],
+                    "prompt": sl["prompt"],
+                    "ref_assets": [asset_by_id[rid] for rid in (sl.get("ref_asset_ids") or []) if rid in asset_by_id],
+                })
+    episodes_summary = []
+    for ep in proj.get("episodes") or []:
+        ep_plan = get_episode_production_plan(project_id, ep["id"])
+        if ep_plan:
+            episodes_summary.append({
+                "episode": ep_plan["episode"],
+                "summary": ep_plan["summary"],
+                "missing_shots": ep_plan["missing_shots"],
+            })
+    return {
+        "ok": True,
+        "project": {
+            "id": proj["id"],
+            "title": proj["title"],
+            "aspect_ratio": proj.get("aspect_ratio") or "16:9",
+            "style": proj.get("style") or "",
+        },
+        "missing_document_slots": missing_doc_slots,
+        "episodes": episodes_summary,
+        "project_assets": list(asset_by_id.values()),
     }

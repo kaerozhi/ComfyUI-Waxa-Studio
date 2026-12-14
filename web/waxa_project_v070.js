@@ -3,7 +3,7 @@
 
 import { openAssetChoiceModal, openConfirmModal, openPromptModal } from "./studio_dialogs.js";
 
-const PLUGIN_VERSION = "0.7.2";
+const PLUGIN_VERSION = "0.8.0-dev";
 
 const T = {
     title: "Waxa Studio",
@@ -1507,6 +1507,7 @@ function paintProjectWorkspace(host) {
     const ep = currentEpisode();
     const inTimeline = state.tab === "timeline";
     const inEpHome = state.tab === "ep_home";
+    const inDocEditor = state.tab === "doc_editor";
 
     const top = element("div", "waxa-studio-subbar waxa-studio-breadcrumb-bar");
     const crumbs = element("nav", "waxa-studio-breadcrumbs");
@@ -1522,7 +1523,18 @@ function paintProjectWorkspace(host) {
     const addSep = () => crumbs.append(element("span", "waxa-studio-crumb-sep", "›"));
 
     addSep();
-    if (inTimeline || inEpHome) {
+    if (inDocEditor) {
+        const projBtn = element("button", "waxa-studio-crumb-btn", proj.title || T.untitled);
+        projBtn.type = "button";
+        projBtn.addEventListener("click", () => {
+            state.tab = "episodes";
+            paint();
+        });
+        crumbs.append(projBtn);
+        addSep();
+        const curDoc = (proj.documents || []).find((d) => d.id === state.selectedDocId);
+        crumbs.append(element("span", "waxa-studio-crumb-current", curDoc ? curDoc.title : "文档编辑"));
+    } else if (inTimeline || inEpHome) {
         const projBtn = element("button", "waxa-studio-crumb-btn", proj.title || T.untitled);
         projBtn.type = "button";
         projBtn.addEventListener("click", () => {
@@ -1596,14 +1608,316 @@ function paintProjectWorkspace(host) {
     const body = element("div", `waxa-studio-workspace${inTimeline ? "" : " is-home-scroll"}`);
     if (inTimeline) paintTimelineTab(body);
     else if (inEpHome) paintEpisodeHome(body);
+    else if (inDocEditor) paintDocumentEditor(body);
     else paintEpisodesTab(body);
     host.append(body);
+}
+
+const DOC_KIND_LABELS = { note: "灵感", chapter: "章节", script: "脚本", outline: "大纲" };
+const SLOT_KIND_LABELS = { image: "插图", video: "视频", audio: "音频" };
+
+function paintDocumentEditor(host) {
+    const proj = state.project;
+    const docs = proj.documents || [];
+    const doc = docs.find((d) => d.id === state.selectedDocId) || docs[0];
+    if (!doc) {
+        state.tab = "episodes";
+        paint();
+        return;
+    }
+    state.selectedDocId = doc.id;
+
+    const wrap = element("div");
+    wrap.style.cssText = "display:grid;grid-template-columns:minmax(0,1.4fr) minmax(280px,1fr);gap:18px;padding:18px;max-width:1440px;margin:0 auto;width:100%;box-sizing:border-box;";
+
+    // Left: Markdown editor
+    const left = element("section", "waxa-studio-home-section");
+    left.style.cssText = "display:flex;flex-direction:column;gap:12px;";
+
+    const topRow = element("div");
+    topRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;";
+    const kindSel = element("select", "waxa-studio-select");
+    kindSel.style.width = "110px";
+    for (const [k, lbl] of Object.entries(DOC_KIND_LABELS)) {
+        const opt = element("option", "", lbl);
+        opt.value = k;
+        kindSel.append(opt);
+    }
+    kindSel.value = doc.kind || "note";
+
+    const titleIn = element("input", "waxa-studio-input");
+    titleIn.style.flex = "1";
+    titleIn.value = doc.title || "";
+    titleIn.placeholder = "标题（灵感、章节名或脚本名）";
+
+    const saveBtn = element("button", "waxa-studio-btn is-primary", T.save);
+    saveBtn.type = "button";
+    const exportMdBtn = element("button", "waxa-studio-btn", "导出 MD");
+    exportMdBtn.type = "button";
+    const promoteBtn = element("button", "waxa-studio-btn", "推入分镜时间轴");
+    promoteBtn.type = "button";
+    const delDocBtn = element("button", "waxa-studio-btn is-danger", T.remove);
+    delDocBtn.type = "button";
+
+    const contentTa = element("textarea", "waxa-studio-textarea");
+    contentTa.rows = 22;
+    contentTa.style.cssText = "width:100%;min-height:460px;line-height:1.65;font-size:14px;";
+    contentTa.placeholder = "在这里自由记录灵感、撰写连载小说章节或脚本。需要配图/音频时，在右侧添加媒体槽即可，无需强行进入视频流程。";
+    contentTa.value = doc.content || "";
+
+    saveBtn.addEventListener("click", async () => {
+        await call("/waxa/projects/documents", {
+            json: {
+                action: "update",
+                project_id: proj.id,
+                document_id: doc.id,
+                kind: kindSel.value,
+                title: titleIn.value.trim() || "未命名文档",
+                content: contentTa.value,
+            },
+        });
+        flash("文档已保存", "success");
+        await reloadProject();
+    });
+
+    exportMdBtn.addEventListener("click", () => {
+        const slotLines = (doc.slots || []).map((sl) => {
+            const url = sl.media?.path || sl.media?.url || "(待生成)";
+            return `\n> [${SLOT_KIND_LABELS[sl.kind] || sl.kind}] ${sl.title}: ${url}`;
+        });
+        const md = `# ${titleIn.value.trim() || doc.title}\n\n${contentTa.value}${slotLines.length ? `\n\n---\n${slotLines.join("\n")}\n` : ""}`;
+        const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `${(titleIn.value.trim() || doc.title || "document").replace(/[\\/:*?"<>|]/g, "_")}.md`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+
+    promoteBtn.addEventListener("click", async () => {
+        const eps = proj.episodes || [];
+        let epId = eps[0]?.id || "";
+        if (!epId) {
+            const createdEp = await call("/waxa/projects/episodes", {
+                json: { action: "create", project_id: proj.id, title: doc.title || "第1集" },
+            });
+            epId = createdEp.episode?.id || "";
+        }
+        if (!epId) return;
+        const ok = await openConfirmModal({
+            title: "推入分镜时间轴",
+            message: `将当前文档的媒体槽/脚本内容生成分镜并追加到「${eps[0]?.code || "EP01"}」时间轴？`,
+            confirmLabel: "确认推入",
+        });
+        if (!ok) return;
+        const res = await call("/waxa/projects/documents", {
+            json: { action: "promote", project_id: proj.id, document_id: doc.id, episode_id: epId },
+        });
+        flash(`已推入 ${res.created_count || 0} 个分镜`, "success");
+        state.selectedEpisodeId = epId;
+        state.tab = "timeline";
+        await reloadProject();
+    });
+
+    delDocBtn.addEventListener("click", async () => {
+        const ok = await openConfirmModal({
+            title: "删除文档",
+            message: `确定删除「${doc.title}」及其媒体槽？已生成的资产文件不会被删除。`,
+            confirmLabel: "删除",
+            danger: true,
+        });
+        if (!ok) return;
+        await call("/waxa/projects/documents", {
+            json: { action: "delete", project_id: proj.id, document_id: doc.id },
+        });
+        state.selectedDocId = null;
+        state.tab = "episodes";
+        flash("文档已删除", "success");
+        await reloadProject();
+    });
+
+    topRow.append(kindSel, titleIn, saveBtn, exportMdBtn, promoteBtn, delDocBtn);
+    left.append(topRow, contentTa);
+
+    // Right: Media slots (illustrations / audio / clips)
+    const right = element("section", "waxa-studio-home-section");
+    right.style.cssText = "display:flex;flex-direction:column;gap:12px;";
+    const rHead = element("div", "waxa-studio-home-head");
+    rHead.append(element("h3", "waxa-studio-home-title", `媒体槽 (${(doc.slots || []).length})`));
+    const addSlotBtn = element("button", "waxa-studio-btn is-primary", "＋ 添加插图 / 媒体槽");
+    addSlotBtn.type = "button";
+    addSlotBtn.addEventListener("click", async () => {
+        const title = await openPromptModal({
+            title: "新建媒体槽",
+            label: "槽位标题（如：第一章雨夜插图）",
+            defaultValue: `插图 ${(doc.slots || []).length + 1}`,
+        });
+        if (title === null) return;
+        await call("/waxa/projects/documents", {
+            json: { action: "create_slot", project_id: proj.id, document_id: doc.id, title: title.trim() || "插图槽", kind: "image" },
+        });
+        flash("已添加媒体槽", "success");
+        await reloadProject();
+    });
+    rHead.append(addSlotBtn);
+    right.append(rHead);
+
+    const slots = doc.slots || [];
+    if (!slots.length) {
+        right.append(
+            element(
+                "div",
+                "waxa-studio-empty-box",
+                "暂无媒体槽。你可以为小说/脚本的任意段落添加插图、配音或视频占位，手动挑选素材或交给 Agent 自动填充。",
+            ),
+        );
+    } else {
+        for (const sl of slots) {
+            const card = element("div", "waxa-ep-pub-row");
+            card.style.cssText = "flex-direction:column;align-items:stretch;gap:8px;";
+            const headLine = element("div");
+            headLine.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+            headLine.append(
+                element("div", "waxa-studio-proj-title", `[${SLOT_KIND_LABELS[sl.kind] || sl.kind}] ${sl.title}`),
+                element("span", "waxa-studio-hint", sl.asset_id ? "已填充" : "待生成"),
+            );
+            card.append(headLine);
+
+            if (sl.media?.url) {
+                if (sl.media.kind === "audio") {
+                    const au = document.createElement("audio");
+                    au.controls = true;
+                    au.src = sl.media.url;
+                    au.style.width = "100%";
+                    card.append(au);
+                } else {
+                    const img = document.createElement("img");
+                    img.src = mediaThumbUrl(sl.media) || sl.media.url;
+                    img.style.cssText = "width:100%;max-height:180px;object-fit:contain;border-radius:6px;background:rgba(0,0,0,.3);";
+                    card.append(img);
+                }
+            }
+
+            const pIn = element("input", "waxa-studio-input");
+            pIn.placeholder = "提示词 / 画面描述（供自己或 Agent 生成使用）";
+            pIn.value = sl.prompt || "";
+            pIn.addEventListener("change", async () => {
+                await call("/waxa/projects/documents", {
+                    json: { action: "update_slot", project_id: proj.id, slot_id: sl.id, prompt: pIn.value.trim() },
+                });
+                flash("槽位提示词已保存", "success");
+            });
+            card.append(pIn);
+
+            const actRow = element("div");
+            actRow.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;";
+            const pickBtn = element("button", "waxa-studio-btn", sl.asset_id ? "替换素材" : "从资产库填充");
+            pickBtn.type = "button";
+            pickBtn.addEventListener("click", () => {
+                openAssetPicker({
+                    kind: "all",
+                    title: `为「${sl.title}」选择素材`,
+                    onPick: async (asset) => {
+                        await call("/waxa/projects/documents", {
+                            json: { action: "update_slot", project_id: proj.id, slot_id: sl.id, asset_id: asset.id },
+                        });
+                        flash("已填充媒体槽", "success");
+                        await reloadProject();
+                    },
+                });
+            });
+            const delSlBtn = element("button", "waxa-studio-btn is-danger", T.remove);
+            delSlBtn.type = "button";
+            delSlBtn.addEventListener("click", async () => {
+                await call("/waxa/projects/documents", {
+                    json: { action: "delete_slot", project_id: proj.id, slot_id: sl.id },
+                });
+                await reloadProject();
+            });
+            actRow.append(pickBtn, delSlBtn);
+            card.append(actRow);
+            right.append(card);
+        }
+    }
+
+    wrap.append(left, right);
+    host.append(wrap);
 }
 
 function paintEpisodesTab(host) {
     const proj = state.project;
     const eps = proj.episodes || [];
     const allShots = proj.shots || [];
+    const docs = proj.documents || [];
+
+    // 0. 灵感与文档（自由文字 / 小说章节 / 脚本 + 内联媒体槽）
+    const docSection = element("section", "waxa-studio-home-section");
+    const docHead = element("div", "waxa-studio-home-head");
+    docHead.append(
+        element("h3", "waxa-studio-home-title", "灵感与文档"),
+        element("span", "waxa-studio-label", `共 ${docs.length} 篇`),
+    );
+    const newDocBtn = element("button", "waxa-studio-btn is-primary", "＋ 新建灵感 / 章节");
+    newDocBtn.type = "button";
+    newDocBtn.addEventListener("click", async () => {
+        const title = await openPromptModal({
+            title: "新建灵感 / 章节文档",
+            label: "文档标题（如：第一章 雨夜重逢 / 角色设定随记）",
+            defaultValue: `新文档 ${docs.length + 1}`,
+        });
+        if (title === null) return;
+        const res = await call("/waxa/projects/documents", {
+            json: { action: "create", project_id: proj.id, kind: "chapter", title: title.trim() || "未命名文档" },
+        });
+        state.selectedDocId = res.document?.id || null;
+        state.tab = "doc_editor";
+        await reloadProject();
+    });
+    docHead.append(newDocBtn);
+    docSection.append(docHead);
+    if (!docs.length) {
+        docSection.append(
+            element(
+                "div",
+                "waxa-studio-empty-box",
+                "在这里记录零散灵感、撰写连载小说章节或脚本，并在任意段落挂载插图/音频槽；无需进入视频时间轴即可独立完成图文创作。",
+            ),
+        );
+    } else {
+        const docGrid = element("div", "waxa-ep-pub-list");
+        for (const d of docs) {
+            const row = element("div", "waxa-ep-pub-row");
+            row.style.cursor = "pointer";
+            const slotCount = (d.slots || []).length;
+            const emptySlots = (d.slots || []).filter((s) => !s.asset_id).length;
+            const left = element("div");
+            left.append(
+                element("div", "waxa-studio-proj-title", `[${DOC_KIND_LABELS[d.kind] || d.kind}] ${d.title}`),
+                element(
+                    "div",
+                    "waxa-studio-hint",
+                    `${slotCount} 媒体槽${emptySlots ? `（${emptySlots} 待生成）` : ""} · 更新于 ${d.updated_at || ""}`,
+                ),
+            );
+            const openBtn = element("button", "waxa-studio-btn", "打开编辑");
+            openBtn.type = "button";
+            openBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                state.selectedDocId = d.id;
+                state.tab = "doc_editor";
+                paint();
+            });
+            row.addEventListener("click", () => {
+                state.selectedDocId = d.id;
+                state.tab = "doc_editor";
+                paint();
+            });
+            row.append(left, openBtn);
+            docGrid.append(row);
+        }
+        docSection.append(docGrid);
+    }
+    host.append(docSection);
 
     const epSection = element("section", "waxa-studio-home-section");
     const epHead = element("div", "waxa-studio-home-head");

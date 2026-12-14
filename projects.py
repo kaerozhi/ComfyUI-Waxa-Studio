@@ -154,10 +154,67 @@ async def project_plan(request: web.Request) -> web.Response:
     episode_id = (request.query.get("episode_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
-    plan = await asyncio.to_thread(_db().get_episode_production_plan, project_id, episode_id)
+    if episode_id:
+        plan = await asyncio.to_thread(_db().get_episode_production_plan, project_id, episode_id)
+    elif (request.query.get("scope") or "").strip().lower() == "workspace":
+        plan = await asyncio.to_thread(_db().get_project_workspace_plan, project_id)
+    else:
+        plan = await asyncio.to_thread(_db().get_episode_production_plan, project_id, "")
     if plan is None:
         return web.json_response({"error": "not_found"}, status=404)
     return web.json_response(plan, headers={"Cache-Control": "no-store"})
+
+
+async def project_documents(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    action = str(payload.get("action") or "create").lower()
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+    db = _db()
+    if action == "create":
+        doc = await asyncio.to_thread(db.create_document, project_id, payload)
+        return web.json_response({"ok": True, "document": doc}, status=201)
+    if action == "update":
+        doc_id = str(payload.get("document_id") or "").strip()
+        if not doc_id:
+            return web.json_response({"error": "document_id_required"}, status=400)
+        ok = await asyncio.to_thread(db.update_document, project_id, doc_id, payload)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "delete":
+        doc_id = str(payload.get("document_id") or "").strip()
+        if not doc_id:
+            return web.json_response({"error": "document_id_required"}, status=400)
+        ok = await asyncio.to_thread(db.delete_document, project_id, doc_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "create_slot":
+        doc_id = str(payload.get("document_id") or "").strip()
+        if not doc_id:
+            return web.json_response({"error": "document_id_required"}, status=400)
+        slot = await asyncio.to_thread(db.create_document_slot, project_id, doc_id, payload)
+        return web.json_response({"ok": True, "slot": slot}, status=201)
+    if action == "update_slot":
+        slot_id = str(payload.get("slot_id") or "").strip()
+        if not slot_id:
+            return web.json_response({"error": "slot_id_required"}, status=400)
+        ok = await asyncio.to_thread(db.update_document_slot, project_id, slot_id, payload)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "delete_slot":
+        slot_id = str(payload.get("slot_id") or "").strip()
+        if not slot_id:
+            return web.json_response({"error": "slot_id_required"}, status=400)
+        ok = await asyncio.to_thread(db.delete_document_slot, project_id, slot_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "promote":
+        doc_id = str(payload.get("document_id") or "").strip()
+        episode_id = str(payload.get("episode_id") or "").strip()
+        if not doc_id or not episode_id:
+            return web.json_response({"error": "document_and_episode_required"}, status=400)
+        res = await asyncio.to_thread(db.promote_document_to_storyboard, project_id, doc_id, episode_id)
+        return web.json_response(res, status=200 if res.get("ok") else 400)
+    return web.json_response({"error": "unknown_action"}, status=400)
 
 
 async def project_cuts(request: web.Request) -> web.Response:
@@ -677,6 +734,7 @@ def register_routes() -> None:
     routes.post(f"{ROUTE_PREFIX}/assets")(project_studio_assets)
     routes.post(f"{ROUTE_PREFIX}/audio_cues")(project_audio_cues)
     routes.post(f"{ROUTE_PREFIX}/import_script")(project_import_script)
+    routes.post(f"{ROUTE_PREFIX}/documents")(project_documents)
     routes.post(f"{ROUTE_PREFIX}/cuts")(project_cuts)
     routes.post(f"{ROUTE_PREFIX}/clips")(project_add_clips)
     routes.post(f"{ROUTE_PREFIX}/sync_dir")(project_sync_dir)

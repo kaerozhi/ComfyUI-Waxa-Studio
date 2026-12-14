@@ -13,12 +13,20 @@ from aiohttp import web
 
 
 def assets_db_path() -> str:
+    override = os.environ.get("WAXA_ASSETS_DB")
+    if override:
+        return os.path.abspath(override)
     try:
         from .assets_query import _assets_db_path
     except ImportError:
-        from assets_query import _assets_db_path  # type: ignore
-
-    return _assets_db_path()
+        try:
+            from assets_query import _assets_db_path  # type: ignore
+        except Exception:  # noqa: BLE001
+            return ""
+    try:
+        return _assets_db_path()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def open_assets_ro(db_path: str | None = None, *, timeout: float = 15.0) -> sqlite3.Connection:
@@ -66,9 +74,19 @@ def asset_rows(ids: list[str]) -> dict[str, dict[str, Any]]:
 
 
 def output_dir() -> str:
-    import folder_paths
+    override = os.environ.get("WAXA_OUTPUT_DIR")
+    if override:
+        out = os.path.abspath(override)
+        os.makedirs(out, exist_ok=True)
+        return out
+    try:
+        import folder_paths
 
-    return os.path.abspath(folder_paths.get_output_directory())
+        return os.path.abspath(folder_paths.get_output_directory())
+    except Exception:  # noqa: BLE001
+        out = os.path.abspath(os.path.join(os.path.expanduser("~"), "WaxaStudio", "output"))
+        os.makedirs(out, exist_ok=True)
+        return out
 
 
 def unique_output_path(subdir: str, prefix: str, ext: str) -> tuple[str, str]:
