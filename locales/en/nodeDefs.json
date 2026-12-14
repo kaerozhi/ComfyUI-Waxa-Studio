@@ -33,57 +33,82 @@
   },
   "WaxaSaveImageToProject": {
     "display_name": "Save Image to Waxa Project",
-    "description": "Save images to ComfyUI output, register them in the asset library, and automatically attach them to the selected Waxa Studio project.",
+    "description": "Save images to ComfyUI output, register them in the asset library, and optionally attach them to a Waxa Studio project timeline.",
     "inputs": {
-      "images": { "name": "Images", "tooltip": "Images to save and import into the project." },
+      "images": { "name": "Images", "tooltip": "Images to save." },
+      "filename_prefix": { "name": "Filename Prefix", "tooltip": "Output filename prefix under ComfyUI output/ (disabled when saving directly to project path)." },
+      "embed_workflow": { "name": "Embed Workflow", "tooltip": "Embed ComfyUI workflow metadata into the saved file." },
+      "link_to_project": { "name": "Save to Project", "tooltip": "Expand project settings and link saved assets into a Waxa Studio project timeline." },
       "project": {
         "name": "Project",
-        "tooltip": "Target Waxa Studio project. Set '<none>' to save without linking.",
-        "options": { "<none>": "<none>" }
+        "tooltip": "Target Waxa Studio project, or choose '+ 新项目' to create one.",
+        "options": { "+ 新项目": "+ New Project" }
       },
-      "target_kind": {
-        "name": "Target Kind",
-        "tooltip": "Attach as an episode shot or as a character/scene/prop/style asset.",
+      "episode": {
+        "name": "Episode",
+        "tooltip": "Target episode. Leave automatic to append to the most recently edited episode.",
         "options": {
-          "shot": "shot",
-          "character": "character",
-          "scene": "scene",
-          "prop": "prop",
-          "style": "style"
+          "<自动 (最新编辑单集)>": "<Auto (Latest Edited Episode)>",
+          "+ 新单集": "+ New Episode"
         }
       },
-      "episode_code": { "name": "Episode Code", "tooltip": "Episode code (used when target_kind is 'shot')." },
-      "target_name": { "name": "Target Name", "tooltip": "Shot or asset name. Matching an existing item adds a new version." },
-      "filename_prefix": { "name": "Filename Prefix", "tooltip": "Output filename prefix under ComfyUI output/." }
+      "act": { "name": "Act", "tooltip": "Act number (e.g. 1, 2). Leave blank to append automatically." },
+      "scene": { "name": "Scene", "tooltip": "Scene number (e.g. 1, 2). Leave blank to append automatically." },
+      "clip": { "name": "Clip", "tooltip": "Clip number (e.g. 1, 2). Leave blank to append automatically." },
+      "clip_mode": {
+        "name": "Clip Mode",
+        "tooltip": "When clip number matches an existing clip: update adds a new version; insert places a new clip there and shifts existing clips.",
+        "options": {
+          "update": "Update (New Version)",
+          "insert": "Insert (Shift Existing)"
+        }
+      },
+      "save_to_project_dir": { "name": "Save to Project Path", "tooltip": "Save to Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vX and disable filename_prefix." },
+      "title": { "name": "Title", "tooltip": "Optional clip title (also appended to filename when saving to project path)." },
+      "description": { "name": "Description", "tooltip": "Optional asset description saved to Waxa asset metadata." },
+      "tags": { "name": "Tags", "tooltip": "Optional comma-separated tags saved to ComfyUI asset library." }
     },
     "outputs": {
-      "0": { "name": "Images", "tooltip": "The input images, unchanged." }
+      "0": { "name": "Images", "tooltip": "The input images, unchanged." },
+      "1": { "name": "Project Name", "tooltip": "Linked project name (empty when not linked)." }
     }
   },
   "WaxaSaveVideoToProject": {
     "display_name": "Save Video to Waxa Project",
-    "description": "Save a video to ComfyUI output, register it in the asset library, and automatically attach it to the selected Waxa Studio project.",
+    "description": "Save a video to ComfyUI output, register it in the asset library, and optionally attach it to a Waxa Studio project timeline.",
     "inputs": {
-      "video": { "name": "Video", "tooltip": "Video to save and import into the project." },
+      "video": { "name": "Video", "tooltip": "Video to save." },
+      "filename_prefix": { "name": "Filename Prefix", "tooltip": "Output filename prefix under ComfyUI output/ (disabled when saving directly to project path)." },
+      "embed_workflow": { "name": "Embed Workflow", "tooltip": "Embed ComfyUI workflow metadata into the saved file." },
+      "link_to_project": { "name": "Save to Project", "tooltip": "Expand project settings and link saved assets into a Waxa Studio project timeline." },
       "project": {
         "name": "Project",
-        "tooltip": "Target Waxa Studio project. Set '<none>' to save without linking.",
-        "options": { "<none>": "<none>" }
+        "tooltip": "Target Waxa Studio project, or choose '+ 新项目' to create one.",
+        "options": { "+ 新项目": "+ New Project" }
       },
-      "target_kind": {
-        "name": "Target Kind",
-        "tooltip": "Attach as an episode shot or as a character/scene/prop/style asset.",
+      "episode": {
+        "name": "Episode",
+        "tooltip": "Target episode. Leave automatic to append to the most recently edited episode.",
         "options": {
-          "shot": "shot",
-          "character": "character",
-          "scene": "scene",
-          "prop": "prop",
-          "style": "style"
+          "<自动 (最新编辑单集)>": "<Auto (Latest Edited Episode)>",
+          "+ 新单集": "+ New Episode"
         }
       },
-      "episode_code": { "name": "Episode Code", "tooltip": "Episode code (used when target_kind is 'shot')." },
-      "target_name": { "name": "Target Name", "tooltip": "Shot or asset name. Matching an existing item adds a new version." },
-      "filename_prefix": { "name": "Filename Prefix", "tooltip": "Output filename prefix under ComfyUI output/." },
+      "act": { "name": "Act", "tooltip": "Act number (e.g. 1, 2). Leave blank to append automatically." },
+      "scene": { "name": "Scene", "tooltip": "Scene number (e.g. 1, 2). Leave blank to append automatically." },
+      "clip": { "name": "Clip", "tooltip": "Clip number (e.g. 1, 2). Leave blank to append automatically." },
+      "clip_mode": {
+        "name": "Clip Mode",
+        "tooltip": "When clip number matches an existing clip: update adds a new version; insert places a new clip there and shifts existing clips.",
+        "options": {
+          "update": "Update (New Version)",
+          "insert": "Insert (Shift Existing)"
+        }
+      },
+      "save_to_project_dir": { "name": "Save to Project Path", "tooltip": "Save to Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vX and disable filename_prefix." },
+      "title": { "name": "Title", "tooltip": "Optional clip title (also appended to filename when saving to project path)." },
+      "description": { "name": "Description", "tooltip": "Optional asset description saved to Waxa asset metadata." },
+      "tags": { "name": "Tags", "tooltip": "Optional comma-separated tags saved to ComfyUI asset library." },
       "format": {
         "name": "Format",
         "tooltip": "Container format.",
@@ -107,7 +132,8 @@
       }
     },
     "outputs": {
-      "0": { "name": "Video", "tooltip": "The input video, unchanged." }
+      "0": { "name": "Video", "tooltip": "The input video, unchanged." },
+      "1": { "name": "Project Name", "tooltip": "Linked project name (empty when not linked)." }
     }
   }
 }

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS projects (
     description TEXT NOT NULL DEFAULT '',
     tags_json TEXT NOT NULL DEFAULT '[]',
     cover_asset_id TEXT NOT NULL DEFAULT '',
+    aspect_ratio TEXT NOT NULL DEFAULT '16:9',
     lifecycle TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -214,6 +215,9 @@ def ensure_init(path: str | None = None) -> None:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(shots)").fetchall()}
             if "scene" not in cols:
                 conn.execute("ALTER TABLE shots ADD COLUMN scene TEXT NOT NULL DEFAULT 'SCN 1'")
+            pcols = {r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
+            if "aspect_ratio" not in pcols:
+                conn.execute("ALTER TABLE projects ADD COLUMN aspect_ratio TEXT NOT NULL DEFAULT '16:9'")
             conn.execute("UPDATE shots SET act = '第一幕' WHERE act IN ('起', 'ACT 1', '')")
             conn.commit()
         finally:
@@ -323,11 +327,34 @@ def list_projects() -> list[dict[str, Any]]:
              ORDER BY p.updated_at DESC, p.created_at DESC
             """
         ).fetchall()
-    cover_ids = [r["cover_asset_id"] for r in rows if r["cover_asset_id"]]
+        fallback_covers: dict[str, str] = {}
+        for r in rows:
+            if r["cover_asset_id"]:
+                continue
+            shot_row = conn.execute(
+                """
+                SELECT s.asset_id
+                  FROM shots s
+                  JOIN episodes e ON e.id = s.episode_id
+                 WHERE s.project_id = ?
+                   AND s.lifecycle != 'archived'
+                   AND e.lifecycle != 'archived'
+                   AND s.asset_id != ''
+                 ORDER BY e.updated_at DESC, e.sort_order ASC, s.timeline_order ASC, s.created_at ASC
+                 LIMIT 1
+                """,
+                (r["id"],),
+            ).fetchone()
+            if shot_row and shot_row["asset_id"]:
+                fallback_covers[r["id"]] = str(shot_row["asset_id"])
+    cover_ids = list({
+        *[r["cover_asset_id"] for r in rows if r["cover_asset_id"]],
+        *fallback_covers.values(),
+    })
     media = resolve_media_map(cover_ids)
     result: list[dict[str, Any]] = []
     for r in rows:
-        cid = r["cover_asset_id"] or ""
+        cid = r["cover_asset_id"] or fallback_covers.get(r["id"], "")
         result.append({
             "id": r["id"],
             "title": r["title"],
@@ -339,6 +366,7 @@ def list_projects() -> list[dict[str, Any]]:
             "tags": _json_list(r["tags_json"]),
             "cover_asset_id": cid,
             "cover": media.get(cid),
+            "aspect_ratio": (r["aspect_ratio"] if "aspect_ratio" in r.keys() else "16:9") or "16:9",
             "episode_count": int(r["ep_count"] or 0),
             "shot_count": int(r["shot_count"] or 0),
             "asset_count": int(r["asset_count"] or 0),
@@ -358,13 +386,16 @@ def create_project(payload: dict[str, Any]) -> dict[str, Any]:
     description = str(payload.get("description") or "").strip()[:1000]
     tags = [str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()][:20]
     cover_id = str(payload.get("cover_asset_id") or "").strip()
+    aspect = str(payload.get("aspect_ratio") or "16:9").strip()
+    if aspect not in {"16:9", "9:16", "4:3", "3:4", "1:1"}:
+        aspect = "16:9"
 
     with connect() as conn:
         conn.execute(
             """INSERT INTO projects
-               (id, title, slug, category, genre, style, description, tags_json, cover_asset_id, lifecycle, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
-            (pid, title, _slugify(title), category, genre, style, description, json.dumps(tags, ensure_ascii=False), cover_id, now, now),
+               (id, title, slug, category, genre, style, description, tags_json, cover_asset_id, aspect_ratio, lifecycle, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+            (pid, title, _slugify(title), category, genre, style, description, json.dumps(tags, ensure_ascii=False), cover_id, aspect, now, now),
         )
         ep_id = _new_id("ep")
         conn.execute(
@@ -388,6 +419,10 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any] |
         style = str(payload["style"]).strip()[:60] if "style" in payload else row["style"]
         description = str(payload["description"]).strip()[:1000] if "description" in payload else row["description"]
         cover_id = str(payload["cover_asset_id"]).strip() if "cover_asset_id" in payload else row["cover_asset_id"]
+        cur_aspect = row["aspect_ratio"] if "aspect_ratio" in row.keys() else "16:9"
+        aspect = str(payload["aspect_ratio"]).strip() if "aspect_ratio" in payload else cur_aspect
+        if aspect not in {"16:9", "9:16", "4:3", "3:4", "1:1"}:
+            aspect = cur_aspect or "16:9"
         tags_json = (
             json.dumps([str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()][:20], ensure_ascii=False)
             if "tags" in payload
@@ -395,9 +430,9 @@ def update_project(project_id: str, payload: dict[str, Any]) -> dict[str, Any] |
         )
         conn.execute(
             """UPDATE projects
-                  SET title=?, slug=?, category=?, genre=?, style=?, description=?, tags_json=?, cover_asset_id=?, updated_at=?
+                  SET title=?, slug=?, category=?, genre=?, style=?, description=?, tags_json=?, cover_asset_id=?, aspect_ratio=?, updated_at=?
                 WHERE id=?""",
-            (title or "未命名项目", _slugify(title or "未命名项目"), category, genre, style, description, tags_json, cover_id, now, project_id),
+            (title or "未命名项目", _slugify(title or "未命名项目"), category, genre, style, description, tags_json, cover_id, aspect, now, project_id),
         )
     return get_project_full(project_id)
 
@@ -582,6 +617,7 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
         "tags": _json_list(proj["tags_json"]),
         "cover_asset_id": proj["cover_asset_id"],
         "cover": media.get(proj["cover_asset_id"] or ""),
+        "aspect_ratio": (proj["aspect_ratio"] if "aspect_ratio" in proj.keys() else "16:9") or "16:9",
         "created_at": proj["created_at"],
         "updated_at": proj["updated_at"],
         "episodes": [
@@ -912,6 +948,17 @@ def _parse_act_num(label: str) -> int | None:
     if m_en:
         return int(m_en.group(1))
     return None
+
+
+def _parse_scene_num(label: str) -> int | None:
+    m = re.search(r"(\d+)", str(label or ""))
+    return int(m.group(1)) if m else None
+
+
+def _safe_path_segment(text: Any, fallback: str = "untitled") -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(text or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned[:80] or fallback
 
 
 def _norm_act_label(raw: Any) -> str:
@@ -1346,9 +1393,25 @@ def list_project_choices() -> list[str]:
     return choices
 
 
+def list_node_project_choices() -> list[str]:
+    """Project dropdown choices for Save-to-Project nodes (projects + '+ 新项目')."""
+    choices: list[str] = []
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT id, title FROM projects WHERE lifecycle != 'archived' ORDER BY updated_at DESC"
+            ).fetchall()
+        for r in rows:
+            choices.append(f"{r['title']} [{r['id']}]")
+    except Exception:  # noqa: BLE001
+        pass
+    choices.append(NEW_PROJECT_CHOICE)
+    return choices
+
+
 def parse_project_choice(choice: str) -> str:
     text = str(choice or "").strip()
-    if not text or text == "<none>":
+    if not text or text in ("<none>", "+ 新项目", "新项目"):
         return ""
     match = re.search(r"\[(proj_[a-f0-9]+)\]$", text)
     if match:
@@ -1359,6 +1422,339 @@ def parse_project_choice(choice: str) -> str:
             (text, text),
         ).fetchone()
         return row["id"] if row else ""
+
+
+AUTO_EPISODE_CHOICE = "<自动 (最新编辑单集)>"
+NEW_EPISODE_CHOICE = "+ 新单集"
+NEW_PROJECT_CHOICE = "+ 新项目"
+
+
+def list_episode_choices(project_choice: str) -> list[str]:
+    """Formatted episode choices for ComfyUI Save-to-Project node dropdowns."""
+    choices = [AUTO_EPISODE_CHOICE, NEW_EPISODE_CHOICE]
+    project_id = parse_project_choice(project_choice)
+    if not project_id:
+        return choices
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT id, code, title FROM episodes WHERE project_id = ? AND lifecycle != 'archived' "
+                "ORDER BY sort_order ASC, created_at ASC",
+                (project_id,),
+            ).fetchall()
+        for r in rows:
+            code = str(r["code"] or "").strip()
+            title = str(r["title"] or "").strip()
+            label = f"{code} · {title}" if code and title and code not in title else (title or code)
+            choices.append(f"{label} [{r['id']}]")
+    except Exception:  # noqa: BLE001
+        pass
+    return choices
+
+
+def _resolve_or_create_project_for_node(project_choice: str) -> tuple[str, str]:
+    text = str(project_choice or "").strip()
+    if not text or text in ("<none>", NEW_PROJECT_CHOICE, "新项目"):
+        return "", ""
+    pid = parse_project_choice(text)
+    if pid:
+        with connect() as conn:
+            row = conn.execute("SELECT id, title FROM projects WHERE id = ?", (pid,)).fetchone()
+            if row:
+                return str(row["id"]), str(row["title"])
+    if re.search(r"\[proj_[a-f0-9]+\]$", text):
+        return "", ""
+    created = create_project({"title": text})
+    return str(created["id"]), str(created["title"])
+
+
+def _resolve_or_create_episode_for_node(project_id: str, episode_choice: str) -> dict[str, str]:
+    text = str(episode_choice or "").strip()
+    with connect() as conn:
+        if not text or text in (AUTO_EPISODE_CHOICE, NEW_EPISODE_CHOICE, "新单集", "<auto>", "auto"):
+            row = conn.execute(
+                "SELECT id, code, title FROM episodes WHERE project_id = ? AND lifecycle != 'archived' "
+                "ORDER BY updated_at DESC, sort_order DESC LIMIT 1",
+                (project_id,),
+            ).fetchone()
+            if row:
+                return {"id": str(row["id"]), "code": str(row["code"]), "title": str(row["title"])}
+        else:
+            m = re.search(r"\[(ep_[a-f0-9]+)\]$", text)
+            if m:
+                row = conn.execute(
+                    "SELECT id, code, title FROM episodes WHERE project_id = ? AND id = ? LIMIT 1",
+                    (project_id, m.group(1)),
+                ).fetchone()
+                if row:
+                    return {"id": str(row["id"]), "code": str(row["code"]), "title": str(row["title"])}
+            else:
+                row = conn.execute(
+                    "SELECT id, code, title FROM episodes WHERE project_id = ? AND (code = ? OR title = ? OR id = ?) "
+                    "AND lifecycle != 'archived' LIMIT 1",
+                    (project_id, text, text, text),
+                ).fetchone()
+                if row:
+                    return {"id": str(row["id"]), "code": str(row["code"]), "title": str(row["title"])}
+
+    if text and text not in (AUTO_EPISODE_CHOICE, NEW_EPISODE_CHOICE, "新单集", "<auto>", "auto"):
+        if not re.search(r"\[ep_[a-f0-9]+\]$", text):
+            created = create_episode(project_id, {"title": text})
+            return {"id": str(created["id"]), "code": str(created["code"]), "title": str(created["title"])}
+
+    created = create_episode(project_id, {"code": "EP01", "title": "第一集"})
+    return {"id": str(created["id"]), "code": str(created["code"]), "title": str(created["title"])}
+
+
+def resolve_node_save_target(
+    project_choice: str,
+    *,
+    episode_choice: str = "",
+    act: str = "",
+    scene: str = "",
+    clip: str = "",
+    clip_mode: str = "update",
+    title: str = "",
+) -> dict[str, Any]:
+    """Resolve exact project/episode/act/scene/clip/version slot before saving a file."""
+    project_id, project_title = _resolve_or_create_project_for_node(project_choice)
+    if not project_id:
+        return {"linked": False, "reason": "no_project"}
+
+    ep = _resolve_or_create_episode_for_node(project_id, episode_choice)
+    episode_id = ep["id"]
+    ep_code = ep["code"]
+    ep_title = ep["title"]
+
+    act_raw = str(act or "").strip()
+    scene_raw = str(scene or "").strip()
+    clip_raw = str(clip or "").strip()
+    mode = "insert" if str(clip_mode or "").strip().lower() == "insert" else "update"
+    clean_title = str(title or "").strip()[:120]
+
+    with connect() as conn:
+        active_shots = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, act, scene, title, timeline_order FROM shots "
+                "WHERE project_id = ? AND episode_id = ? AND lifecycle != 'archived' "
+                "ORDER BY timeline_order ASC, created_at ASC",
+                (project_id, episode_id),
+            ).fetchall()
+        ]
+
+        target_shot_id: str | None = None
+        insert_after_shot_id: str | None = None
+        insert_before_shot_id: str | None = None
+        version_num = 1
+
+        if not act_raw and not scene_raw and not clip_raw:
+            if active_shots:
+                last = active_shots[-1]
+                act_label = last["act"] or "第一幕"
+                scene_label = last["scene"] or "SCN 1"
+                matching = [
+                    s for s in active_shots
+                    if (s["act"] or "第一幕") == act_label and (s["scene"] or "SCN 1") == scene_label
+                ]
+                clip_num = len(matching) + 1
+                insert_after_shot_id = last["id"]
+            else:
+                act_label = "第一幕"
+                scene_label = "SCN 1"
+                clip_num = 1
+        else:
+            if act_raw:
+                act_label = _norm_act_label(act_raw)
+            else:
+                act_label = (active_shots[-1]["act"] or "第一幕") if active_shots else "第一幕"
+
+            act_shots = [s for s in active_shots if (s["act"] or "第一幕") == act_label]
+
+            if scene_raw:
+                scene_label = _norm_scene_label(scene_raw)
+            else:
+                scene_label = (act_shots[-1]["scene"] or "SCN 1") if act_shots else "SCN 1"
+
+            matching = [s for s in act_shots if (s["scene"] or "SCN 1") == scene_label]
+            m_clip = re.search(r"(\d+)", clip_raw) if clip_raw else None
+            clip_pos = max(1, int(m_clip.group(1))) if m_clip else None
+
+            if clip_pos is not None and clip_pos <= len(matching):
+                if mode == "insert":
+                    clip_num = clip_pos
+                    if clip_pos == 1:
+                        insert_before_shot_id = str(matching[0]["id"])
+                    else:
+                        insert_after_shot_id = str(matching[clip_pos - 2]["id"])
+                else:
+                    target_shot = matching[clip_pos - 1]
+                    target_shot_id = str(target_shot["id"])
+                    clip_num = clip_pos
+                    cnt = conn.execute(
+                        "SELECT COUNT(*) AS c FROM shot_versions WHERE shot_id = ?",
+                        (target_shot_id,),
+                    ).fetchone()["c"]
+                    version_num = int(cnt) + 1
+            else:
+                clip_num = clip_pos if clip_pos is not None else (len(matching) + 1)
+                if matching:
+                    insert_after_shot_id = matching[-1]["id"]
+                elif act_shots:
+                    insert_after_shot_id = act_shots[-1]["id"]
+                elif active_shots:
+                    insert_after_shot_id = active_shots[-1]["id"]
+
+    act_num = _parse_act_num(act_label) or 1
+    scene_num = _parse_scene_num(scene_label) or 1
+
+    ep_folder = (
+        ep_title
+        if (ep_code and ep_code in ep_title)
+        else (f"{ep_code}_{ep_title}" if ep_code and ep_title else (ep_title or ep_code))
+    )
+    rel_dir = os.path.join(
+        "Projects",
+        _safe_path_segment(project_title, "Project"),
+        _safe_path_segment(ep_folder, "EP01"),
+    )
+    safe_title = _safe_path_segment(clean_title, "") if clean_title else ""
+    stem = f"Act{act_num:02d}_Scn{scene_num:02d}_Clip{clip_num:03d}"
+    if safe_title:
+        stem += f"_{safe_title}"
+    stem += f"_v{version_num}"
+
+    return {
+        "linked": True,
+        "project_id": project_id,
+        "project_title": project_title,
+        "episode_id": episode_id,
+        "episode_code": ep_code,
+        "episode_title": ep_title,
+        "act_label": act_label,
+        "scene_label": scene_label,
+        "act_num": act_num,
+        "scene_num": scene_num,
+        "clip_num": clip_num,
+        "version_num": version_num,
+        "target_shot_id": target_shot_id,
+        "insert_after_shot_id": insert_after_shot_id,
+        "insert_before_shot_id": insert_before_shot_id,
+        "title": clean_title,
+        "rel_dir": rel_dir,
+        "filename_stem": stem,
+    }
+
+
+def set_asset_title_description(asset_id: str, title: str = "", description: str = "") -> None:
+    """Persist waxa_title / waxa_description into ComfyUI's assets.user_metadata."""
+    aid = str(asset_id or "").strip()
+    clean_title = str(title or "").strip()[:200]
+    clean_desc = str(description or "").strip()[:2000]
+    if not aid or (not clean_title and not clean_desc):
+        return
+    try:
+        db_path_str = _common().assets_db_path()
+        if not os.path.exists(db_path_str):
+            return
+        con = sqlite3.connect(db_path_str, timeout=30.0)
+        con.row_factory = sqlite3.Row
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        row = con.execute("SELECT user_metadata FROM assets WHERE id = ?", (aid,)).fetchone()
+        if not row:
+            return
+        meta = _json_dict(row["user_metadata"])
+        if clean_title:
+            meta["waxa_title"] = clean_title
+        if clean_desc:
+            meta["waxa_description"] = clean_desc
+        con.execute(
+            "UPDATE assets SET user_metadata = ? WHERE id = ?",
+            (json.dumps(meta, ensure_ascii=False), aid),
+        )
+        con.commit()
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        con.close()
+
+
+def attach_node_saved_asset(
+    target: dict[str, Any],
+    asset_id: str,
+    *,
+    workflow_name: str = "",
+) -> dict[str, Any]:
+    """Attach a saved asset to the pre-resolved project/episode/act/scene/clip target."""
+    if not target.get("linked") or not asset_id:
+        return {"attached": False, "reason": "no_project_or_asset"}
+
+    project_id = str(target["project_id"])
+    episode_id = str(target["episode_id"])
+    now = _now()
+
+    target_shot_id = target.get("target_shot_id")
+    if target_shot_id:
+        res = add_shot_version(str(target_shot_id), asset_id, workflow_name=workflow_name)
+        with connect() as conn:
+            if target.get("title"):
+                row = conn.execute("SELECT title FROM shots WHERE id = ?", (target_shot_id,)).fetchone()
+                cur_title = str(row["title"] or "") if row else ""
+                if not cur_title or cur_title.startswith(("Clip ", "镜头 ", "ComfyUI")):
+                    conn.execute(
+                        "UPDATE shots SET title = ?, updated_at = ? WHERE id = ?",
+                        (str(target["title"])[:120], now, target_shot_id),
+                    )
+            conn.execute("UPDATE episodes SET updated_at = ? WHERE id = ?", (now, episode_id))
+        return {"attached": True, "project_id": project_id, "episode_id": episode_id, "shot_id": target_shot_id, **res}
+
+    shot_title = str(target.get("title") or "").strip() or f"Clip {target.get('clip_num', 1)}"
+    created = create_shot(
+        project_id,
+        episode_id,
+        {
+            "act": target.get("act_label") or "第一幕",
+            "scene": target.get("scene_label") or "SCN 1",
+            "title": shot_title,
+            "asset_id": asset_id,
+        },
+    )
+    new_sid = str(created["id"])
+    insert_after = target.get("insert_after_shot_id")
+    insert_before = target.get("insert_before_shot_id")
+    with connect() as conn:
+        active_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id FROM shots WHERE project_id = ? AND episode_id = ? AND lifecycle != 'archived' "
+                "ORDER BY timeline_order ASC, created_at ASC",
+                (project_id, episode_id),
+            ).fetchall()
+        ]
+        pool = [r["id"] for r in active_rows if r["id"] != new_sid]
+        if insert_before and insert_before in pool:
+            idx = pool.index(insert_before)
+            ordered = pool[:idx] + [new_sid] + pool[idx:]
+        elif insert_after and insert_after in pool:
+            idx = pool.index(insert_after) + 1
+            ordered = pool[:idx] + [new_sid] + pool[idx:]
+        else:
+            ordered = pool + [new_sid]
+        for order, sid in enumerate(ordered, start=1):
+            conn.execute("UPDATE shots SET timeline_order = ?, updated_at = ? WHERE id = ?", (order, now, sid))
+        conn.execute("UPDATE episodes SET updated_at = ? WHERE id = ?", (now, episode_id))
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+
+    return {
+        "attached": True,
+        "project_id": project_id,
+        "episode_id": episode_id,
+        "shot_id": new_sid,
+        "version": "v1",
+        **created,
+    }
 
 
 def attach_asset_from_node(
@@ -1441,6 +1837,37 @@ def record_cut(project_id: str, episode_id: str | None, title: str, asset_id: st
     return {"id": cid, "title": title, "output_asset_id": asset_id, "duration_sec": duration_sec}
 
 
+def _sibling_asset_ids_by_path(asset_id: str) -> list[str]:
+    """Return [asset_id, ...siblings sharing the same disk path] so retired pre-job rows still match."""
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return []
+    ids = [aid]
+    try:
+        db_path_str = _common().assets_db_path()
+        if not os.path.exists(db_path_str):
+            return ids
+        con = sqlite3.connect(f"file:{db_path_str}?mode=ro", uri=True, timeout=10)
+        try:
+            row = con.execute(
+                "SELECT ac.path FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id = ?",
+                (aid,),
+            ).fetchone()
+            if row and row[0]:
+                for r in con.execute(
+                    "SELECT a.id FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE ac.path = ?",
+                    (row[0],),
+                ).fetchall():
+                    sid = str(r[0] or "").strip()
+                    if sid and sid not in ids:
+                        ids.append(sid)
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        pass
+    return ids
+
+
 def projects_for_asset(asset_id: str) -> list[dict[str, Any]]:
     """Return every active project referencing ``asset_id`` (in shots, assets, cuts, or cover)."""
     aid = str(asset_id or "").strip()
@@ -1449,41 +1876,43 @@ def projects_for_asset(asset_id: str) -> list[dict[str, Any]]:
     path = db_path()
     if not os.path.exists(path):
         return []
+    all_ids = _sibling_asset_ids_by_path(aid)
+    ph = ",".join("?" * len(all_ids))
     with connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT p.id, p.title, 'shot' AS ref_kind, s.title AS target_name, s.episode_id
               FROM shots s
               JOIN projects p ON p.id = s.project_id
-             WHERE p.lifecycle != 'archived' AND s.lifecycle != 'archived' AND s.asset_id = ?
+             WHERE p.lifecycle != 'archived' AND s.lifecycle != 'archived' AND s.asset_id IN ({ph})
             UNION
             SELECT p.id, p.title, 'shot' AS ref_kind, s.title AS target_name, s.episode_id
               FROM shot_versions sv
               JOIN shots s ON s.id = sv.shot_id
               JOIN projects p ON p.id = s.project_id
-             WHERE p.lifecycle != 'archived' AND s.lifecycle != 'archived' AND sv.asset_id = ?
+             WHERE p.lifecycle != 'archived' AND s.lifecycle != 'archived' AND sv.asset_id IN ({ph})
             UNION
             SELECT p.id, p.title, sa.type AS ref_kind, sa.name AS target_name, '' AS episode_id
               FROM studio_assets sa
               JOIN projects p ON p.id = sa.project_id
-             WHERE p.lifecycle != 'archived' AND sa.lifecycle != 'archived' AND sa.active_asset_id = ?
+             WHERE p.lifecycle != 'archived' AND sa.lifecycle != 'archived' AND sa.active_asset_id IN ({ph})
             UNION
             SELECT p.id, p.title, sa.type AS ref_kind, sa.name AS target_name, '' AS episode_id
               FROM studio_asset_versions sav
               JOIN studio_assets sa ON sa.id = sav.studio_asset_id
               JOIN projects p ON p.id = sa.project_id
-             WHERE p.lifecycle != 'archived' AND sa.lifecycle != 'archived' AND sav.asset_id = ?
+             WHERE p.lifecycle != 'archived' AND sa.lifecycle != 'archived' AND sav.asset_id IN ({ph})
             UNION
             SELECT p.id, p.title, 'cut' AS ref_kind, c.title AS target_name, coalesce(c.episode_id, '') AS episode_id
               FROM cuts c
               JOIN projects p ON p.id = c.project_id
-             WHERE p.lifecycle != 'archived' AND c.output_asset_id = ?
+             WHERE p.lifecycle != 'archived' AND c.output_asset_id IN ({ph})
             UNION
             SELECT p.id, p.title, 'cover' AS ref_kind, '项目封面' AS target_name, '' AS episode_id
               FROM projects p
-             WHERE p.lifecycle != 'archived' AND p.cover_asset_id = ?
+             WHERE p.lifecycle != 'archived' AND p.cover_asset_id IN ({ph})
             """,
-            (aid, aid, aid, aid, aid, aid),
+            [*all_ids, *all_ids, *all_ids, *all_ids, *all_ids, *all_ids],
         ).fetchall()
 
     by_project: dict[str, dict[str, Any]] = {}

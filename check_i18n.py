@@ -84,7 +84,7 @@ def option_values(spec) -> list[str]:
     for attribute in ("options", "values"):
         raw = getattr(spec, attribute, None)
         if raw:
-            return [str(value) for value in raw]
+            return [str(getattr(value, "key", value)) for value in raw]
     return []
 
 

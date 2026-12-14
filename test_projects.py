@@ -215,6 +215,70 @@ class StudioDbTests(unittest.TestCase):
         self.assertTrue(m1["waxa_version"]["main"])
         self.assertFalse(m2["waxa_version"]["main"])
 
+    def test_node_save_target_resolution_and_versioning(self):
+        proj = studio_db.create_project({"title": "美人无事图卷"})
+        ep1 = proj["episodes"][0]
+        ep2 = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "雪满空山"})
+        choice_str = next(c for c in studio_db.list_node_project_choices() if proj["id"] in c)
+
+        # ep2 was created/updated last -> auto target picks ep2
+        s_old = studio_db.create_shot(proj["id"], ep2["id"], {"act": "第一幕", "scene": "SCN 1", "title": "旧镜", "asset_id": "a0"})
+        s_arch = studio_db.create_shot(proj["id"], ep2["id"], {"act": "第一幕", "scene": "SCN 1", "title": "归档", "asset_id": "a_arch"})
+        studio_db.archive_shots_batch(proj["id"], [s_arch["id"]], archived=True)
+
+        # Leave episode/act/scene/clip blank -> appends after s_old (before archived)
+        t1 = studio_db.resolve_node_save_target(choice_str, title="雪夜")
+        self.assertTrue(t1["linked"])
+        self.assertEqual(t1["episode_id"], ep2["id"])
+        self.assertEqual(t1["act_num"], 1)
+        self.assertEqual(t1["scene_num"], 1)
+        self.assertEqual(t1["clip_num"], 2)
+        self.assertEqual(t1["version_num"], 1)
+        self.assertEqual(t1["rel_dir"], os.path.join("Projects", "美人无事图卷", "EP02_雪满空山"))
+        self.assertEqual(t1["filename_stem"], "Act01_Scn01_Clip002_雪夜_v1")
+        studio_db.attach_node_saved_asset(t1, "a1")
+
+        # Exact position Act 1, Scene 1, Clip 2 -> adds v2 to the existing clip
+        t2 = studio_db.resolve_node_save_target(
+            choice_str,
+            episode_choice=f"EP02 · 雪满空山 [{ep2['id']}]",
+            act="1",
+            scene="1",
+            clip="2",
+            clip_mode="update",
+            title="雪夜",
+        )
+        self.assertIsNotNone(t2["target_shot_id"])
+        self.assertEqual(t2["version_num"], 2)
+        self.assertEqual(t2["filename_stem"], "Act01_Scn01_Clip002_雪夜_v2")
+        res2 = studio_db.attach_node_saved_asset(t2, "a2")
+        self.assertEqual(res2["version"], "v2")
+
+        # Insert mode at Act 1, Scene 1, Clip 1 -> inserts before s_old and shifts existing clips
+        t3 = studio_db.resolve_node_save_target(
+            choice_str,
+            episode_choice=f"EP02 · 雪满空山 [{ep2['id']}]",
+            act="1",
+            scene="1",
+            clip="1",
+            clip_mode="insert",
+            title="序幕插入",
+        )
+        self.assertIsNone(t3["target_shot_id"])
+        self.assertEqual(t3["insert_before_shot_id"], s_old["id"])
+        self.assertEqual(t3["version_num"], 1)
+        self.assertEqual(t3["filename_stem"], "Act01_Scn01_Clip001_序幕插入_v1")
+        res3 = studio_db.attach_node_saved_asset(t3, "a3")
+        full = studio_db.get_project_full(proj["id"])
+        ep2_active = [s for s in full["shots"] if s["episode_id"] == ep2["id"] and s["lifecycle"] != "archived"]
+        self.assertEqual([s["id"] for s in ep2_active], [res3["shot_id"], s_old["id"], t1["target_shot_id"] or res2["shot_id"]])
+
+        # Verify ep_choices includes both episodes
+        ep_choices = studio_db.list_episode_choices(choice_str)
+        self.assertIn(studio_db.AUTO_EPISODE_CHOICE, ep_choices)
+        self.assertIn(studio_db.NEW_EPISODE_CHOICE, ep_choices)
+        self.assertTrue(any(ep2["id"] in c for c in ep_choices))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

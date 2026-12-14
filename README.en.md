@@ -1,10 +1,10 @@
-# ComfyUI Waxa Tools
+# ComfyUI Waxa Studio
 
 English | [中文](README.md)
 
-The part of ComfyUI that happens *after* the image exists: an asset manager that can browse the whole library, rate and tag it, clean it up in batches, and push a picture straight to Civitai or to a local [PicList](https://github.com/Kuingsmile/piclist) host — plus one small node that turns a model filename into a tidy save path.
+The part of ComfyUI that happens *after* the image exists and *into* editing: an asset manager that browses the whole library, rates/tags/versions outputs, and publishes straight to Civitai or a local [PicList](https://github.com/Kuingsmile/piclist) host — plus a standalone **Project View** storyboard timeline referencing the ComfyUI asset library directly, and companion save nodes.
 
-![Asset manager](docs/shots/02-grid.jpg)
+![Asset manager](https://media.kaerozhi.com/2026/12/0e1c39aaf6dd266edd0ab2e42a3b7c66.png)
 
 ## Why it exists
 
@@ -18,7 +18,7 @@ So this pack doesn't pile up nodes. It adds tools in three directions: **retriev
 
 Everything ends up in one right-click menu — the screenshot below is basically the whole promise of the pack: see the original, grab the prompt, send the workflow back to ComfyUI, publish it, or just delete it.
 
-![Right-click menu](docs/shots/11-rightclick.png)
+![Right-click menu](https://media.kaerozhi.com/2026/12/3ad694b9457bd7e7def1531d955b3e4e.png)
 
 ## Features
 
@@ -26,7 +26,7 @@ Everything ends up in one right-click menu — the screenshot below is basically
 
 A standalone page at `http://127.0.0.1:8188/waxa/assets`, served by ComfyUI's own aiohttp without loading the front-end SPA — refreshing only reloads this one page, in a few hundred milliseconds, so it can sit on a second monitor as a gallery window.
 
-![Toolbar and filters](docs/shots/05-search-filter.png)
+![Toolbar and filters](https://media.kaerozhi.com/2026/12/18a46221b8784034cf17ef19f8d39d64.png)
 
 - **Masonry grid** at native aspect ratio, row-first — the top row is the newest set;
 - **Retrieval**: search (filename / tags), sort (generated / indexed / name / size / rating), rating, scope (media / output / input / temp), type (image / video / audio), filters (has metadata / has workflow / has prompt / date range / tags);
@@ -38,11 +38,15 @@ A standalone page at `http://127.0.0.1:8188/waxa/assets`, served by ComfyUI's ow
 
 Workflows and prompts don't live in ComfyUI's asset DB. The first time you filter by either, a read-only sidecar index is built in the background (PNG text chunks only, pixels are never decoded), then updated incrementally by file mtime.
 
-### 2. Lightbox and details
+### 2. Lightbox, details, and multi-version sets
 
-![Lightbox](docs/shots/03-lightbox.jpg)
+![Lightbox and details](https://media.kaerozhi.com/2026/12/0de5cdbc7553c6f56809f83c0286cdbf.png)
 
-Clicking a card opens it in place; `←` / `→` page through. The side panel has two sections: **asset info** (title, description, tags) on top, **generation data** (checkpoint, LoRAs and weights, prompt, steps / CFG / seed / sampler / size) below, each field individually copyable.
+Clicking a card opens it in place; `←` / `→` page through. The side panel has two sections: **asset info** (title, description, tags, linked projects, version switcher) on top, **generation data** (checkpoint, LoRAs and weights, prompt, generation duration, steps / CFG / seed / sampler / size) below, with clickable tags and project links.
+
+![Edit asset info](https://media.kaerozhi.com/2026/12/b8c4ed95fc80924b19d8f502819cf6e5.png)
+
+![Multi-version assets](https://media.kaerozhi.com/2026/12/ea5a0e43c44639cc0de14e2b290aaf67.png)
 
 The lightbox is fully keyboard driven:
 
@@ -60,7 +64,7 @@ Videos (MP4 / WebM) use the same panel: ComfyUI's SaveVideo writes prompt and wo
 
 ### 3. Selection and batch actions
 
-![Marquee selection and batch bar](docs/shots/04-selection-batch.jpg)
+![Marquee selection and batch bar](https://media.kaerozhi.com/2026/12/dc867546045373eb3768761bdc0b5017.png)
 
 - **Checkboxes**: top-left of each card on hover; `Shift`-click selects a range;
 - **Marquee**: drag on the grid, with Explorer-like rules — plain drag reselects, `Shift` adds, `Ctrl` inverts, `Alt` restarts; dragging from a card also works, and only counts past 5px;
@@ -116,7 +120,7 @@ In the batch bar the two exits merge into one **Publish…** dropdown: publish t
 
 **Civitai publishing** (on by default)
 
-![Civitai publish dialog](docs/shots/08-civitai-publish.png)
+![Civitai publish dialog](https://media.kaerozhi.com/2026/12/cdebb4f7319b460d25bb476c01fe0250.png)
 
 Right-click any asset, or press `P` in the lightbox:
 
@@ -151,9 +155,9 @@ Plugins like Lora Manager dump preview images into `output/.Example` — you can
 
 All of this is stored in `<ComfyUI>/user/default/comfyui-waxa-tools/publish_targets.json`. More exits will land in the same place as they arrive.
 
-### 5. Auto-organising the output folder
+### 5. Settings and auto-organising the output folder
 
-![Auto-organise settings](docs/shots/09-organize.png)
+![Settings](https://media.kaerozhi.com/2026/12/6963907e2e7a31e66280826679410ce2.png)
 
 Moves images and videos in the output folder into subfolders according to a template. Off by default; when on, the server scans every five minutes, with no browser needed.
 
@@ -183,6 +187,36 @@ Krea2/pornmasterv31_Krea2_Turbo.safetensors   →  Krea2/2026-10-17/pornmasterv3
 MinimaxH3/minimax_h3_fl2va_pruned_int8.safetensors →  MinimaxH3/2026-10-17/fl2va_pruned
 QwenImage21/qwen_image_2.1_bf16.safetensors   →  QwenImage21/2026-10-17/base
 ```
+
+### 7. Project View & Storyboard Timeline (Waxa Studio)
+
+Switch to **Project View** (`/waxa/projects`) from the header dropdown to organise shots by **Project > Episode > Act > Scene > Clip > Version**, referencing ComfyUI's asset library directly with no duplicate folders.
+
+![Project View: Storyboard Timeline](https://media.kaerozhi.com/2026/12/650395acc5387f3c3eaddfcbc0e59dd3.png)
+
+- **Hierarchy & inline insert**: hover between two clips (or use the mobile rail `+`) to insert an empty placeholder clip, import from the asset library, or split into a new Scene / Act; supports images, videos, and multi-version clip sets.
+
+![Insert between clips](https://media.kaerozhi.com/2026/12/8e1bfe3916f2c781e2a479145a407073.png)
+
+- **Drag reorder & exact move/copy**: drag clips with live between-clip drop indicators, or move/copy single or batch clips to exact `Act / Scn / Clip` slots, including dragging to/from the Archive section.
+
+![Move to exact Act/Scn/Clip](https://media.kaerozhi.com/2026/12/aaa4e8c782fb95a04ad8b3b2f0ead419.png)
+
+- **Native-aspect trim preview & continuous playback**: inspect and trim clip in/out points in native aspect ratio, or launch full-width sequential playback by Scene, Act, or full Episode with an interactive playlist.
+
+![Storyboard sequence player](https://media.kaerozhi.com/2026/12/56033c5b02a88f580ca621faafaef675.png)
+
+- **Aspect ratio presets & NLE export**: switch project aspect ratios (`16:9`, `9:16`, `4:3`, `3:4`, `1:1`) and export rendered MP4, **Resolve / Premiere XML**, or **Jianying (CapCut) Draft**.
+
+![Storyboard export options](https://media.kaerozhi.com/2026/12/9d23bdc63b5d0db1e2084b499cb16d1c.png)
+
+### 8. Save Image / Video to Waxa Project Nodes
+
+![Save Image to Waxa Project node](https://media.kaerozhi.com/2026/12/c5fc70a86e2f20f945c06ea442398501.png)
+
+Drop-in replacements for ComfyUI's built-in Save Image / Save Video nodes:
+- Keep `filename_prefix` (wireable), `embed_workflow`, and official video format/codec options;
+- Toggle **Save to Project** to pick or create a Project & Episode, target an exact `Act · Scn · Clip` slot (`Update` as new version or `Insert` shifting existing clips), and optionally output directly to `Output/Projects/<Project>/<Episode>/Act01_Scn01_Clip001_<Title>_v1`.
 
 The rules: strip known extensions, strip trailing quantisation segments (`int8` / `fp8` / `bf16` / `convrot`…), strip prefixes that just repeat the folder name. Words that change a model's identity — `pruned`, `turbo`, version numbers — are deliberately kept.
 

@@ -33,57 +33,82 @@
   },
   "WaxaSaveImageToProject": {
     "display_name": "保存图像到 Waxa 项目",
-    "description": "将图像保存到 ComfyUI output 目录、立即登记进资产库，并自动导入所选 Waxa Studio 项目的分镜或设定中。",
+    "description": "将图像保存到 ComfyUI output 目录并登记进资产库，可选直接关联并归档到 Waxa Studio 项目时间轴。",
     "inputs": {
-      "images": { "name": "图像", "tooltip": "要保存并导入项目的图像。" },
+      "images": { "name": "图像", "tooltip": "要保存的图像。" },
+      "filename_prefix": { "name": "文件名前缀", "tooltip": "output 目录下的保存前缀（开启「保存到项目」后将自动禁用）。" },
+      "embed_workflow": { "name": "嵌入工作流", "tooltip": "是否在保存的图像中嵌入 ComfyUI 工作流元数据。" },
+      "link_to_project": { "name": "保存到项目", "tooltip": "开启后展开项目设置，保存时自动导入 Waxa Studio 项目时间轴。" },
       "project": {
-        "name": "目标项目",
-        "tooltip": "选择要自动导入的 Waxa Studio 项目；选 '<none>' 则只保存不关联。",
-        "options": { "<none>": "不关联项目" }
+        "name": "项目",
+        "tooltip": "必选目标项目；选择 '+ 新项目' 可弹窗创建新项目。",
+        "options": { "+ 新项目": "+ 新项目" }
       },
-      "target_kind": {
-        "name": "导入位置",
-        "tooltip": "导入为剧集分镜（shot），或角色/场景/道具/风格设定。",
+      "episode": {
+        "name": "单集",
+        "tooltip": "可选目标单集；留空/自动则添加到最新编辑单集的最后，选 '+ 新单集' 可新建。",
         "options": {
-          "shot": "剧集分镜",
-          "character": "角色设定",
-          "scene": "场景设定",
-          "prop": "道具设定",
-          "style": "风格参考"
+          "<自动 (最新编辑单集)>": "<自动 (最新编辑单集)>",
+          "+ 新单集": "+ 新单集"
         }
       },
-      "episode_code": { "name": "剧集编号", "tooltip": "目标剧集编号（如 EP01，仅导入分镜时生效）。" },
-      "target_name": { "name": "分镜/设定名称", "tooltip": "留空新建；若与项目内已有分镜或设定同名，则自动追加为新版本。" },
-      "filename_prefix": { "name": "文件名前缀", "tooltip": "output 目录下的保存前缀。" }
+      "act": { "name": "幕", "tooltip": "可选幕次编号（如 1、2）。留空自动追加到最后。" },
+      "scene": { "name": "场景", "tooltip": "可选场景编号（如 1、2）。留空自动追加到最后。" },
+      "clip": { "name": "片段", "tooltip": "可选片段编号（如 1、2）。留空自动追加。" },
+      "clip_mode": {
+        "name": "片段定位方式",
+        "tooltip": "当片段编号命中已有片段时：更新=追加为新版本；插入=插入到该位置，原片段顺延后移。",
+        "options": {
+          "update": "更新 (追加新版本)",
+          "insert": "插入 (原片段后移)"
+        }
+      },
+      "save_to_project_dir": { "name": "按项目路径输出", "tooltip": "按 Output/Projects/<项目>/<单集>/Act01_Scn01_Clip001_<标题>_v1 路径命名保存，并关闭文件名前缀。" },
+      "title": { "name": "标题", "tooltip": "可选分镜标题（默认为空），同时用于项目路径命名与资产元数据。" },
+      "description": { "name": "描述", "tooltip": "可选资产描述，保存到资产库元数据。" },
+      "tags": { "name": "标签", "tooltip": "可选标签（逗号分隔），自动写入资产库标签。" }
     },
     "outputs": {
-      "0": { "name": "图像", "tooltip": "原样透传输入的图像。" }
+      "0": { "name": "图像", "tooltip": "原样透传输入的图像。" },
+      "1": { "name": "项目名称", "tooltip": "关联的 Waxa 项目名称（未关联时为空）。" }
     }
   },
   "WaxaSaveVideoToProject": {
     "display_name": "保存视频到 Waxa 项目",
-    "description": "将视频保存到 ComfyUI output 目录、立即登记进资产库，并自动导入所选 Waxa Studio 项目的分镜或设定中。",
+    "description": "将视频保存到 ComfyUI output 目录并登记进资产库，可选直接关联并归档到 Waxa Studio 项目时间轴。",
     "inputs": {
-      "video": { "name": "视频", "tooltip": "要保存并导入项目的视频。" },
+      "video": { "name": "视频", "tooltip": "要保存的视频。" },
+      "filename_prefix": { "name": "文件名前缀", "tooltip": "output 目录下的保存前缀（开启「保存到项目」后将自动禁用）。" },
+      "embed_workflow": { "name": "嵌入工作流", "tooltip": "是否在保存的视频中嵌入 ComfyUI 工作流元数据。" },
+      "link_to_project": { "name": "保存到项目", "tooltip": "开启后展开项目设置，保存时自动导入 Waxa Studio 项目时间轴。" },
       "project": {
-        "name": "目标项目",
-        "tooltip": "选择要自动导入的 Waxa Studio 项目；选 '<none>' 则只保存不关联。",
-        "options": { "<none>": "不关联项目" }
+        "name": "项目",
+        "tooltip": "必选目标项目；选择 '+ 新项目' 可弹窗创建新项目。",
+        "options": { "+ 新项目": "+ 新项目" }
       },
-      "target_kind": {
-        "name": "导入位置",
-        "tooltip": "导入为剧集分镜（shot），或角色/场景/道具/风格设定。",
+      "episode": {
+        "name": "单集",
+        "tooltip": "可选目标单集；留空/自动则添加到最新编辑单集的最后，选 '+ 新单集' 可新建。",
         "options": {
-          "shot": "剧集分镜",
-          "character": "角色设定",
-          "scene": "场景设定",
-          "prop": "道具设定",
-          "style": "风格参考"
+          "<自动 (最新编辑单集)>": "<自动 (最新编辑单集)>",
+          "+ 新单集": "+ 新单集"
         }
       },
-      "episode_code": { "name": "剧集编号", "tooltip": "目标剧集编号（如 EP01，仅导入分镜时生效）。" },
-      "target_name": { "name": "分镜/设定名称", "tooltip": "留空新建；若与项目内已有分镜或设定同名，则自动追加为新版本。" },
-      "filename_prefix": { "name": "文件名前缀", "tooltip": "output 目录下的保存前缀。" },
+      "act": { "name": "幕", "tooltip": "可选幕次编号（如 1、2）。留空自动追加到最后。" },
+      "scene": { "name": "场景", "tooltip": "可选场景编号（如 1、2）。留空自动追加到最后。" },
+      "clip": { "name": "片段", "tooltip": "可选片段编号（如 1、2）。留空自动追加。" },
+      "clip_mode": {
+        "name": "片段定位方式",
+        "tooltip": "当片段编号命中已有片段时：更新=追加为新版本；插入=插入到该位置，原片段顺延后移。",
+        "options": {
+          "update": "更新 (追加新版本)",
+          "insert": "插入 (原片段后移)"
+        }
+      },
+      "save_to_project_dir": { "name": "按项目路径输出", "tooltip": "按 Output/Projects/<项目>/<单集>/Act01_Scn01_Clip001_<标题>_v1 路径命名保存，并关闭文件名前缀。" },
+      "title": { "name": "标题", "tooltip": "可选分镜标题（默认为空），同时用于项目路径命名与资产元数据。" },
+      "description": { "name": "描述", "tooltip": "可选资产描述，保存到资产库元数据。" },
+      "tags": { "name": "标签", "tooltip": "可选标签（逗号分隔），自动写入资产库标签。" },
       "format": {
         "name": "容器格式",
         "tooltip": "视频封装格式。",
@@ -107,7 +132,8 @@
       }
     },
     "outputs": {
-      "0": { "name": "视频", "tooltip": "原样透传输入的视频。" }
+      "0": { "name": "视频", "tooltip": "原样透传输入的视频。" },
+      "1": { "name": "项目名称", "tooltip": "关联的 Waxa 项目名称（未关联时为空）。" }
     }
   }
 }

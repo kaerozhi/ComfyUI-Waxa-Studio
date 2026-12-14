@@ -1,10 +1,10 @@
-# ComfyUI Waxa Tools
+# ComfyUI Waxa Studio
 
 中文 | [English](README.en.md)
 
-给 ComfyUI 补上「出图之后」的那一段：一个能翻全库、能打分打标签、能批量收拾、能一键发到 Civitai 或本机 [PicList](https://github.com/Kuingsmile/piclist) 图床的资产管理器，外加一个把模型名变成规范保存路径的小节点。
+给 ComfyUI 补上「出图之后」与「项目剪辑」的那一段：一个能翻全库、打分打标签、管理多版本、一键发布到 Civitai 或本机 [PicList](https://github.com/Kuingsmile/piclist) 图床的资产管理器，以及无独立文件夹、直接引用资产库的分镜时间轴工作区（**项目视图**）和配套保存节点。
 
-![资产管理器](docs/shots/02-grid.jpg)
+![资产管理器](https://media.kaerozhi.com/2026/12/0e1c39aaf6dd266edd0ab2e42a3b7c66.png)
 
 ## 设计初衷
 
@@ -18,7 +18,7 @@ ComfyUI 自带的资产面板只覆盖「本次会话」，排序字段有限，
 
 这些工具最终都收在同一个右键菜单里——下面这张图基本就是这个包的全部承诺：看原图、取提示词、把工作流送回 ComfyUI、发出去、或者干脆删掉。
 
-![右键菜单](docs/shots/11-rightclick.png)
+![右键菜单](https://media.kaerozhi.com/2026/12/3ad694b9457bd7e7def1531d955b3e4e.png)
 
 ## 功能
 
@@ -26,7 +26,7 @@ ComfyUI 自带的资产面板只覆盖「本次会话」，排序字段有限，
 
 一个独立页面 `http://127.0.0.1:8188/waxa/assets`，由 ComfyUI 自己的 aiohttp 直接提供，不加载前端单页应用——刷新只重载这一页，几百毫秒，可以当图库窗口单独放在一块屏上。
 
-![工具栏与筛选](docs/shots/05-search-filter.png)
+![工具栏与筛选](https://media.kaerozhi.com/2026/12/18a46221b8784034cf17ef19f8d39d64.png)
 
 - **瀑布流**：按原始比例排版，行优先——第一行就是最新的一条；
 - **检索**：搜索（文件名 / 标签）、排序（生成时间 / 入库时间 / 名称 / 大小 / 评分）、评分、范围（媒体 / 输出 / 输入 / 临时）、类型（图片 / 视频 / 音频）、筛选（元数据 / 工作流 / 提示词 / 时间段 / 标签）；
@@ -38,11 +38,15 @@ ComfyUI 自带的资产面板只覆盖「本次会话」，排序字段有限，
 
 工作流和提示词不在 ComfyUI 的资产库里，首次按这两项筛选时会在后台建一次只读索引（PNG 文本块，不加载像素），之后按文件修改时间增量更新。
 
-### 2. 灯箱与详情
+### 2. 灯箱、详情与多版本资产
 
-![灯箱](docs/shots/03-lightbox.jpg)
+![灯箱与详情](https://media.kaerozhi.com/2026/12/0de5cdbc7553c6f56809f83c0286cdbf.png)
 
-点卡片在当前窗口放大，`←` / `→` 翻页。右侧面板分两段：**资产信息**（标题、描述、标签）在上，**生成数据**（底模、LoRA 及权重、提示词、Steps / CFG / Seed / Sampler / 尺寸）在下，每一项都能单独复制。
+点卡片在当前窗口放大，`←` / `→` 翻页。右侧面板分两段：**资产信息**（标题、描述、标签、所属项目、多版本切换）在上，**生成数据**（底模、LoRA 及权重、提示词、生成耗时、Steps / CFG / Seed / Sampler / 尺寸）在下，每一项都能单独复制，标签与所属项目均可点击直达。
+
+![编辑资产信息](https://media.kaerozhi.com/2026/12/b8c4ed95fc80924b19d8f502819cf6e5.png)
+
+![多版本资产](https://media.kaerozhi.com/2026/12/ea5a0e43c44639cc0de14e2b290aaf67.png)
 
 灯箱里可以直接按键操作：
 
@@ -60,7 +64,7 @@ ComfyUI 自带的资产面板只覆盖「本次会话」，排序字段有限，
 
 ### 3. 选中与批量操作
 
-![框选与批量条](docs/shots/04-selection-batch.jpg)
+![框选与批量条](https://media.kaerozhi.com/2026/12/dc867546045373eb3768761bdc0b5017.png)
 
 - **勾选**：卡片左上角勾选框，悬停出现；`Shift` 点选一段范围；
 - **框选**：在网格上拖出选择框，规则同 Windows 资源管理器——直接拖重新选、`Shift` 追加、`Ctrl` 反选、`Alt` 重选；从卡片上起拖也行，移动超过 5px 才算框选；
@@ -116,7 +120,7 @@ ComfyUI 自带的资产面板只覆盖「本次会话」，排序字段有限，
 
 **Civitai 发布**（默认开）
 
-![Civitai 发布窗口](docs/shots/08-civitai-publish.png)
+![Civitai 发布窗口](https://media.kaerozhi.com/2026/12/cdebb4f7319b460d25bb476c01fe0250.png)
 
 右键任意资产，或灯箱里按 `P`：
 
@@ -151,9 +155,9 @@ Lora Manager 之类的插件会往 `output/.Example` 塞预览图，删不得又
 
 配置都存在 `<ComfyUI>/user/default/comfyui-waxa-tools/publish_targets.json`。以后还会有别的出口，同一个开关位置继续加。
 
-### 5. 自动整理输出目录
+### 5. 设置与自动整理输出目录
 
-![自动整理设置](docs/shots/09-organize.png)
+![设置](https://media.kaerozhi.com/2026/12/6963907e2e7a31e66280826679410ce2.png)
 
 按模板把输出目录里的图片 / 视频移进子目录，默认关闭，开启后由服务端每 5 分钟扫一次，不依赖浏览器开着。
 
@@ -183,6 +187,36 @@ Krea2/pornmasterv31_Krea2_Turbo.safetensors   →  Krea2/2026-10-17/pornmasterv3
 MinimaxH3/minimax_h3_fl2va_pruned_int8.safetensors →  MinimaxH3/2026-10-17/fl2va_pruned
 QwenImage21/qwen_image_2.1_bf16.safetensors   →  QwenImage21/2026-10-17/base
 ```
+
+### 7. 项目视图与分镜时间轴（Waxa Studio）
+
+通过顶部下拉切换进入 `项目视图`（`/waxa/projects`），按 **项目 > 单集 > 幕 > 场景 > 片段 > 版本** 编排分镜，所有素材直接引用 ComfyUI 资产库，无需复制文件或维护独立项目目录。
+
+![项目视图：分镜时间轴](https://media.kaerozhi.com/2026/12/650395acc5387f3c3eaddfcbc0e59dd3.png)
+
+- **层级划分与精准插入**：在两段分镜之间的竖线悬停（或移动端左侧轨道停留弹出 `+`），即可精准插入「空镜 / 分镜 / 划分场景 / 划分幕次」；支持图片、视频与空镜占位，并支持在时间轴内切换、合并多版本资产集。
+
+![在两条片段之间精准插入](https://media.kaerozhi.com/2026/12/8e1bfe3916f2c781e2a479145a407073.png)
+
+- **拖拽与精准移动/复制**：支持拖拽排序（以片段间绿线提示落点），也支持在菜单中输入 `Act / Scn / Clip` 编号进行单条或批量的精准移动与复制，归档区可与时间轴双向拖入拖出。
+
+![按幕/场景/片段精准移动](https://media.kaerozhi.com/2026/12/aaa4e8c782fb95a04ad8b3b2f0ead419.png)
+
+- **原生画幅出入点修剪与连播**：右侧详情按原生画幅比例展示并支持视频出入点修剪；点击菜单栏右侧「▶ 播放」可按当前场景 / 当前幕 / 完整时间轴进行大屏连播，右侧附带播放列表快速跳转。
+
+![分镜时间轴连播界面](https://media.kaerozhi.com/2026/12/56033c5b02a88f580ca621faafaef675.png)
+
+- **画幅预设与一键导出**：菜单栏支持切换 `16:9` / `9:16` / `4:3` / `3:4` / `1:1` 项目画幅，支持一键导出成片（MP4）、**Resolve / Premiere XML** 以及**剪映草稿**。
+
+![分镜时间轴导出选项](https://media.kaerozhi.com/2026/12/9d23bdc63b5d0db1e2084b499cb16d1c.png)
+
+### 8. 保存图像 / 视频到项目节点
+
+![保存图像到 Waxa 项目节点](https://media.kaerozhi.com/2026/12/c5fc70a86e2f20f945c06ea442398501.png)
+
+提供 **Save Image to Waxa Project** 与 **Save Video to Waxa Project** 两个节点，可直接替代原生保存节点：
+- 默认保留「文件名前缀」（支持连线输入）、「嵌入工作流」及视频格式/编码选项；
+- 打开「保存到项目」后展开项目组，支持选择/新建项目与单集，通过单行 `幕 · 场 · 镜` 精确定位（支持「更新为新版本」或「插入顺延」），开启「按项目路径」时自动按 `Output/Projects/<项目>/<单集>/Act01_Scn01_Clip001_<标题>_v1` 归档。
 
 规则：剥已知扩展名、剥尾部量化段（`int8` / `fp8` / `bf16` / `convrot`…）、剥与文件夹重复的前缀；`pruned`、`turbo`、版本号这类会改变模型身份的词故意保留。
 

@@ -1,6 +1,8 @@
 // Waxa Studio — Project Workspace (powered by ComfyUI Asset Library)
 // Three focused views: Project List -> Project Workspace (Storyboard Timeline / Studio Assets / Cuts).
 
+const PLUGIN_VERSION = "0.7.0";
+
 const T = {
     title: "Waxa Studio",
     viewAssets: "资产视图",
@@ -680,23 +682,25 @@ function paintShell() {
     const isEmbed = new URLSearchParams(window.location.search).get("embed") === "1";
     if (!isEmbed) {
         const header = element("header", "waxa-prj-top");
-        const brand = element("div", "waxa-prj-brand");
+        const heading = element("div", "waxa-prj-heading");
+        const kicker = element("span", "waxa-prj-kicker", `Waxa · v${PLUGIN_VERSION}`);
+        const titleBar = element("div", "waxa-prj-titlebar");
+        const homeWrap = element("h2", "waxa-prj-h2");
         const home = element("a", "waxa-prj-brand-link", T.title);
         home.href = "#/";
         home.addEventListener("click", (e) => {
             e.preventDefault();
             go(null);
         });
+        homeWrap.append(home);
         const sep = element("span", "waxa-view-sep", "|");
         const viewSelect = element("select", "waxa-view-select");
         for (const [val, label] of [
             ["assets", T.viewAssets],
             ["projects", T.viewProjects],
-            ["timeline", T.viewTimeline],
         ]) {
             const opt = element("option", "", label);
             opt.value = val;
-            if (val === "timeline") opt.disabled = true;
             viewSelect.append(opt);
         }
         viewSelect.value = "projects";
@@ -705,13 +709,20 @@ function paintShell() {
                 window.location.href = "/waxa/assets";
                 return;
             }
-            if (viewSelect.value === "timeline") {
-                flash(T.viewTimelineHint);
-                viewSelect.value = "projects";
-            }
         });
-        brand.append(home, sep, viewSelect);
-        header.append(brand);
+        titleBar.append(homeWrap, sep, viewSelect);
+        const subtitle = element("p", "waxa-prj-subtitle", "基于 ComfyUI 资产库的项目空间与分镜时间轴");
+        heading.append(kicker, titleBar, subtitle);
+        const headerActions = element("div", "waxa-prj-header-actions");
+        const settingsBtn = element("button", "waxa-prj-settings-btn", "⚙");
+        settingsBtn.type = "button";
+        settingsBtn.title = "设置";
+        settingsBtn.setAttribute("aria-label", "设置");
+        settingsBtn.addEventListener("click", () => {
+            window.location.href = "/waxa/assets?settings=1";
+        });
+        headerActions.append(settingsBtn);
+        header.append(heading, headerActions);
         root.append(header);
     }
     root.append(element("main", "waxa-studio-main"));
@@ -1670,6 +1681,29 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
         { text: "导出剪映草稿", onClick: () => doExport("jianying") },
     ]);
 
+    const curAspect = String(proj.aspect_ratio || "16:9");
+    host.style.setProperty("--waxa-shot-aspect", curAspect.replace(":", " / "));
+    const ASPECT_OPTIONS = [
+        ["16:9", "16:9 横屏"],
+        ["9:16", "9:16 竖屏"],
+        ["4:3", "4:3 经典"],
+        ["3:4", "3:4 竖版"],
+        ["1:1", "1:1 方形"],
+    ];
+    const aspectMenu = createDropdownMenu(
+        "画幅",
+        ASPECT_OPTIONS.map(([val, label]) => ({
+            text: `${val === curAspect ? "✓ " : ""}${label}`,
+            onClick: async () => {
+                await call("/waxa/projects/update", {
+                    json: { id: proj.id, aspect_ratio: val },
+                });
+                proj.aspect_ratio = val;
+                paint();
+            },
+        })),
+    );
+
     const multiBtn = element(
         "button",
         `waxa-studio-btn${state.multiSelectMode || state.selectedShotIds.size > 0 ? " is-primary" : ""}`,
@@ -1687,7 +1721,7 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
         paint();
     });
 
-    menuGroup.append(newMenu, importMenu, sortMenu, exportMenu, multiBtn);
+    menuGroup.append(newMenu, importMenu, sortMenu, aspectMenu, exportMenu, multiBtn);
     epBar.append(menuGroup, playControl);
     host.append(epBar);
 

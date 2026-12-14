@@ -96,7 +96,13 @@ async def projects_list(_request: web.Request) -> web.Response:
 
 
 async def project_choices(_request: web.Request) -> web.Response:
-    choices = await asyncio.to_thread(_db().list_project_choices)
+    choices = await asyncio.to_thread(_db().list_node_project_choices)
+    return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
+
+
+async def episode_choices(request: web.Request) -> web.Response:
+    project = (request.query.get("project") or "").strip()
+    choices = await asyncio.to_thread(_db().list_episode_choices, project)
     return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
 
 
@@ -463,6 +469,7 @@ def register_routes() -> None:
     routes.get(ROUTE_PREFIX)(projects_page)
     routes.get(f"{ROUTE_PREFIX}/list")(projects_list)
     routes.get(f"{ROUTE_PREFIX}/choices")(project_choices)
+    routes.get(f"{ROUTE_PREFIX}/episode_choices")(episode_choices)
     routes.get(f"{ROUTE_PREFIX}/get")(project_get)
     routes.post(f"{ROUTE_PREFIX}/create")(project_create)
     routes.post(f"{ROUTE_PREFIX}/update")(project_update)

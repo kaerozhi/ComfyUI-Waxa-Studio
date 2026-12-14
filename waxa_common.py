@@ -126,7 +126,9 @@ def register_output_asset(path: str, filename: str, mime: str, *, label: str = "
     except Exception as error:  # noqa: BLE001 - never fail the request over indexing
         print(f"[waxa-tools] {label} indexing skipped: {error}")
         return
-    asset_id = getattr(getattr(result, "asset", None), "id", None)
+    asset_id = getattr(getattr(result, "ref", None), "id", None) or getattr(
+        getattr(result, "asset", None), "id", None
+    )
     if asset_id:
         strip_upload_tag(str(asset_id))
 

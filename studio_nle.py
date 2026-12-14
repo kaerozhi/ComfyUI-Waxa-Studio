@@ -92,6 +92,23 @@ def _collect_episode_clips(
     return proj, ep, clips
 
 
+_ASPECT_DIMS = {
+    "16:9": (1920, 1080),
+    "9:16": (1080, 1920),
+    "4:3": (1440, 1080),
+    "3:4": (1080, 1440),
+    "1:1": (1080, 1080),
+}
+
+
+def _project_dims(project: dict[str, Any]) -> tuple[int, int, str]:
+    ratio = str(project.get("aspect_ratio") or "16:9").strip()
+    if ratio not in _ASPECT_DIMS:
+        ratio = "16:9"
+    w, h = _ASPECT_DIMS[ratio]
+    return w, h, ratio
+
+
 def export_fcp7_xmeml(project_id: str, episode_id: str, fps: int = 24) -> dict[str, Any]:
     proj, ep, vclips = _collect_episode_clips(project_id, episode_id)
     if not vclips:
@@ -114,12 +131,13 @@ def export_fcp7_xmeml(project_id: str, episode_id: str, fps: int = 24) -> dict[s
     ET.SubElement(tc, "frame").text = str(3600 * fps)
     ET.SubElement(tc, "displayformat").text = "NDF"
 
+    w, h, _ = _project_dims(proj)
     media = ET.SubElement(seq, "media")
     video = ET.SubElement(media, "video")
     vfmt = ET.SubElement(video, "format")
     vsc = ET.SubElement(vfmt, "samplecharacteristics")
-    ET.SubElement(vsc, "width").text = "1920"
-    ET.SubElement(vsc, "height").text = "1080"
+    ET.SubElement(vsc, "width").text = str(w)
+    ET.SubElement(vsc, "height").text = str(h)
     ET.SubElement(vsc, "pixelaspectratio").text = "square"
     vtrack = ET.SubElement(video, "track")
 
@@ -268,12 +286,13 @@ def export_jianying_draft(project_id: str, episode_id: str) -> dict[str, Any]:
             })
         cursor_us += dur_us
 
+    w, h, ratio = _project_dims(proj)
     draft_content = {
         "id": draft_id,
         "name": draft_name,
         "duration": cursor_us,
         "fps": 24.0,
-        "canvas_config": {"width": 1920, "height": 1080, "ratio": "16:9"},
+        "canvas_config": {"width": w, "height": h, "ratio": ratio},
         "materials": {"videos": mat_videos, "audios": [], "texts": []},
         "tracks": [{"id": uuid.uuid4().hex.upper(), "type": "video", "segments": v_segments}],
     }

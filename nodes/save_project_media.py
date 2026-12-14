@@ -14,6 +14,21 @@ import folder_paths
 from comfy.cli_args import args
 from comfy_api.latest import Input, Types, io, ui
 
+try:
+    from comfy_extras.nodes_video import _save_video_codec_input
+except Exception:  # noqa: BLE001
+
+    def _save_video_codec_input(
+        supported_codecs: list[str], optional: bool = False, hidden: bool = False
+    ) -> io.DynamicCombo.Input:
+        opts = [io.DynamicCombo.Option(c, []) for c in supported_codecs]
+        return io.DynamicCombo.Input(
+            "codec",
+            options=opts,
+            optional=optional,
+            extra_dict={"hidden": True} if hidden else None,
+        )
+
 
 def _studio_db():
     try:
@@ -33,134 +48,251 @@ def _common():
     return waxa_common
 
 
-def _register_and_attach(
-    file_path: str,
-    filename: str,
-    mime: str,
-    *,
-    project: str,
-    target_kind: str,
-    episode_code: str,
-    target_name: str,
-) -> str:
-    """Register the saved file in ComfyUI's asset DB and attach it to the project."""
-    asset_id = ""
+def _project_options() -> list[str]:
+    try:
+        return _studio_db().list_node_project_choices()
+    except Exception:  # noqa: BLE001
+        return ["+ 新项目"]
+
+
+def _unique_filename(folder: str, stem: str, ext: str) -> str:
+    os.makedirs(folder, exist_ok=True)
+    candidate = f"{stem}.{ext}"
+    if not os.path.exists(os.path.join(folder, candidate)):
+        return candidate
+    idx = 1
+    while True:
+        candidate = f"{stem}_{idx}.{ext}"
+        if not os.path.exists(os.path.join(folder, candidate)):
+            return candidate
+        idx += 1
+
+
+def _parse_tags(raw: str) -> list[str]:
+    parts = [p.strip() for p in str(raw or "").replace("，", ",").split(",")]
+    return list(dict.fromkeys(p for p in parts if p))
+
+
+def _register_asset(file_path: str, filename: str, mime: str, extra_tags: list[str] | None = None) -> str:
+    """Register the saved file in ComfyUI's asset DB and return its asset_id."""
     try:
         from app.assets.services.ingest import register_file_in_place
 
-        result = register_file_in_place(file_path, filename, ["output"], mime)
-        raw_id = getattr(getattr(result, "asset", None), "id", None)
+        tags = ["output", *(extra_tags or [])]
+        result = register_file_in_place(file_path, filename, tags, mime)
+        raw_id = getattr(getattr(result, "ref", None), "id", None) or getattr(
+            getattr(result, "asset", None), "id", None
+        )
         if raw_id:
             asset_id = str(raw_id)
             _common().strip_upload_tag(asset_id)
+            return asset_id
     except Exception as error:  # noqa: BLE001
         print(f"[waxa-tools] asset registration skipped: {error}")
-
-    if asset_id and project and project != "<none>":
-        try:
-            _studio_db().attach_asset_from_node(
-                project,
-                asset_id,
-                target_kind=target_kind,
-                episode_code=episode_code,
-                target_name=target_name,
-            )
-        except Exception as error:  # noqa: BLE001
-            print(f"[waxa-tools] attach to project failed: {error}")
-    return asset_id
+    return ""
 
 
-def _project_options() -> list[str]:
-    try:
-        return _studio_db().list_project_choices()
-    except Exception:  # noqa: BLE001
-        return ["<none>"]
+def _system_default_inputs(default_prefix: str) -> list[Any]:
+    return [
+        io.String.Input(
+            "filename_prefix",
+            default=default_prefix,
+            multiline=False,
+            tooltip="Output filename prefix under ComfyUI output/ (disabled when saving directly to project path).",
+        ),
+        io.Boolean.Input(
+            "embed_workflow",
+            default=True,
+            tooltip="Embed ComfyUI workflow metadata into the saved file.",
+        ),
+    ]
 
 
-TARGET_KINDS = ["shot", "character", "scene", "prop", "style"]
+def _project_group_inputs() -> list[Any]:
+    options = _project_options()
+    db = _studio_db()
+    return [
+        io.Boolean.Input(
+            "link_to_project",
+            default=False,
+            tooltip="Enable to link saved assets directly into a Waxa Studio project timeline.",
+        ),
+        io.Combo.Input(
+            "project",
+            options=options,
+            default=options[0],
+            optional=True,
+            tooltip="Target Waxa Studio project, or choose '+ 新项目' to create one.",
+        ),
+        io.Combo.Input(
+            "episode",
+            options=[db.AUTO_EPISODE_CHOICE, db.NEW_EPISODE_CHOICE],
+            default=db.AUTO_EPISODE_CHOICE,
+            optional=True,
+            tooltip="Target episode. Leave automatic to append to the most recently edited episode.",
+        ),
+        io.String.Input(
+            "act",
+            default="",
+            multiline=False,
+            optional=True,
+            tooltip="Act number (e.g. 1, 2). Leave blank to append automatically.",
+        ),
+        io.String.Input(
+            "scene",
+            default="",
+            multiline=False,
+            optional=True,
+            tooltip="Scene number (e.g. 1, 2). Leave blank to append automatically.",
+        ),
+        io.String.Input(
+            "clip",
+            default="",
+            multiline=False,
+            optional=True,
+            tooltip="Clip number (e.g. 1, 2). Leave blank to append automatically.",
+        ),
+        io.Combo.Input(
+            "clip_mode",
+            options=["update", "insert"],
+            default="update",
+            optional=True,
+            tooltip="When clip number matches an existing clip: update adds a new version; insert shifts existing clips.",
+        ),
+        io.Boolean.Input(
+            "save_to_project_dir",
+            default=False,
+            optional=True,
+            tooltip="Save to Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vX and disable filename_prefix.",
+        ),
+        io.String.Input(
+            "title",
+            default="",
+            multiline=False,
+            optional=True,
+            tooltip="Optional clip title (also appended to filename when saving to project path).",
+        ),
+        io.String.Input(
+            "description",
+            default="",
+            multiline=False,
+            optional=True,
+            tooltip="Optional asset description saved to Waxa asset metadata.",
+        ),
+        io.String.Input(
+            "tags",
+            default="",
+            multiline=False,
+            optional=True,
+            tooltip="Optional comma-separated tags saved to ComfyUI asset library.",
+        ),
+    ]
+
+
+def _validate_project_inputs(**kwargs: Any) -> bool | str:
+    if kwargs.get("link_to_project"):
+        proj = str(kwargs.get("project") or "").strip()
+        if not proj or proj in ("<none>", "+ 新项目", "新项目"):
+            return "请选择一个 Waxa 项目（或先选择 '+ 新项目' 创建项目）"
+    return True
 
 
 class WaxaSaveImageToProject(io.ComfyNode):
-    """Save images to output, index into ComfyUI assets, and attach to a Waxa project."""
+    """Save images to output, index into ComfyUI assets, and optionally attach to a Waxa project."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        options = _project_options()
         return io.Schema(
             node_id="WaxaSaveImageToProject",
             display_name="Save Image to Waxa Project",
             category="Waxa Tools",
             description=(
                 "Save images to ComfyUI output, register them in the asset library, "
-                "and automatically attach them to the selected Waxa Studio project."
+                "and optionally attach them to a Waxa Studio project timeline."
             ),
             search_aliases=["Save Image Waxa", "save to project", "waxa save image"],
             inputs=[
-                io.Image.Input("images", tooltip="Images to save and import into the project."),
-                io.Combo.Input(
-                    "project",
-                    options=options,
-                    default=options[0],
-                    tooltip="Target Waxa Studio project. Set '<none>' to save without linking.",
-                ),
-                io.Combo.Input(
-                    "target_kind",
-                    options=TARGET_KINDS,
-                    default="shot",
-                    tooltip="Attach as an episode shot or as a character/scene/prop/style asset.",
-                ),
-                io.String.Input(
-                    "episode_code",
-                    default="EP01",
-                    multiline=False,
-                    tooltip="Episode code (used when target_kind is 'shot').",
-                ),
-                io.String.Input(
-                    "target_name",
-                    default="",
-                    multiline=False,
-                    tooltip="Shot or asset name. Matching an existing item adds a new version.",
-                ),
-                io.String.Input(
-                    "filename_prefix",
-                    default="waxa_studio/img",
-                    multiline=False,
-                    tooltip="Output filename prefix under ComfyUI output/.",
-                ),
+                io.Image.Input("images", tooltip="Images to save."),
+                *_system_default_inputs("ComfyUI"),
+                *_project_group_inputs(),
             ],
             hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo],
             is_output_node=True,
-            outputs=[io.Image.Output("images", tooltip="The input images, unchanged.")],
+            outputs=[
+                io.Image.Output("images", tooltip="The input images, unchanged."),
+                io.String.Output(
+                    "project_name",
+                    display_name="project_name",
+                    tooltip="Linked project name (empty when not linked).",
+                ),
+            ],
         )
 
     @classmethod
     def validate_inputs(cls, **kwargs: Any) -> bool | str:
-        # Projects can be created after ComfyUI boots; allow any non-empty project string.
-        return True
+        return _validate_project_inputs(**kwargs)
 
     @classmethod
     def execute(
         cls,
         images: Any,
-        project: str,
-        target_kind: str,
-        episode_code: str,
-        target_name: str,
-        filename_prefix: str,
+        filename_prefix: str = "ComfyUI",
+        embed_workflow: bool = True,
+        link_to_project: bool = False,
+        project: str = "",
+        episode: str = "",
+        act: str = "",
+        scene: str = "",
+        clip: str = "",
+        clip_mode: str = "update",
+        save_to_project_dir: bool = False,
+        title: str = "",
+        description: str = "",
+        tags: str = "",
     ) -> io.NodeOutput:
-        prefix = (filename_prefix or "waxa_studio/img").strip()
+        prefix = (filename_prefix or "ComfyUI").strip()
         output_dir = folder_paths.get_output_directory()
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             prefix, output_dir, images[0].shape[1], images[0].shape[0]
         )
-        os.makedirs(full_output_folder, exist_ok=True)
 
+        db = _studio_db()
+        extra_tags = _parse_tags(tags)
+        project_name = ""
         saved: list[ui.SavedResult] = []
+
         for batch_idx, image in enumerate(images):
+            target: dict[str, Any] | None = None
+            if link_to_project:
+                target = db.resolve_node_save_target(
+                    project,
+                    episode_choice=episode,
+                    act=act,
+                    scene=scene,
+                    clip=clip,
+                    clip_mode=clip_mode,
+                    title=title,
+                )
+                if target.get("linked"):
+                    project_name = str(target.get("project_title") or "")
+
+            if link_to_project and save_to_project_dir and target and target.get("linked"):
+                rel_dir = str(target["rel_dir"])
+                save_folder = os.path.join(output_dir, rel_dir)
+                save_subfolder = rel_dir.replace("\\", "/")
+                file_name = _unique_filename(save_folder, str(target["filename_stem"]), "png")
+            else:
+                save_folder = full_output_folder
+                save_subfolder = subfolder
+                os.makedirs(save_folder, exist_ok=True)
+                fname_base = filename.replace("%batch_num%", str(batch_idx))
+                file_name = f"{fname_base}_{counter:05}_.png"
+                counter += 1
+
             arr = 255.0 * image.cpu().numpy()
             pil_img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
             metadata = None
-            if not args.disable_metadata:
+            if embed_workflow and not args.disable_metadata:
                 metadata = PngInfo()
                 if cls.hidden.prompt is not None:
                     metadata.add_text("prompt", json.dumps(cls.hidden.prompt))
@@ -168,121 +300,139 @@ class WaxaSaveImageToProject(io.ComfyNode):
                     for key, value in cls.hidden.extra_pnginfo.items():
                         metadata.add_text(key, json.dumps(value))
 
-            fname_base = filename.replace("%batch_num%", str(batch_idx))
-            file_name = f"{fname_base}_{counter:05}_.png"
-            file_path = os.path.join(full_output_folder, file_name)
+            file_path = os.path.join(save_folder, file_name)
             pil_img.save(file_path, pnginfo=metadata, compress_level=4)
 
-            _register_and_attach(
-                file_path,
-                file_name,
-                "image/png",
-                project=project,
-                target_kind=target_kind,
-                episode_code=episode_code,
-                target_name=target_name,
-            )
-            saved.append(ui.SavedResult(file_name, subfolder, io.FolderType.output))
-            counter += 1
+            asset_id = _register_asset(file_path, file_name, "image/png", extra_tags=extra_tags)
+            if asset_id and (title.strip() or description.strip()):
+                db.set_asset_title_description(asset_id, title=title, description=description)
+            if link_to_project and target and target.get("linked") and asset_id:
+                try:
+                    db.attach_node_saved_asset(target, asset_id)
+                except Exception as error:  # noqa: BLE001
+                    print(f"[waxa-tools] attach to project failed: {error}")
 
-        return io.NodeOutput(images, ui=ui.PreviewImage(saved, animated=False))
+            saved.append(ui.SavedResult(file_name, save_subfolder, io.FolderType.output))
+
+        return io.NodeOutput(images, project_name, ui=ui.SavedImages(saved))
 
 
 class WaxaSaveVideoToProject(io.ComfyNode):
-    """Save a video to output, index into ComfyUI assets, and attach to a Waxa project."""
+    """Save a video to output, index into ComfyUI assets, and optionally attach to a Waxa project."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        options = _project_options()
         return io.Schema(
             node_id="WaxaSaveVideoToProject",
             display_name="Save Video to Waxa Project",
             category="Waxa Tools",
             description=(
                 "Save a video to ComfyUI output, register it in the asset library, "
-                "and automatically attach it to the selected Waxa Studio project."
+                "and optionally attach it to a Waxa Studio project timeline."
             ),
             search_aliases=["Save Video Waxa", "save video to project", "waxa save video"],
             inputs=[
-                io.Video.Input("video", tooltip="Video to save and import into the project."),
-                io.Combo.Input(
-                    "project",
-                    options=options,
-                    default=options[0],
-                    tooltip="Target Waxa Studio project. Set '<none>' to save without linking.",
-                ),
-                io.Combo.Input(
-                    "target_kind",
-                    options=TARGET_KINDS,
-                    default="shot",
-                    tooltip="Attach as an episode shot or as a character/scene/prop/style asset.",
-                ),
-                io.String.Input(
-                    "episode_code",
-                    default="EP01",
-                    multiline=False,
-                    tooltip="Episode code (used when target_kind is 'shot').",
-                ),
-                io.String.Input(
-                    "target_name",
-                    default="",
-                    multiline=False,
-                    tooltip="Shot or asset name. Matching an existing item adds a new version.",
-                ),
-                io.String.Input(
-                    "filename_prefix",
-                    default="waxa_studio/video",
-                    multiline=False,
-                    tooltip="Output filename prefix under ComfyUI output/.",
-                ),
-                io.Combo.Input(
+                io.Video.Input("video", tooltip="Video to save."),
+                *_system_default_inputs("video/ComfyUI"),
+                io.DynamicCombo.Input(
                     "format",
-                    options=["auto", "mp4", "mkv", "webm", "mov"],
-                    default="auto",
-                    tooltip="Container format. 'auto' picks MP4 for h264, WebM for av1, MOV for prores.",
+                    options=[
+                        io.DynamicCombo.Option("auto", [_save_video_codec_input(["auto", "h264", "av1", "prores"])]),
+                        io.DynamicCombo.Option("mp4", [_save_video_codec_input(["auto", "h264", "av1"])]),
+                        io.DynamicCombo.Option("mkv", [_save_video_codec_input(["auto", "h264", "av1", "prores"])]),
+                        io.DynamicCombo.Option("webm", [_save_video_codec_input(["auto", "av1"])]),
+                        io.DynamicCombo.Option("mov", [_save_video_codec_input(["prores"])]),
+                    ],
+                    tooltip="Auto uses MOV for ProRes, WebM for AV1, and MP4 otherwise.",
                 ),
-                io.Combo.Input(
-                    "codec",
-                    options=["auto", "h264", "av1", "prores"],
-                    default="auto",
-                    tooltip="Video codec.",
-                ),
+                _save_video_codec_input(["auto", "h264", "av1", "prores"], optional=True, hidden=True),
+                *_project_group_inputs(),
             ],
             hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo],
             is_output_node=True,
-            outputs=[io.Video.Output("video", tooltip="The input video, unchanged.")],
+            outputs=[
+                io.Video.Output("video", tooltip="The input video, unchanged."),
+                io.String.Output(
+                    "project_name",
+                    display_name="project_name",
+                    tooltip="Linked project name (empty when not linked).",
+                ),
+            ],
         )
 
     @classmethod
     def validate_inputs(cls, **kwargs: Any) -> bool | str:
-        return True
+        return _validate_project_inputs(**kwargs)
 
     @classmethod
     def execute(
         cls,
         video: Input.Video,
-        project: str,
-        target_kind: str,
-        episode_code: str,
-        target_name: str,
-        filename_prefix: str,
-        format: str = "auto",
-        codec: str = "auto",
+        filename_prefix: str = "video/ComfyUI",
+        embed_workflow: bool = True,
+        link_to_project: bool = False,
+        project: str = "",
+        episode: str = "",
+        act: str = "",
+        scene: str = "",
+        clip: str = "",
+        clip_mode: str = "update",
+        save_to_project_dir: bool = False,
+        title: str = "",
+        description: str = "",
+        tags: str = "",
+        format: io.DynamicCombo.Type | str = "auto",
+        codec: io.DynamicCombo.Type | None = None,
     ) -> io.NodeOutput:
-        fmt = format or "auto"
-        cdc = codec or "auto"
-        if fmt == "auto":
-            fmt = {"av1": "webm", "prores": "mov"}.get(cdc, "mp4")
+        if isinstance(format, dict):
+            format_name = format["format"]
+            codec = format.get("codec") or codec
+        else:
+            format_name = format or "auto"
+        if codec is None:
+            codec = {"codec": "prores" if format_name == "mov" else "auto"}
+        codec_name = codec["codec"]
+        if format_name == "auto":
+            format_name = {"av1": "webm", "prores": "mov"}.get(codec_name, "mp4")
+        encoding = codec.get("encoding") or {}
 
         width, height = video.get_dimensions()
-        prefix = (filename_prefix or "waxa_studio/video").strip()
+        output_dir = folder_paths.get_output_directory()
+        prefix = (filename_prefix or "video/ComfyUI").strip()
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
-            prefix, folder_paths.get_output_directory(), width, height
+            prefix, output_dir, width, height
         )
-        os.makedirs(full_output_folder, exist_ok=True)
+
+        db = _studio_db()
+        target: dict[str, Any] | None = None
+        project_name = ""
+        if link_to_project:
+            target = db.resolve_node_save_target(
+                project,
+                episode_choice=episode,
+                act=act,
+                scene=scene,
+                clip=clip,
+                clip_mode=clip_mode,
+                title=title,
+            )
+            if target.get("linked"):
+                project_name = str(target.get("project_title") or "")
+
+        ext = Types.VideoContainer.get_extension(format_name)
+        if link_to_project and save_to_project_dir and target and target.get("linked"):
+            rel_dir = str(target["rel_dir"])
+            save_folder = os.path.join(output_dir, rel_dir)
+            save_subfolder = rel_dir.replace("\\", "/")
+            file_name = _unique_filename(save_folder, str(target["filename_stem"]), ext)
+        else:
+            save_folder = full_output_folder
+            save_subfolder = subfolder
+            os.makedirs(save_folder, exist_ok=True)
+            file_name = f"{filename}_{counter:05}_.{ext}"
 
         saved_metadata = None
-        if not args.disable_metadata:
+        if embed_workflow and not args.disable_metadata:
             metadata: dict[str, Any] = {}
             if cls.hidden.extra_pnginfo is not None:
                 metadata.update(cls.hidden.extra_pnginfo)
@@ -291,29 +441,29 @@ class WaxaSaveVideoToProject(io.ComfyNode):
             if metadata:
                 saved_metadata = metadata
 
-        ext = Types.VideoContainer.get_extension(fmt)
-        file_name = f"{filename}_{counter:05}_.{ext}"
-        file_path = os.path.join(full_output_folder, file_name)
+        file_path = os.path.join(save_folder, file_name)
         video.save_to(
             file_path,
-            format=Types.VideoContainer(fmt),
-            codec=Types.VideoCodec(cdc),
+            format=Types.VideoContainer(format_name),
+            codec=Types.VideoCodec(codec_name),
             metadata=saved_metadata,
+            crf=encoding.get("crf"),
         )
 
         mime = f"video/{ext}" if ext != "mov" else "video/quicktime"
-        _register_and_attach(
-            file_path,
-            file_name,
-            mime,
-            project=project,
-            target_kind=target_kind,
-            episode_code=episode_code,
-            target_name=target_name,
-        )
+        asset_id = _register_asset(file_path, file_name, mime, extra_tags=_parse_tags(tags))
+        if asset_id and (title.strip() or description.strip()):
+            db.set_asset_title_description(asset_id, title=title, description=description)
+        if link_to_project and target and target.get("linked") and asset_id:
+            try:
+                db.attach_node_saved_asset(target, asset_id)
+            except Exception as error:  # noqa: BLE001
+                print(f"[waxa-tools] attach to project failed: {error}")
+
         return io.NodeOutput(
             video,
-            ui=ui.PreviewVideo([ui.SavedResult(file_name, subfolder, io.FolderType.output)]),
+            project_name,
+            ui=ui.PreviewVideo([ui.SavedResult(file_name, save_subfolder, io.FolderType.output)]),
         )
 
 

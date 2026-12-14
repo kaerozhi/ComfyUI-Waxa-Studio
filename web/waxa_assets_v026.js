@@ -1894,8 +1894,6 @@ async function injectCard(card) {
         overlay = element("div", "waxa-assets-overlay");
         overlay.append(element("div", "waxa-assets-stars-host"));
         const rightGroup = element("div", "waxa-assets-overlay-right");
-        const durPill = element("span", "waxa-assets-dur-pill");
-        durPill.hidden = true;
         const tagButton = element("button", "waxa-assets-tagbtn", "🏷");
         tagButton.type = "button";
         tagButton.title = T.tags;
@@ -1906,33 +1904,43 @@ async function injectCard(card) {
             stop(event);
             void openTagEditor(overlay.dataset.assetId);
         });
-        rightGroup.append(durPill, tagButton);
+        rightGroup.append(tagButton);
         overlay.append(rightGroup);
         imageBox.append(overlay);
     } else if (overlay.parentElement !== imageBox) {
         imageBox.append(overlay);
     }
 
+    let durPill = imageBox.querySelector(":scope > .waxa-assets-dur-pill");
+    if (!durPill) {
+        durPill = element("span", "waxa-assets-dur-pill");
+        durPill.hidden = true;
+        imageBox.append(durPill);
+    }
+
     if (
         overlay.dataset.assetId === assetId &&
         overlay.dataset.loaded === "1"
     ) {
+        if (durPill.dataset.durLoaded !== "1") {
+            scheduleSidebarDuration(assetId, imageBox, card);
+        }
         return;
     }
 
     overlay.dataset.assetId = assetId;
     overlay.dataset.loaded = "0";
+    scheduleSidebarDuration(assetId, imageBox, card);
     const asset = await loadAsset(assetId);
     if (!asset || overlay.dataset.assetId !== assetId) return;
     rebuildCardStars(overlay, assetId, ratingOf(asset));
-    scheduleSidebarDuration(assetId, overlay);
 }
 
 const sidebarDurQueue = new Map();
 let sidebarDurTimer = 0;
 
-function scheduleSidebarDuration(assetId, overlay) {
-    sidebarDurQueue.set(assetId, overlay);
+function scheduleSidebarDuration(assetId, imageBox, card) {
+    sidebarDurQueue.set(assetId, { imageBox, card });
     window.clearTimeout(sidebarDurTimer);
     sidebarDurTimer = window.setTimeout(async () => {
         const batch = new Map(sidebarDurQueue);
@@ -1944,16 +1952,32 @@ function scheduleSidebarDuration(assetId, overlay) {
                 `/waxa/assets/durations?ids=${encodeURIComponent(ids.join(","))}`,
             );
             const durations = res?.durations || {};
-            for (const [id, ov] of batch.entries()) {
-                if (ov.dataset.assetId !== id) continue;
-                const pill = ov.querySelector(".waxa-assets-dur-pill");
-                if (!pill) continue;
+            for (const [id, entry] of batch.entries()) {
+                const { imageBox: box, card: cardEl } = entry;
+                const ov = box.querySelector(".waxa-assets-overlay");
+                if (!ov || ov.dataset.assetId !== id) continue;
                 const text = formatGenDuration(durations[id]);
-                if (text) {
-                    pill.textContent = text;
-                    pill.hidden = false;
-                } else {
-                    pill.hidden = true;
+                const pill = box.querySelector(":scope > .waxa-assets-dur-pill");
+                if (pill) {
+                    pill.dataset.durLoaded = "1";
+                    if (text) {
+                        pill.textContent = text;
+                        pill.hidden = false;
+                    } else {
+                        pill.hidden = true;
+                    }
+                }
+                if (text && cardEl && !cardEl.querySelector(".waxa-assets-sidebar-dur")) {
+                    const spans = cardEl.querySelectorAll("span, div, p");
+                    for (const el of spans) {
+                        if (el.closest(".waxa-assets-overlay") || el.children.length > 0) continue;
+                        const t = (el.textContent || "").trim();
+                        if (/\b\d{2,5}\s*[×xX]\s*\d{2,5}\b/.test(t)) {
+                            const durSpan = element("span", "waxa-assets-sidebar-dur", ` · ${text}`);
+                            el.append(durSpan);
+                            break;
+                        }
+                    }
                 }
             }
         } catch {
@@ -5190,11 +5214,9 @@ async function openResults(options = {}) {
     for (const [val, label] of [
         ["assets", T.viewAssets],
         ["projects", T.viewProjects],
-        ["timeline", T.viewTimeline],
     ]) {
         const opt = element("option", "", label);
         opt.value = val;
-        if (val === "timeline") opt.disabled = true;
         viewSelect.append(opt);
     }
     viewSelect.value = "assets";
@@ -5227,6 +5249,12 @@ async function openResults(options = {}) {
         headerActions.append(popout, close);
     }
     header.append(heading, headerActions);
+    if (new URLSearchParams(window.location.search).get("settings") === "1") {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("settings");
+        window.history.replaceState({}, "", cleanUrl.toString());
+        queueMicrotask(() => void openSettingsDialog());
+    }
 
     // Library totals, deliberately unfiltered: the header describes the shelf,
     // the pager describes the current filter.
@@ -5790,11 +5818,6 @@ async function openResults(options = {}) {
     let projectFrame = null;
     let activeView = "assets";
     const switchView = (next, projectId = "") => {
-        if (next === "timeline") {
-            toast("info", T.viewTimeline, T.viewTimelineHint);
-            viewSelect.value = activeView;
-            return;
-        }
         if (next === "projects") {
             const targetHash = projectId ? `#/p/${encodeURIComponent(projectId)}` : "";
             if (STANDALONE) {

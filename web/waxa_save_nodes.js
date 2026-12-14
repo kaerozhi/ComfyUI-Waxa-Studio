@@ -1,0 +1,827 @@
+import { app } from "../../scripts/app.js";
+
+const TARGET_NODES = new Set(["WaxaSaveImageToProject", "WaxaSaveVideoToProject"]);
+const HIDDEN_MANAGED_WIDGETS = [
+  "embed_workflow",
+  "link_to_project",
+  "project",
+  "episode",
+  "act",
+  "scene",
+  "clip",
+  "clip_mode",
+  "save_to_project_dir",
+  "title",
+  "description",
+  "tags",
+];
+const NEW_PROJECT = "+ 新项目";
+const AUTO_EPISODE = "<自动 (最新编辑单集)>";
+const NEW_EPISODE = "+ 新单集";
+const STASH = "__waxaHideStash";
+const WRAPPER_INSET = 20;
+
+function ensureStyles() {
+  if (document.getElementById("waxa-save-nodes-style")) return;
+  const style = document.createElement("style");
+  style.id = "waxa-save-nodes-style";
+  style.textContent = `
+    .waxa-node-wrap {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 2px 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 12px;
+      color: #e4e4e7;
+      box-sizing: border-box;
+      width: 100%;
+      height: auto !important;
+      pointer-events: auto;
+    }
+    .waxa-card {
+      flex-shrink: 0;
+      background: rgba(24, 24, 28, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 10px;
+      overflow: hidden;
+      pointer-events: auto;
+    }
+    .waxa-card-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 30px;
+      padding: 0 10px;
+      background: rgba(255, 255, 255, 0.04);
+      cursor: pointer;
+      user-select: none;
+      font-weight: 600;
+      font-size: 12px;
+      color: #f4f4f5;
+      pointer-events: auto;
+    }
+    .waxa-card-hdr:hover {
+      background: rgba(255, 255, 255, 0.07);
+    }
+    .waxa-card-chevron {
+      font-size: 10px;
+      color: #a1a1aa;
+      transition: transform 0.15s ease;
+    }
+    .waxa-card.collapsed .waxa-card-chevron {
+      transform: rotate(-90deg);
+    }
+    .waxa-card-body {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .waxa-card.collapsed .waxa-card-body {
+      display: none;
+    }
+    .waxa-row {
+      display: grid;
+      grid-template-columns: minmax(60px, 28%) 1fr;
+      align-items: center;
+      gap: 8px;
+      height: 26px;
+      pointer-events: auto;
+    }
+    .waxa-lbl {
+      color: #a1a1aa;
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      user-select: none;
+    }
+    .waxa-ctl {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+    }
+    .waxa-inp, .waxa-sel {
+      width: 100%;
+      height: 26px;
+      box-sizing: border-box;
+      background: rgba(12, 12, 15, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 6px;
+      color: #f4f4f5;
+      padding: 0 8px;
+      font-size: 12px;
+      outline: none;
+      pointer-events: auto;
+    }
+    .waxa-inp:focus, .waxa-sel:focus {
+      border-color: #008e59;
+    }
+    .waxa-tri {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr auto 1fr;
+      align-items: center;
+      gap: 4px;
+      width: 100%;
+    }
+    .waxa-tri .waxa-inp {
+      text-align: center;
+      padding: 0 4px;
+    }
+    .waxa-tri-sep {
+      color: #71717a;
+      font-weight: 600;
+      user-select: none;
+    }
+    .waxa-seg {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
+      width: 100%;
+      height: 26px;
+      box-sizing: border-box;
+      background: rgba(12, 12, 15, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .waxa-seg-btn {
+      border: none;
+      background: transparent;
+      color: #a1a1aa;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 0 4px;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: auto;
+    }
+    .waxa-seg-btn:hover:not(.active) {
+      color: #f4f4f5;
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .waxa-seg-btn.active {
+      background: #008e59;
+      color: #ffffff;
+    }
+    .waxa-hr {
+      border: none;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      margin: 3px 0;
+    }
+    .waxa-proj-bar {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 32px;
+      box-sizing: border-box;
+      padding: 0 10px;
+      background: rgba(24, 24, 28, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 10px;
+      cursor: pointer;
+      user-select: none;
+      pointer-events: auto;
+    }
+    .waxa-proj-bar:hover {
+      border-color: rgba(0, 142, 89, 0.6);
+    }
+    .waxa-proj-bar-lbl {
+      font-weight: 600;
+      font-size: 12px;
+      color: #f4f4f5;
+    }
+    .waxa-switch {
+      position: relative;
+      width: 36px;
+      height: 20px;
+      background: rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+      border: none;
+      padding: 0;
+      pointer-events: auto;
+      flex-shrink: 0;
+    }
+    .waxa-switch.on {
+      background: #008e59;
+    }
+    .waxa-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      transition: transform 0.15s ease;
+    }
+    .waxa-switch.on::after {
+      transform: translateX(16px);
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function getWidget(node, name) {
+  return node.widgets?.find((w) => w.name === name) || null;
+}
+
+function safeSet(obj, key, val) {
+  try {
+    obj[key] = val;
+  } catch {
+    // ignore read-only properties in strict mode
+  }
+}
+
+function hideInputsInDef(nodeData, names) {
+  const groups = nodeData?.input;
+  if (!groups || typeof groups !== "object") return;
+  for (const name of names) {
+    for (const group of ["required", "optional"]) {
+      const spec = groups[group]?.[name];
+      if (!Array.isArray(spec)) continue;
+      const options = spec[1] && typeof spec[1] === "object" ? spec[1] : {};
+      try {
+        options.hidden = true;
+        if (spec[1] !== options) spec[1] = options;
+      } catch {
+        try {
+          groups[group][name] = [spec[0], { ...options, hidden: true }, ...spec.slice(2)];
+        } catch {
+          // frozen
+        }
+      }
+    }
+  }
+}
+
+function hideWidget(widget) {
+  if (!widget) return;
+  if (widget[STASH]) {
+    if (widget.options) safeSet(widget.options, "hidden", true);
+    return;
+  }
+  let options = widget.options ?? {};
+  safeSet(widget, STASH, true);
+  safeSet(widget, "hidden", true);
+  safeSet(options, "hidden", true);
+  try {
+    Object.defineProperty(widget, "options", {
+      configurable: true,
+      enumerable: true,
+      get: () => options,
+      set: (next) => {
+        options = next ?? {};
+        safeSet(options, "hidden", true);
+      },
+    });
+  } catch {
+    safeSet(widget, "options", options);
+  }
+  safeSet(widget, "computeSize", () => [0, -4]);
+  safeSet(widget, "computeLayoutSize", () => ({ minWidth: 0, minHeight: 0 }));
+  safeSet(widget, "draw", () => {});
+}
+
+function hideManagedWidgets(node) {
+  for (const name of HIDDEN_MANAGED_WIDGETS) {
+    hideWidget(getWidget(node, name));
+  }
+}
+
+function keepDomWidgetWidthAuto(widget) {
+  if (!widget) return widget;
+  try {
+    Object.defineProperty(widget, "width", {
+      get: () => undefined,
+      set: () => {},
+      configurable: true,
+    });
+  } catch {
+    // ignore
+  }
+  return widget;
+}
+
+function extractProjectId(choice) {
+  const m = String(choice || "").match(/\[(proj_[a-f0-9]+)\]$/);
+  return m ? m[1] : "";
+}
+
+async function promptText(title, placeholder = "") {
+  const dialog = app?.extensionManager?.dialog;
+  if (dialog && typeof dialog.prompt === "function") {
+    try {
+      return await dialog.prompt({ title, message: placeholder, defaultValue: "" });
+    } catch {
+      // fall back
+    }
+  }
+  return window.prompt(title, "");
+}
+
+function buildPanel(node) {
+  if (node.__waxaDomBuilt) return;
+  node.__waxaDomBuilt = true;
+
+  ensureStyles();
+  hideManagedWidgets(node);
+
+  const root = document.createElement("div");
+  root.className = "waxa-node-wrap";
+
+  for (const evtName of ["pointerdown", "mousedown"]) {
+    root.addEventListener(evtName, (e) => {
+      if (e.target.closest("button, input, select, textarea, .waxa-card-hdr, .waxa-proj-bar")) {
+        e.stopPropagation();
+      }
+    });
+  }
+
+  // Group 1: 基础设置 (embed_workflow)
+  const sysCard = document.createElement("div");
+  sysCard.className = "waxa-card";
+  sysCard.innerHTML = `
+    <div class="waxa-card-hdr">
+      <span>基础设置</span>
+      <span class="waxa-card-chevron">▾</span>
+    </div>
+    <div class="waxa-card-body"></div>
+  `;
+  const sysBody = sysCard.querySelector(".waxa-card-body");
+
+  const embedSeg = makeSegmented([
+    { value: false, label: "关" },
+    { value: true, label: "开" },
+  ]);
+  sysBody.appendChild(makeRow("嵌入工作流", embedSeg.el));
+
+  // Toggle bar above Project Group
+  const projBar = document.createElement("div");
+  projBar.className = "waxa-proj-bar";
+  const projBarLbl = document.createElement("span");
+  projBarLbl.className = "waxa-proj-bar-lbl";
+  projBarLbl.textContent = "保存到项目";
+  const linkSwitch = document.createElement("button");
+  linkSwitch.type = "button";
+  linkSwitch.className = "waxa-switch";
+  projBar.append(projBarLbl, linkSwitch);
+
+  // Group 2: 项目设置
+  const projCard = document.createElement("div");
+  projCard.className = "waxa-card";
+  projCard.innerHTML = `
+    <div class="waxa-card-hdr">
+      <span>项目设置</span>
+      <span class="waxa-card-chevron">▾</span>
+    </div>
+    <div class="waxa-card-body"></div>
+  `;
+  const projBody = projCard.querySelector(".waxa-card-body");
+
+  const projSel = document.createElement("select");
+  projSel.className = "waxa-sel";
+  projBody.appendChild(makeRow("项目", projSel));
+
+  const epSel = document.createElement("select");
+  epSel.className = "waxa-sel";
+  projBody.appendChild(makeRow("单集", epSel));
+
+  const triWrap = document.createElement("div");
+  triWrap.className = "waxa-tri";
+  const actInp = document.createElement("input");
+  actInp.className = "waxa-inp";
+  actInp.placeholder = "幕";
+  const sceneInp = document.createElement("input");
+  sceneInp.className = "waxa-inp";
+  sceneInp.placeholder = "场";
+  const clipInp = document.createElement("input");
+  clipInp.className = "waxa-inp";
+  clipInp.placeholder = "镜";
+  const sep1 = document.createElement("span");
+  sep1.className = "waxa-tri-sep";
+  sep1.textContent = "·";
+  const sep2 = document.createElement("span");
+  sep2.className = "waxa-tri-sep";
+  sep2.textContent = "·";
+  triWrap.append(actInp, sep1, sceneInp, sep2, clipInp);
+  projBody.appendChild(makeRow("幕 · 场 · 镜", triWrap));
+
+  const clipModeSeg = makeSegmented([
+    { value: "update", label: "更新 (新版本)" },
+    { value: "insert", label: "插入 (后移)" },
+  ]);
+  projBody.appendChild(makeRow("定位方式", clipModeSeg.el));
+
+  const saveDirSeg = makeSegmented([
+    { value: false, label: "默认前缀" },
+    { value: true, label: "按项目路径" },
+  ]);
+  projBody.appendChild(makeRow("保存路径", saveDirSeg.el));
+
+  const hr = document.createElement("hr");
+  hr.className = "waxa-hr";
+  projBody.appendChild(hr);
+
+  const titleInp = document.createElement("input");
+  titleInp.className = "waxa-inp";
+  titleInp.placeholder = "可选分镜标题";
+  projBody.appendChild(makeRow("标题", titleInp));
+
+  root.append(sysCard, projBar, projCard);
+
+  function makeRow(label, control) {
+    const row = document.createElement("div");
+    row.className = "waxa-row";
+    const lbl = document.createElement("span");
+    lbl.className = "waxa-lbl";
+    lbl.textContent = label;
+    const ctl = document.createElement("div");
+    ctl.className = "waxa-ctl";
+    ctl.appendChild(control);
+    row.append(lbl, ctl);
+    return row;
+  }
+
+  function makeSegmented(items) {
+    const el = document.createElement("div");
+    el.className = "waxa-seg";
+    let current = items[0].value;
+    let onChange = null;
+    const btns = items.map((item) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "waxa-seg-btn";
+      b.textContent = item.label;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setValue(item.value);
+        if (onChange) onChange(item.value);
+      });
+      el.appendChild(b);
+      return { btn: b, value: item.value };
+    });
+    function setValue(v) {
+      current = v;
+      for (const item of btns) {
+        item.btn.classList.toggle("active", item.value === v);
+      }
+    }
+    setValue(items[0].value);
+    return {
+      el,
+      setValue,
+      getValue: () => current,
+      onChange(fn) {
+        onChange = fn;
+      },
+    };
+  }
+
+  function calcContentHeight() {
+    const sysH = sysCard.classList.contains("collapsed") ? 32 : 76;
+    const barH = 32;
+    const linked = Boolean(getWidget(node, "link_to_project")?.value);
+    let projH = 0;
+    if (linked) {
+      projH = projCard.classList.contains("collapsed") ? 32 : 244;
+    }
+    const gaps = linked ? 16 : 8;
+    return sysH + barH + projH + gaps + 6;
+  }
+
+  const domWidget = node.addDOMWidget("waxa_panel", "waxa_panel", root, {
+    serialize: false,
+    hideOnZoom: false,
+    getMinHeight: () => calcContentHeight() + WRAPPER_INSET,
+  });
+  keepDomWidgetWidthAuto(domWidget);
+  safeSet(domWidget, "serialize", false);
+  safeSet(domWidget, "computeSize", (w) => [
+    Math.max(320, Number(w || node.size?.[0] || 320)),
+    calcContentHeight() + WRAPPER_INSET,
+  ]);
+  if (domWidget.options) {
+    safeSet(domWidget.options, "minNodeSize", [320, 60]);
+  }
+
+  function resizeNode() {
+    try {
+      const measured = root.scrollHeight > 20 ? root.scrollHeight : calcContentHeight();
+      const h = Math.max(calcContentHeight(), measured) + WRAPPER_INSET;
+      safeSet(domWidget, "computeSize", (w) => [Math.max(320, Number(w || node.size?.[0] || 320)), h]);
+      const computed = node.computeSize?.([Math.max(320, node.size?.[0] || 320), 0]);
+      if (computed && Array.isArray(computed)) {
+        node.setSize?.([Math.max(320, node.size?.[0] || 320, computed[0]), computed[1]]);
+      }
+      node.setDirtyCanvas?.(true, true);
+    } catch (err) {
+      console.warn("[waxa-save-nodes] resizeNode skipped:", err);
+    }
+  }
+
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(() => {
+      if (root.scrollHeight > 20) resizeNode();
+    }).observe(root);
+  }
+
+  sysCard.querySelector(".waxa-card-hdr").addEventListener("click", (e) => {
+    e.stopPropagation();
+    sysCard.classList.toggle("collapsed");
+    resizeNode();
+  });
+  projCard.querySelector(".waxa-card-hdr").addEventListener("click", (e) => {
+    e.stopPropagation();
+    projCard.classList.toggle("collapsed");
+    resizeNode();
+  });
+
+  function populateSelect(sel, choices, currentVal) {
+    sel.innerHTML = "";
+    for (const c of choices) {
+      const opt = document.createElement("option");
+      opt.value = c;
+      opt.textContent = c;
+      sel.appendChild(opt);
+    }
+    if (currentVal && choices.includes(currentVal)) {
+      sel.value = currentVal;
+    } else if (choices.length) {
+      sel.value = choices[0];
+    }
+  }
+
+  function syncFromWidgets() {
+    hideManagedWidgets(node);
+    const linked = Boolean(getWidget(node, "link_to_project")?.value);
+    const saveDir = Boolean(getWidget(node, "save_to_project_dir")?.value);
+
+    const prefixW = getWidget(node, "filename_prefix");
+    if (prefixW) {
+      safeSet(prefixW, "disabled", linked && saveDir);
+    }
+
+    const embedW = getWidget(node, "embed_workflow");
+    embedSeg.setValue(embedW ? Boolean(embedW.value) : true);
+
+    linkSwitch.classList.toggle("on", linked);
+    projCard.style.display = linked ? "" : "none";
+
+    const projW = getWidget(node, "project");
+    if (projW && Array.isArray(projW.options?.values) && projSel.options.length === 0) {
+      populateSelect(projSel, projW.options.values, projW.value);
+    }
+    const epW = getWidget(node, "episode");
+    if (epW && Array.isArray(epW.options?.values) && epSel.options.length === 0) {
+      populateSelect(epSel, epW.options.values, epW.value);
+    }
+
+    actInp.value = String(getWidget(node, "act")?.value ?? "");
+    sceneInp.value = String(getWidget(node, "scene")?.value ?? "");
+    clipInp.value = String(getWidget(node, "clip")?.value ?? "");
+    clipModeSeg.setValue(getWidget(node, "clip_mode")?.value === "insert" ? "insert" : "update");
+    saveDirSeg.setValue(saveDir);
+
+    titleInp.value = String(getWidget(node, "title")?.value ?? "");
+
+    resizeNode();
+  }
+
+  function bindText(inp, widgetName) {
+    inp.addEventListener("input", () => {
+      const w = getWidget(node, widgetName);
+      if (w) safeSet(w, "value", inp.value);
+    });
+  }
+
+  bindText(actInp, "act");
+  bindText(sceneInp, "scene");
+  bindText(clipInp, "clip");
+  bindText(titleInp, "title");
+
+  embedSeg.onChange((v) => {
+    const w = getWidget(node, "embed_workflow");
+    if (w) safeSet(w, "value", Boolean(v));
+  });
+
+  clipModeSeg.onChange((v) => {
+    const w = getWidget(node, "clip_mode");
+    if (w) safeSet(w, "value", v);
+  });
+
+  saveDirSeg.onChange((v) => {
+    const w = getWidget(node, "save_to_project_dir");
+    if (w) safeSet(w, "value", Boolean(v));
+    syncFromWidgets();
+  });
+
+  projBar.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const w = getWidget(node, "link_to_project");
+    if (!w) return;
+    safeSet(w, "value", !Boolean(w.value));
+    if (w.value) {
+      projCard.classList.remove("collapsed");
+      refreshProjectChoices().then(() => refreshEpisodeChoices());
+    }
+    syncFromWidgets();
+  });
+
+  async function refreshProjectChoices(preferred = null) {
+    const w = getWidget(node, "project");
+    if (!w) return;
+    try {
+      const resp = await fetch("/waxa/projects/choices", { cache: "no-store" });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const choices = Array.isArray(data?.choices) && data.choices.length ? data.choices : [NEW_PROJECT];
+      if (w.options) safeSet(w.options, "values", choices);
+      if (preferred && choices.includes(preferred)) {
+        safeSet(w, "value", preferred);
+      } else if (!choices.includes(w.value)) {
+        safeSet(w, "value", choices[0]);
+      }
+      populateSelect(projSel, choices, w.value);
+      if (w.value && w.value !== NEW_PROJECT) {
+        node.__waxaLastProject = w.value;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshEpisodeChoices(preferred = null) {
+    const projW = getWidget(node, "project");
+    const epW = getWidget(node, "episode");
+    if (!epW) return;
+    const projVal = projW?.value || "";
+    let choices = [AUTO_EPISODE, NEW_EPISODE];
+    if (projVal && projVal !== NEW_PROJECT) {
+      try {
+        const resp = await fetch(`/waxa/projects/episode_choices?project=${encodeURIComponent(projVal)}`, {
+          cache: "no-store",
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (Array.isArray(data?.choices) && data.choices.length) {
+            choices = data.choices;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (epW.options) safeSet(epW.options, "values", choices);
+    if (preferred && choices.includes(preferred)) {
+      safeSet(epW, "value", preferred);
+    } else if (!choices.includes(epW.value)) {
+      safeSet(epW, "value", AUTO_EPISODE);
+    }
+    populateSelect(epSel, choices, epW.value);
+    if (epW.value && epW.value !== NEW_EPISODE) {
+      node.__waxaLastEpisode = epW.value;
+    }
+  }
+
+  projSel.addEventListener("change", async () => {
+    const w = getWidget(node, "project");
+    const val = projSel.value;
+    if (val === NEW_PROJECT) {
+      const name = await promptText("请输入新项目名称：", "");
+      const trimmed = String(name || "").trim();
+      if (!trimmed) {
+        const fallback = node.__waxaLastProject || (w?.options?.values?.[0] ?? NEW_PROJECT);
+        if (w) safeSet(w, "value", fallback);
+        projSel.value = fallback;
+        return;
+      }
+      try {
+        const resp = await fetch("/waxa/projects/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: trimmed }),
+        });
+        if (resp.ok) {
+          const created = await resp.json();
+          const label = `${created.title} [${created.id}]`;
+          await refreshProjectChoices(label);
+          await refreshEpisodeChoices();
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      const fallback = node.__waxaLastProject || NEW_PROJECT;
+      if (w) safeSet(w, "value", fallback);
+      projSel.value = fallback;
+      return;
+    }
+    if (w) safeSet(w, "value", val);
+    node.__waxaLastProject = val;
+    await refreshEpisodeChoices();
+  });
+
+  epSel.addEventListener("change", async () => {
+    const projW = getWidget(node, "project");
+    const epW = getWidget(node, "episode");
+    const val = epSel.value;
+    if (val === NEW_EPISODE) {
+      const projectId = extractProjectId(projW?.value);
+      if (!projectId) {
+        window.alert("请先选择或创建一个项目。");
+        const fallback = node.__waxaLastEpisode || AUTO_EPISODE;
+        if (epW) safeSet(epW, "value", fallback);
+        epSel.value = fallback;
+        return;
+      }
+      const name = await promptText("请输入新单集名称（如：第二集 或 EP02）：", "");
+      const trimmed = String(name || "").trim();
+      if (!trimmed) {
+        const fallback = node.__waxaLastEpisode || AUTO_EPISODE;
+        if (epW) safeSet(epW, "value", fallback);
+        epSel.value = fallback;
+        return;
+      }
+      try {
+        const resp = await fetch("/waxa/projects/episodes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ project_id: projectId, action: "create", title: trimmed }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          const ep = data?.episode;
+          const label = ep
+            ? `${ep.code && ep.title && !ep.title.includes(ep.code) ? `${ep.code} · ${ep.title}` : ep.title || ep.code} [${ep.id}]`
+            : null;
+          await refreshEpisodeChoices(label);
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      const fallback = node.__waxaLastEpisode || AUTO_EPISODE;
+      if (epW) safeSet(epW, "value", fallback);
+      epSel.value = fallback;
+      return;
+    }
+    if (epW) safeSet(epW, "value", val);
+    node.__waxaLastEpisode = val;
+  });
+
+  const origOnConfigure = node.onConfigure;
+  node.onConfigure = function (...args) {
+    const ret = origOnConfigure ? origOnConfigure.apply(this, args) : undefined;
+    syncFromWidgets();
+    refreshProjectChoices(getWidget(node, "project")?.value).then(() =>
+      refreshEpisodeChoices(getWidget(node, "episode")?.value)
+    );
+    return ret;
+  };
+
+  syncFromWidgets();
+  refreshProjectChoices().then(() => refreshEpisodeChoices());
+}
+
+app.registerExtension({
+  name: "Waxa.SaveProjectNodes",
+  beforeRegisterNodeDef(nodeType, nodeData) {
+    if (!TARGET_NODES.has(nodeData?.name)) return;
+    hideInputsInDef(nodeData, HIDDEN_MANAGED_WIDGETS);
+    const origOnNodeCreated = nodeType.prototype.onNodeCreated;
+    nodeType.prototype.onNodeCreated = function () {
+      const ret = origOnNodeCreated ? origOnNodeCreated.apply(this, arguments) : undefined;
+      try {
+        buildPanel(this);
+      } catch (err) {
+        console.error("[WaxaSaveNodes] onNodeCreated error:", err?.message, err?.stack);
+      }
+      return ret;
+    };
+  },
+  nodeCreated(node) {
+    if (TARGET_NODES.has(node.comfyClass)) {
+      try {
+        buildPanel(node);
+      } catch (err) {
+        console.error("[WaxaSaveNodes] nodeCreated error:", err?.message, err?.stack);
+      }
+    }
+  },
+});
