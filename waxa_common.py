@@ -1,0 +1,140 @@
+"""Shared backend helpers for Waxa Tools modules."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+
+
+def assets_db_path() -> str:
+    try:
+        from .assets_query import _assets_db_path
+    except ImportError:
+        from assets_query import _assets_db_path  # type: ignore
+
+    return _assets_db_path()
+
+
+def open_assets_ro(db_path: str | None = None, *, timeout: float = 15.0) -> sqlite3.Connection:
+    """Open ComfyUI's assets database in read-only mode safely."""
+    target = db_path or assets_db_path()
+    return sqlite3.connect(
+        f"{Path(target).resolve().as_uri()}?mode=ro",
+        uri=True,
+        timeout=timeout,
+        check_same_thread=False,
+    )
+
+
+def asset_rows(ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Map asset ids to {name, path, title} from the assets database."""
+    db_path = assets_db_path()
+    if not ids or not os.path.exists(db_path):
+        return {}
+    con = open_assets_ro(db_path)
+    try:
+        rows: dict[str, dict[str, Any]] = {}
+        unique_ids = list(dict.fromkeys(str(i) for i in ids if i))
+        for offset in range(0, len(unique_ids), 500):
+            chunk = unique_ids[offset : offset + 500]
+            placeholders = ",".join("?" * len(chunk))
+            for row in con.execute(
+                "select a.id, a.name, a.user_metadata, ac.path from assets a "
+                f"join asset_contents ac on ac.id = a.content_id where a.id in ({placeholders})",
+                chunk,
+            ).fetchall():
+                metadata: dict[str, Any] = {}
+                try:
+                    metadata = json.loads(row[2] or "{}") or {}
+                except (TypeError, ValueError):
+                    metadata = {}
+                title = str(metadata.get("waxa_title") or "").strip()
+                rows[str(row[0])] = {
+                    "name": str(row[1] or ""),
+                    "path": str(row[3] or ""),
+                    "title": title,
+                }
+        return rows
+    finally:
+        con.close()
+
+
+def output_dir() -> str:
+    import folder_paths
+
+    return os.path.abspath(folder_paths.get_output_directory())
+
+
+def unique_output_path(subdir: str, prefix: str, ext: str) -> tuple[str, str]:
+    """Reserve a unique output file atomically via O_CREAT | O_EXCL."""
+    out_dir = os.path.join(output_dir(), subdir)
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    suffix = 1
+    while True:
+        filename = (
+            f"{prefix}_{stamp}.{ext}"
+            if suffix == 1
+            else f"{prefix}_{stamp}_{suffix}.{ext}"
+        )
+        path = os.path.join(out_dir, filename)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError:
+            suffix += 1
+            continue
+        os.close(fd)
+        return path, filename
+
+
+def strip_upload_tag(asset_id: str) -> None:
+    """``register_file_in_place`` marks files as uploaded; generated outputs are not."""
+    try:
+        from sqlalchemy import text
+
+        from app.database.db import create_session
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        with create_session() as session:
+            session.execute(
+                text(
+                    "delete from asset_tags where tag_name = 'uploaded' "
+                    "and asset_id = :id"
+                ),
+                {"id": asset_id},
+            )
+            session.commit()
+    except Exception as error:  # noqa: BLE001
+        print(f"[waxa-tools] tag cleanup skipped: {error}")
+
+
+def register_output_asset(path: str, filename: str, mime: str, *, label: str = "output") -> None:
+    """Register a generated output file in ComfyUI's asset database immediately."""
+    try:
+        from app.assets.services.ingest import register_file_in_place
+    except Exception:  # noqa: BLE001 - older ComfyUI; the next scan picks it up
+        return
+    try:
+        result = register_file_in_place(path, filename, ["output"], mime)
+    except Exception as error:  # noqa: BLE001 - never fail the request over indexing
+        print(f"[waxa-tools] {label} indexing skipped: {error}")
+        return
+    asset_id = getattr(getattr(result, "asset", None), "id", None)
+    if asset_id:
+        strip_upload_tag(str(asset_id))
+
+
+async def read_json_dict(request: web.Request) -> dict[str, Any] | None:
+    """Safely parse a JSON request body as a dict, returning None on invalid input."""
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        return None
+    return payload if isinstance(payload, dict) else None

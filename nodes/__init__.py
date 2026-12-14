@@ -17,9 +17,10 @@ summary are all driven off ``MODULES``.
 from __future__ import annotations
 
 from . import model_name  # noqa: F401  (import registers nothing on its own)
+from . import save_project_media  # noqa: F401
 
 #: Every feature module, in the order their nodes appear in the node list.
-MODULES = (model_name,)
+MODULES = (model_name, save_project_media)
 
 
 def collect() -> tuple[dict, dict]:

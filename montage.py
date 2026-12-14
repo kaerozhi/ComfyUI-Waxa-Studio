@@ -25,18 +25,24 @@ import math
 import os
 import sqlite3
 import time
+import weakref
 from typing import Any
 
 from aiohttp import web
-from PIL import Image, ImageColor, ImageDraw, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 
 _ROUTES_REGISTERED = False
+_COMPOSE_SEMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
 
 MAX_IMAGES = 9
 BASE_WIDTH = 2000  # sheet width before the height/pixel budget kicks in
 MAX_LONG_EDGE = 8192  # ceiling for the requested long edge
 MAX_HEIGHT = 5200
 MAX_CANVAS_PIXELS = 64_000_000  # ~256 MB as RGB
+MAX_GAP = 512
+MAX_BORDER = 512
 TARGET_ASPECT = 0.85  # width/height we aim for; feeds like 4:5 more than 16:9
 WIDE_ASPECT = 1.45  # beyond this a sheet starts to read as a ribbon
 AREA_WEIGHT = 0.15  # tie-break: prefer rows whose images are similar in size
@@ -56,53 +62,26 @@ FONT_CANDIDATES = (
 # ------------------------------------------------------------------ asset lookup
 
 
-def _db_path() -> str:
-    try:  # inside ComfyUI this module is imported as part of the package
-        from .assets_query import _assets_db_path
-    except ImportError:  # standalone import (tests, scripts)
-        from assets_query import _assets_db_path
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:
+        import waxa_common  # type: ignore
 
-    return _assets_db_path()
+    return waxa_common
+
+
+def _db_path() -> str:
+    return _common().assets_db_path()
 
 
 def _output_dir() -> str:
-    import folder_paths
-
-    return os.path.abspath(folder_paths.get_output_directory())
+    return _common().output_dir()
 
 
 def _asset_rows(ids: list[str]) -> dict[str, dict[str, Any]]:
     """id -> {path, name, title} for every id that still exists in the library."""
-    db_path = _db_path()
-    if not os.path.exists(db_path):
-        return {}
-    con = sqlite3.connect(
-        f"file:{db_path}?mode=ro", uri=True, timeout=15, check_same_thread=False
-    )
-    try:
-        rows: dict[str, dict[str, Any]] = {}
-        for asset_id in ids:
-            row = con.execute(
-                "select a.name, a.user_metadata, ac.path from assets a "
-                "join asset_contents ac on ac.id = a.content_id where a.id = ?",
-                (asset_id,),
-            ).fetchone()
-            if not row:
-                continue
-            metadata: dict[str, Any] = {}
-            try:
-                metadata = json.loads(row[1] or "{}") or {}
-            except (TypeError, ValueError):
-                metadata = {}
-            title = str(metadata.get("waxa_title") or "").strip()
-            rows[asset_id] = {
-                "name": str(row[0] or ""),
-                "path": str(row[2] or ""),
-                "title": title,
-            }
-        return rows
-    finally:
-        con.close()
+    return _common().asset_rows(ids)
 
 
 # ---------------------------------------------------------------------- layout
@@ -308,6 +287,30 @@ def _geometry(
     }
 
 
+def _open_for_montage(path: str) -> Image.Image:
+    with Image.open(path) as raw:
+        img = ImageOps.exif_transpose(raw)
+        if img is raw:
+            img = raw.copy()
+        else:
+            img.load()
+    if img.mode not in ("RGB", "RGBA"):
+        has_alpha = "A" in img.getbands() or (
+            img.mode == "P" and "transparency" in img.info
+        )
+        img = img.convert("RGBA" if has_alpha else "RGB")
+    return img
+
+
+def _probe_dimensions(path: str) -> tuple[int, int]:
+    with Image.open(path) as raw:
+        w, h = raw.size
+        orientation = raw.getexif().get(274, 1)
+    if orientation in (5, 6, 7, 8):
+        return h, w
+    return w, h
+
+
 def build_montage(
     items: list[dict[str, Any]],
     *,
@@ -325,28 +328,26 @@ def build_montage(
 ) -> tuple[Image.Image, list[str]]:
     """Compose the sheet. Returns the image plus notes about skipped inputs."""
     notes: list[str] = []
-    opened: list[tuple[Image.Image, str]] = []
+    valid_items: list[tuple[str, str, int, int]] = []
     for item in items:
+        path = item["path"]
         try:
-            img = Image.open(item["path"])
-            img.load()
+            w, h = _probe_dimensions(path)
         except Exception as error:  # noqa: BLE001 - one bad file must not stop the sheet
-            notes.append(f"{os.path.basename(item['path'])}: {error}")
+            notes.append(f"{os.path.basename(path)}: {error}")
             continue
-        if img.mode not in ("RGB", "RGBA"):
-            img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
-        opened.append((img, item.get("title") or ""))
-    if not opened:
+        valid_items.append((path, item.get("title") or "", max(1, w), max(1, h)))
+    if not valid_items:
         raise ValueError("没有可用的图片。")
 
-    gap = max(0, int(gap))
-    border = max(0, int(border))
+    gap = max(0, min(MAX_GAP, int(gap)))
+    border = max(0, min(MAX_BORDER, int(border)))
     long_edge = max(0, min(MAX_LONG_EDGE, int(long_edge)))
     # A sheet wider than the sources only invents soft pixels; allow a modest
     # upscale so a 3-cell row still reads, and never go past the base width.
-    widest = max(img.width for img, _ in opened)
+    widest = max(w for _, _, w, _ in valid_items)
     width = float(min(BASE_WIDTH, max(1200, int(widest * 1.5))))
-    aspects = [img.width / max(1, img.height) for img, _ in opened]
+    aspects = [w / h for _, _, w, h in valid_items]
 
     def geometry(at: float, gap_px: int) -> dict[str, Any]:
         return _geometry(
@@ -383,16 +384,25 @@ def build_montage(
 
     # The border is drawn outside the finished sheet, so it stays exactly as many
     # pixels as asked for no matter how the layout inside was scaled.
-    canvas_w = max(1, content_w + gap * 2 + border * 2)
-    canvas_h = max(
+    inner_w = max(1, content_w + gap * 2)
+    inner_h = max(
         1,
         gap * 2
         + main_h
         + sum(row_heights)
         + caption_h * len(row_heights)
-        + gap * (len(row_heights) - 1)
-        + border * 2,
+        + gap * (len(row_heights) - 1),
     )
+    canvas_w = inner_w + border * 2
+    canvas_h = inner_h + border * 2
+    if canvas_w * canvas_h > MAX_CANVAS_PIXELS:
+        # Clamp border so the final canvas never exceeds the pixel budget.
+        while border > 0 and (inner_w + border * 2) * (inner_h + border * 2) > MAX_CANVAS_PIXELS:
+            border = max(0, border // 2)
+        canvas_w = inner_w + border * 2
+        canvas_h = inner_h + border * 2
+        if canvas_w * canvas_h > MAX_CANVAS_PIXELS:
+            raise ValueError("画布尺寸超出像素上限，请减小间距或输出长边。")
 
     title_font = _font(title_font_size) if titles else None
     main_font = _font(main_font_size) if main_title else None
@@ -419,36 +429,45 @@ def build_montage(
         x = border + gap
         for position in range(size):
             index = cursor + position
-            img, title = opened[index]
+            path, title, _, _ = valid_items[index]
             if position == size - 1:
                 box_w = max(1, right_edge - x)
             else:
                 box_w = max(1, int(round(slot_aspects[index] * row_h)))
             box_h = row_h
 
-            if fit == "cover":
-                ratio = max(box_w / img.width, box_h / img.height)
-            else:
-                ratio = min(box_w / img.width, box_h / img.height)
-            new_w = max(1, int(round(img.width * ratio)))
-            new_h = max(1, int(round(img.height * ratio)))
-            resized = img.resize((new_w, new_h), Image.LANCZOS)
-            offset_x = x + (box_w - new_w) // 2
-            offset_y = y + (box_h - new_h) // 2
-            if fit == "cover":
-                left = max(0, (new_w - box_w) // 2)
-                top = max(0, (new_h - box_h) // 2)
-                resized = resized.crop((left, top, left + box_w, top + box_h))
-                offset_x, offset_y = x, y
-            if mode_name == "RGBA" and resized.mode != "RGBA":
-                resized = resized.convert("RGBA")
-            if mode_name == "RGB" and resized.mode == "RGBA":
-                resized = resized.convert("RGB")
-            sheet.paste(
-                resized,
-                (offset_x, offset_y),
-                resized if resized.mode == "RGBA" else None,
-            )
+            img = _open_for_montage(path)
+            try:
+                if fit == "cover":
+                    ratio = max(box_w / img.width, box_h / img.height)
+                else:
+                    ratio = min(box_w / img.width, box_h / img.height)
+                new_w = max(1, int(round(img.width * ratio)))
+                new_h = max(1, int(round(img.height * ratio)))
+                resized = img.resize((new_w, new_h), Image.LANCZOS)
+            finally:
+                img.close()
+            try:
+                offset_x = x + (box_w - new_w) // 2
+                offset_y = y + (box_h - new_h) // 2
+                if fit == "cover":
+                    left = max(0, (new_w - box_w) // 2)
+                    top = max(0, (new_h - box_h) // 2)
+                    cropped = resized.crop((left, top, left + box_w, top + box_h))
+                    resized.close()
+                    resized = cropped
+                    offset_x, offset_y = x, y
+                if mode_name == "RGBA" and resized.mode != "RGBA":
+                    converted = resized.convert("RGBA")
+                    resized.close()
+                    resized = converted
+                sheet.paste(
+                    resized,
+                    (offset_x, offset_y),
+                    resized if resized.mode == "RGBA" else None,
+                )
+            finally:
+                resized.close()
 
             if titles and caption_h and title_font is not None:
                 text = _elide(draw, title, title_font, box_w - 8)
@@ -470,17 +489,16 @@ def build_montage(
 
 
 def _save(sheet: Image.Image) -> dict[str, Any]:
-    out_dir = os.path.join(_output_dir(), OUTPUT_SUBDIR)
-    os.makedirs(out_dir, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    name = f"montage_{stamp}.png"
-    path = os.path.join(out_dir, name)
-    suffix = 1
-    while os.path.exists(path):
-        suffix += 1
-        name = f"montage_{stamp}_{suffix}.png"
-        path = os.path.join(out_dir, name)
-    sheet.save(path, "PNG")
+    path, name = _common().unique_output_path(OUTPUT_SUBDIR, "montage", "png")
+    try:
+        sheet.save(path, "PNG")
+    except Exception:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        raise
     return {
         "path": path,
         "filename": name,
@@ -492,54 +510,56 @@ def _save(sheet: Image.Image) -> dict[str, Any]:
 
 def _register(saved: dict[str, Any]) -> None:
     """Make the new sheet show up without waiting for a full library scan."""
-    try:
-        from app.assets.services.ingest import register_file_in_place
-    except Exception:  # noqa: BLE001 - older ComfyUI; the next scan picks it up
-        return
-    try:
-        result = register_file_in_place(
-            saved["path"], saved["filename"], ["output"], "image/png"
-        )
-    except Exception as error:  # noqa: BLE001 - never fail the request over indexing
-        print(f"[waxa-tools] montage indexing skipped: {error}")
-        return
-    asset_id = getattr(getattr(result, "asset", None), "id", None)
-    if asset_id:
-        _strip_upload_tag(str(asset_id))
+    _common().register_output_asset(
+        saved["path"], saved["filename"], "image/png", label="montage"
+    )
 
 
 def _strip_upload_tag(asset_id: str) -> None:
     """``register_file_in_place`` is for uploads; a montage is an output."""
-    try:
-        from sqlalchemy import text
-
-        from app.database.db import create_session
-    except Exception:  # noqa: BLE001
-        return
-    try:
-        with create_session() as session:
-            session.execute(
-                text(
-                    "delete from asset_tags where tag_name = 'uploaded' "
-                    "and asset_id = :id"
-                ),
-                {"id": asset_id},
-            )
-            session.commit()
-    except Exception as error:  # noqa: BLE001
-        print(f"[waxa-tools] montage tag cleanup skipped: {error}")
+    _common().strip_upload_tag(asset_id)
 
 
 # ----------------------------------------------------------------------- routes
 
 
+def _compose_sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _COMPOSE_SEMS.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(2)
+        _COMPOSE_SEMS[loop] = sem
+    return sem
+
+
+def _collect_items(ids: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    rows = _asset_rows(ids)
+    items = []
+    skipped = []
+    for asset_id in ids:
+        row = rows.get(asset_id)
+        if not row or not row["path"] or not os.path.isfile(row["path"]):
+            skipped.append(asset_id)
+            continue
+        if os.path.splitext(row["path"])[1].lower() not in IMAGE_EXTENSIONS:
+            skipped.append(asset_id)
+            continue
+        items.append(row)
+    return items, skipped
+
+
 async def compose(request: web.Request) -> web.Response:
     try:
         payload = await request.json()
-    except ValueError:
+    except Exception:  # noqa: BLE001 - ContentTypeError / ValueError
+        return web.json_response({"error": "invalid_json"}, status=400)
+    if not isinstance(payload, dict):
         return web.json_response({"error": "invalid_json"}, status=400)
 
-    ids = [str(value) for value in (payload.get("ids") or []) if value]
+    raw_ids = payload.get("ids") or []
+    if not isinstance(raw_ids, list):
+        return web.json_response({"error": "invalid_ids"}, status=400)
+    ids = [str(value) for value in raw_ids if value]
     if len(ids) < 2:
         return web.json_response(
             {"error": "need_two", "message": "至少要选择两张图片。"}, status=400
@@ -553,57 +573,54 @@ async def compose(request: web.Request) -> web.Response:
             status=400,
         )
 
-    rows = _asset_rows(ids)
-    items = []
-    skipped = []
-    for asset_id in ids:
-        row = rows.get(asset_id)
-        if not row or not row["path"] or not os.path.isfile(row["path"]):
-            skipped.append(asset_id)
-            continue
-        if os.path.splitext(row["path"])[1].lower() not in IMAGE_EXTENSIONS:
-            skipped.append(asset_id)
-            continue
-        items.append(row)
+    items, skipped = await asyncio.to_thread(_collect_items, ids)
     if not items:
         return web.json_response(
             {"error": "no_images", "message": "选中的资产里没有可用的图片。"},
             status=400,
         )
 
-    layout = payload.get("layout") or {}
+    layout = payload.get("layout") if payload.get("layout") is not None else {}
+    if not isinstance(layout, dict):
+        return web.json_response({"error": "bad_input", "message": "layout 必须是对象。"}, status=400)
     try:
-        sheet, notes = await asyncio.to_thread(
-            build_montage,
-            items,
-            mode=str(layout.get("mode") or "auto"),
-            rows=int(layout.get("rows") or 0),
-            cols=int(layout.get("cols") or 0),
-            gap=int(payload.get("gap") or 0),
-            border=int(payload.get("border") or 0),
-            long_edge=int(payload.get("long_edge") or 0),
-            background=str(payload.get("background") or "#ffffff"),
-            transparent=bool(payload.get("transparent")),
-            fit="cover" if payload.get("fit") == "cover" else "contain",
-            titles=bool(payload.get("titles")),
-            main_title=str(payload.get("main_title") or "").strip(),
-        )
-    except ValueError as error:
+        kwargs = {
+            "mode": str(layout.get("mode") or "auto"),
+            "rows": int(layout.get("rows") or 0),
+            "cols": int(layout.get("cols") or 0),
+            "gap": int(payload.get("gap") or 0),
+            "border": int(payload.get("border") or 0),
+            "long_edge": int(payload.get("long_edge") or 0),
+            "background": str(payload.get("background") or "#ffffff"),
+            "transparent": bool(payload.get("transparent")),
+            "fit": "cover" if payload.get("fit") == "cover" else "contain",
+            "titles": bool(payload.get("titles")),
+            "main_title": str(payload.get("main_title") or "").strip(),
+        }
+    except (TypeError, ValueError) as error:
         return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
-    except Exception as error:  # noqa: BLE001 - HTTP boundary
-        import traceback
 
-        traceback.print_exc()
-        return web.json_response(
-            {"error": "internal_error", "message": f"拼接失败：{error}"}, status=500
-        )
+    async with _compose_sem():
+        try:
+            sheet, notes = await asyncio.to_thread(build_montage, items, **kwargs)
+        except ValueError as error:
+            return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
+        except Exception as error:  # noqa: BLE001 - HTTP boundary
+            import traceback
 
-    try:
-        saved = await asyncio.to_thread(_save, sheet)
-    except Exception as error:  # noqa: BLE001 - HTTP boundary
-        return web.json_response(
-            {"error": "write_failed", "message": f"写入文件失败：{error}"}, status=500
-        )
+            traceback.print_exc()
+            return web.json_response(
+                {"error": "internal_error", "message": f"拼接失败：{error}"}, status=500
+            )
+
+        try:
+            saved = await asyncio.to_thread(_save, sheet)
+        except Exception as error:  # noqa: BLE001 - HTTP boundary
+            return web.json_response(
+                {"error": "write_failed", "message": f"写入文件失败：{error}"}, status=500
+            )
+        finally:
+            sheet.close()
     await asyncio.to_thread(_register, saved)
 
     return web.json_response(

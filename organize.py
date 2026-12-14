@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -26,8 +27,9 @@ from aiohttp import web
 from .assets_query import read_generation_meta
 
 _ROUTES_REGISTERED = False
-_AUTO_TASK_STARTED = False
+_AUTO_TASK: asyncio.Task[None] | None = None
 _LAST_SEED = 0.0
+_ORGANIZE_LOCK = threading.Lock()
 
 CONFIG_FILENAME = "waxa_organize.json"
 AUTO_INTERVAL_SECONDS = 5 * 60
@@ -418,6 +420,11 @@ def _organize_file(
 
 
 def _scan_blocking(config: dict[str, Any], limit: int = 200, dry_run: bool = False) -> dict[str, Any]:
+    with _ORGANIZE_LOCK:
+        return _scan_blocking_locked(config, limit=limit, dry_run=dry_run)
+
+
+def _scan_blocking_locked(config: dict[str, Any], limit: int = 200, dry_run: bool = False) -> dict[str, Any]:
     root = os.path.abspath(_output_dir())
     min_age = float(config.get("min_age_minutes") or 0) * 60
     cutoff = time.time() - min_age
@@ -431,7 +438,12 @@ def _scan_blocking(config: dict[str, Any], limit: int = 200, dry_run: bool = Fal
         if _is_protected(base, config.get("protected") or []):
             dirs[:] = []
             continue
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        is_root = os.path.normcase(os.path.abspath(base)) == os.path.normcase(root)
+        dirs[:] = [
+            d
+            for d in dirs
+            if not d.startswith(".") and not (is_root and d in OWN_OUTPUT_DIRS)
+        ]
         for name in files:
             if os.path.splitext(name)[1].lower() not in MEDIA_EXTENSIONS:
                 continue
@@ -443,14 +455,13 @@ def _scan_blocking(config: dict[str, Any], limit: int = 200, dry_run: bool = Fal
             visited += 1
             if mtime <= cutoff:
                 candidates.append((mtime, path))
-        # No hard cap on the walk: the move batch is already limited by
-        # ``limit``, and an early break depended on os.walk order and could
-        # silently skip older files in later directories.
     candidates.sort(reverse=True)
     moves: list[dict[str, Any]] = []
     skipped = 0
     reserved: set[str] = set()
-    for _, path in candidates[:limit]:
+    for _, path in candidates:
+        if len(moves) >= limit:
+            break
         try:
             result = _organize_file(path, config, dry_run=dry_run, reserved=reserved)
         except OSError:
@@ -591,10 +602,22 @@ async def save_config(request: web.Request) -> web.Response:
     return web.json_response(config, headers={"Cache-Control": "no-store"})
 
 
-async def preview(request: web.Request) -> web.Response:
+def _organize_one_locked(path: str, config: dict[str, Any], dry_run: bool) -> dict[str, Any]:
+    with _ORGANIZE_LOCK:
+        return _organize_file(path, config, dry_run=dry_run)
+
+
+async def _read_json_dict(request: web.Request) -> dict[str, Any] | None:
     try:
         payload = await request.json()
-    except ValueError:
+    except Exception:  # noqa: BLE001
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+async def preview(request: web.Request) -> web.Response:
+    payload = await _read_json_dict(request)
+    if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
     subfolder = str(payload.get("subfolder") or "")
     filename = str(payload.get("filename") or "")
@@ -603,14 +626,13 @@ async def preview(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid_path"}, status=400)
     if not os.path.isfile(path):
         return web.json_response({"error": "file_not_found"}, status=404)
-    result = await asyncio.to_thread(_organize_file, path, _load_config(), True)
+    result = await asyncio.to_thread(_organize_one_locked, path, _load_config(), True)
     return web.json_response(result)
 
 
 async def run_now(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
+    payload = await _read_json_dict(request)
+    if payload is None:
         payload = {}
     dry_run = bool(payload.get("dry_run"))
     limit = 200
@@ -624,9 +646,8 @@ async def run_now(request: web.Request) -> web.Response:
 
 async def organize_one(request: web.Request) -> web.Response:
     """Organise a single already-saved output file (used by the executed hook)."""
-    try:
-        payload = await request.json()
-    except ValueError:
+    payload = await _read_json_dict(request)
+    if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
     config = _load_config()
     if not config["enabled"]:
@@ -640,7 +661,7 @@ async def organize_one(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid_path"}, status=400)
     if not os.path.isfile(path):
         return web.json_response({"error": "file_not_found"}, status=404)
-    result = await asyncio.to_thread(_organize_file, path, config, False)
+    result = await asyncio.to_thread(_organize_one_locked, path, config, False)
     return web.json_response(result)
 
 
@@ -664,7 +685,7 @@ async def _auto_loop() -> None:
 
 
 def register_routes() -> None:
-    global _ROUTES_REGISTERED, _AUTO_TASK_STARTED
+    global _ROUTES_REGISTERED, _AUTO_TASK
     if _ROUTES_REGISTERED or os.environ.get("WAXA_DISABLE_ROUTES") == "1":
         return
     try:
@@ -683,10 +704,9 @@ def register_routes() -> None:
     routes.post("/waxa/organize/file")(organize_one)
     _ROUTES_REGISTERED = True
     loop = getattr(instance, "loop", None)
-    if loop is not None and not _AUTO_TASK_STARTED:
+    if loop is not None and (_AUTO_TASK is None or _AUTO_TASK.done()):
         try:
-            loop.create_task(_auto_loop())
-            _AUTO_TASK_STARTED = True
+            _AUTO_TASK = loop.create_task(_auto_loop())
         except Exception as error:  # noqa: BLE001 - manual buttons still work
             print(f"[waxa-tools] auto-organise loop not started: {error}")
 

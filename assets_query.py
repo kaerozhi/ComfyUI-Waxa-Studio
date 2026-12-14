@@ -120,17 +120,21 @@ def _prefix_variants(prefix: str) -> list[str]:
     """Return the prefix in both Windows and POSIX separator shapes.
 
     ComfyUI normally stores native paths, but manually imported assets or a
-    restored database may use forward slashes. A single string range would
-    silently miss those rows, so every prefix is matched with both shapes.
+    restored database may use forward slashes or different drive-letter case.
     """
     if not prefix:
         return []
-    variants = {prefix}
-    if os.sep == "\\":
-        variants.add(prefix.replace("\\", "/"))
-    else:
-        variants.add(prefix.replace("/", "\\"))
-    return list(variants)
+    bases = {prefix}
+    if os.sep == "\\" and len(prefix) >= 2 and prefix[1] == ":":
+        bases.add(prefix[0].lower() + prefix[1:])
+        bases.add(prefix[0].upper() + prefix[1:])
+    variants = set(bases)
+    for item in bases:
+        if os.sep == "\\":
+            variants.add(item.replace("\\", "/"))
+        else:
+            variants.add(item.replace("/", "\\"))
+    return sorted(variants)
 
 
 def _escape_like(value: str) -> str:
@@ -200,6 +204,18 @@ def _day_bounds_ns(value: str | None, *, end: bool) -> int | None:
     return int(datetime.combine(parsed, moment).timestamp() * 1_000_000_000)
 
 
+def _output_only() -> bool:
+    try:
+        try:
+            from .publish_targets import output_only
+        except ImportError:
+            from publish_targets import output_only
+
+        return bool(output_only())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _hidden_folders() -> list[str]:
     """Folders the user chose to keep out of the browser (Lora previews, etc.).
 
@@ -227,15 +243,19 @@ def _hidden_clauses() -> tuple[list[str], list[Any]]:
             continue
         # Both separator shapes: the DB holds native Windows paths, while the
         # setting itself is always written with slashes.
-        windows = folder.replace("/", "\\")
-        clauses.append("(ac.path not like ? and ac.path not like ?)")
-        params.extend([f"%\\{windows}\\%", f"%/{folder}/%"])
+        windows = _escape_like(folder.replace("/", "\\"))
+        posix = _escape_like(folder)
+        clauses.append("(ac.path not like ? escape '\\' and ac.path not like ? escape '\\')")
+        params.extend([f"%\\{windows}\\%", f"%/{posix}/%"])
     return clauses, params
 
 
 def _has_user_meta(raw: Any) -> bool:
     text = (raw or "").strip() if isinstance(raw, str) else ""
     return bool(text) and text not in {"{}", "null"}
+
+
+_DUPE_CALC_LOCK = threading.Lock()
 
 
 def _duplicate_groups() -> list[dict[str, Any]]:
@@ -260,6 +280,17 @@ def _duplicate_groups() -> list[dict[str, Any]]:
         cached = dict(_DUPE_CACHE)
     if cached["db"] == db_path and now - cached["at"] < _DUPE_TTL:
         return cached["groups"]
+
+    with _DUPE_CALC_LOCK:
+        now = time.time()
+        with _DUPE_LOCK:
+            cached = dict(_DUPE_CACHE)
+        if cached["db"] == db_path and now - cached["at"] < _DUPE_TTL:
+            return cached["groups"]
+        return _compute_duplicate_groups(db_path, cached)
+
+
+def _compute_duplicate_groups(db_path: str, cached: dict[str, Any]) -> list[dict[str, Any]]:
 
     groups: list[dict[str, Any]] = []
     try:
@@ -286,12 +317,18 @@ def _duplicate_groups() -> list[dict[str, Any]]:
                 if row[0]
             )
             if paths:
-                rows = con.execute(
-                    "select a.id, ac.path, a.created_at, a.user_metadata from assets a "
-                    "join asset_contents ac on ac.id = a.content_id "
-                    f"where lower(ac.path) in ({','.join('?' * len(paths))})",
-                    list(paths),
-                ).fetchall()
+                rows = []
+                path_list = list(paths)
+                for offset in range(0, len(path_list), 500):
+                    chunk = path_list[offset : offset + 500]
+                    rows.extend(
+                        con.execute(
+                            "select a.id, ac.path, a.created_at, a.user_metadata from assets a "
+                            "join asset_contents ac on ac.id = a.content_id "
+                            f"where lower(ac.path) in ({','.join('?' * len(chunk))})",
+                            chunk,
+                        ).fetchall()
+                    )
                 by_path: dict[str, list[tuple[Any, ...]]] = {}
                 for row in rows:
                     by_path.setdefault((row[1] or "").lower(), []).append(row)
@@ -323,7 +360,7 @@ def _duplicate_groups() -> list[dict[str, Any]]:
         return cached["groups"] if cached["db"] == db_path else []
 
     with _DUPE_LOCK:
-        _DUPE_CACHE.update({"at": now, "groups": groups, "db": db_path, "ids": []})
+        _DUPE_CACHE.update({"at": time.time(), "groups": groups, "db": db_path, "ids": []})
     return groups
 
 
@@ -612,10 +649,16 @@ def _batches_sync(min_size: int = 2, since: str | None = None, limit: int = 4000
 async def asset_batches(request: web.Request) -> web.Response:
     query = request.query
     try:
-        report = _batches_sync(
-            min_size=query.get("min") or 2,
+        min_size = int(query.get("min") or 2)
+        limit = int(query.get("limit") or 4000)
+    except ValueError:
+        return web.json_response({"error": "invalid_query"}, status=400)
+    try:
+        report = await asyncio.to_thread(
+            _batches_sync,
+            min_size=min_size,
             since=query.get("since") or None,
-            limit=query.get("limit") or 4000,
+            limit=limit,
         )
     except sqlite3.Error as error:
         return web.json_response({"error": str(error)}, status=500)
@@ -649,8 +692,12 @@ def _build_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
         chosen = [prefixes[source]]
     elif source == "all":
         chosen = []
-    else:  # media: everything except model files
-        chosen = [prefixes[name] for name in ("output", "input", "temp")]
+    else:  # media: everything except model files (or only output when output_only is enabled)
+        chosen = (
+            [prefixes["output"]]
+            if _output_only()
+            else [prefixes[name] for name in ("output", "input", "temp")]
+        )
     if chosen:
         clauses = []
         for prefix in chosen:
@@ -894,11 +941,11 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
         # filter on top, SQLite stops pushing the limit into the sort and the
         # same page goes from 40 ms to a full second.
         sql = f"""
-            select a.id, a.name, a.mime_type, a.created_at, a.user_metadata,
+            select a.id, a.name, a.mime_type, a.created_at, a.user_metadata, a.job_id,
                    a.system_metadata is not null as has_meta,
                    ac.path, ac.size_bytes, ac.mtime_ns,
                    {"f.has_workflow, f.has_prompt," if has_index else ""}
-                   (select group_concat(t.tag_name, ',')
+                   (select group_concat(t.tag_name, char(31))
                       from asset_tags t where t.asset_id = a.id) as tag_list
               from assets a
               join asset_contents ac on ac.id = a.content_id
@@ -924,7 +971,9 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     finally:
         con.close()
 
-    items = [_row_to_item(row, has_index) for row in rows]
+    job_ids = [str(row["job_id"]) for row in rows if "job_id" in row.keys() and row["job_id"]]
+    durations = _job_durations_map(job_ids)
+    items = [_row_to_item(row, has_index, durations) for row in rows]
     return {
         "assets": items,
         "has_more": has_more,
@@ -933,7 +982,104 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     }
 
 
-def _row_to_item(row: sqlite3.Row, has_index: bool) -> dict[str, Any]:
+def _extract_history_duration(entry: Any) -> float | None:
+    if not isinstance(entry, dict):
+        return None
+    status = entry.get("status")
+    if not isinstance(status, dict):
+        return None
+    start_ms = None
+    end_ms = None
+    for msg in status.get("messages") or []:
+        if not (isinstance(msg, (list, tuple)) and len(msg) >= 2 and isinstance(msg[1], dict)):
+            continue
+        kind, data = msg[0], msg[1]
+        ts = data.get("timestamp")
+        if ts is None:
+            continue
+        if kind == "execution_start":
+            start_ms = float(ts)
+        elif kind in ("execution_success", "execution_error", "execution_interrupted"):
+            end_ms = float(ts)
+    if start_ms is not None and end_ms is not None and end_ms >= start_ms:
+        return round((end_ms - start_ms) / 1000.0, 2)
+    return None
+
+
+def _job_durations_map(job_ids: list[str]) -> dict[str, float]:
+    """Resolve generation durations (seconds) from ComfyUI queue history and local cache."""
+    unique = list(dict.fromkeys(str(j) for j in job_ids if j))
+    if not unique:
+        return {}
+    out: dict[str, float] = {}
+    index_path = _index_path()
+    missing: list[str] = []
+
+    if os.path.exists(index_path):
+        try:
+            con = sqlite3.connect(index_path, timeout=5)
+            try:
+                has_table = con.execute(
+                    "select count(*) from sqlite_master where type='table' and name='job_durations'"
+                ).fetchone()[0]
+                if has_table:
+                    for offset in range(0, len(unique), 500):
+                        chunk = unique[offset : offset + 500]
+                        ph = ",".join("?" * len(chunk))
+                        for jid, dur in con.execute(
+                            f"select job_id, duration_sec from job_durations where job_id in ({ph})",
+                            chunk,
+                        ):
+                            out[str(jid)] = float(dur)
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+
+    missing = [j for j in unique if j not in out]
+    if not missing:
+        return out
+
+    found_new: dict[str, float] = {}
+    try:
+        from server import PromptServer
+
+        instance = getattr(PromptServer, "instance", None)
+        queue = getattr(instance, "prompt_queue", None) if instance else None
+        if queue is not None:
+            history = queue.get_history()
+            for jid in missing:
+                dur = _extract_history_duration(history.get(jid))
+                if dur is not None and dur >= 0:
+                    found_new[jid] = dur
+                    out[jid] = dur
+    except Exception:  # noqa: BLE001
+        pass
+
+    if found_new:
+        try:
+            os.makedirs(os.path.dirname(index_path), exist_ok=True)
+            con = sqlite3.connect(index_path, timeout=10)
+            try:
+                con.execute(
+                    "create table if not exists job_durations "
+                    "(job_id text primary key, duration_sec real not null)"
+                )
+                con.executemany(
+                    "insert or replace into job_durations (job_id, duration_sec) values (?, ?)",
+                    list(found_new.items()),
+                )
+                con.commit()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+    return out
+
+
+def _row_to_item(
+    row: sqlite3.Row, has_index: bool, durations: dict[str, float] | None = None
+) -> dict[str, Any]:
     keys = row.keys()
     metadata = {}
     try:
@@ -946,7 +1092,7 @@ def _row_to_item(row: sqlite3.Row, has_index: bool) -> dict[str, Any]:
     except (TypeError, ValueError):
         rating = 0
 
-    tags = [tag for tag in (row["tag_list"] or "").split(",") if tag]
+    tags = [tag for tag in (row["tag_list"] or "").split("\x1f") if tag]
     path = row["path"] or ""
     mime = row["mime_type"] or ""
     preview = _preview_url(row["id"], path, mime)
@@ -973,6 +1119,10 @@ def _row_to_item(row: sqlite3.Row, has_index: bool) -> dict[str, Any]:
     if has_index and "has_workflow" in keys:
         item["has_workflow"] = bool(row["has_workflow"])
         item["has_prompt"] = bool(row["has_prompt"])
+    if "job_id" in keys and row["job_id"]:
+        dur = (durations or {}).get(str(row["job_id"]))
+        if dur is not None:
+            item["gen_duration"] = dur
     return item
 
 
@@ -1742,11 +1892,13 @@ def _meta_sync(asset_id: str, light: bool = False) -> dict[str, Any] | None:
     if not asset_id:
         return None
     db_path = _assets_db_path()
+    if not os.path.exists(db_path):
+        return None
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
     con.row_factory = sqlite3.Row
     try:
         row = con.execute(
-            "select a.name, a.mime_type, ac.path "
+            "select a.name, a.mime_type, a.job_id, ac.path "
             "from assets a join asset_contents ac on ac.id = a.content_id "
             "where a.id = ?",
             (asset_id,),
@@ -1766,10 +1918,24 @@ def _meta_sync(asset_id: str, light: bool = False) -> dict[str, Any] | None:
         kind = "audio"
     else:
         kind = "image"
+    job_id = str(row["job_id"] or "")
+    gen_dur = _job_durations_map([job_id]).get(job_id) if job_id else None
+    try:
+        try:
+            from . import studio_db
+        except ImportError:
+            import studio_db  # type: ignore
+
+        projects = studio_db.projects_for_asset(asset_id)
+    except Exception:  # noqa: BLE001
+        projects = []
+
     result: dict[str, Any] = {
         "id": asset_id,
         "name": row["name"],
         "kind": kind,
+        "gen_duration": gen_dur,
+        "projects": projects,
         **read_generation_meta(path),
     }
     # A workflow graph is easily hundreds of kilobytes, and the lightbox asks for
@@ -1815,16 +1981,18 @@ def _folders_sync(root_name: str, rel_path: str, include_hidden: bool = False) -
     except OSError:
         return {"error": "not_found", "root": name, "path": rel, "folders": []}
 
+    hidden_norm = {item.replace("\\", "/").strip("/").lower() for item in hidden if item}
     for entry in entries:
         try:
             if entry.is_dir():
                 folder_path = f"{rel}/{entry.name}".strip("/")
+                folder_norm = folder_path.replace("\\", "/").lower()
                 if not include_hidden:
                     if entry.name.startswith("."):
                         continue
                     if any(
-                        folder_path == item or folder_path.startswith(item + "/")
-                        for item in hidden
+                        folder_norm == item or folder_norm.startswith(item + "/")
+                        for item in hidden_norm
                     ):
                         continue
                 direct = 0
@@ -1904,6 +2072,7 @@ def _index_status() -> dict[str, Any]:
 
 
 def _build_index_blocking() -> None:
+    index: sqlite3.Connection | None = None
     try:
         from PIL import Image
 
@@ -1933,7 +2102,7 @@ def _build_index_blocking() -> None:
         try:
             rows = source.execute(
                 """
-                select a.content_id, ac.path, ac.mtime_ns
+                select distinct a.content_id, ac.path, ac.mtime_ns
                   from assets a
                   join asset_contents ac on ac.id = a.content_id
                  where ac.is_missing = 0
@@ -1985,6 +2154,7 @@ def _build_index_blocking() -> None:
                 "insert or replace into flags values (?, ?, ?, ?, ?, ?)",
                 (content_id, path, mtime_ns, has_workflow, has_prompt, time.time()),
             )
+            known[content_id] = mtime_ns
             scanned += 1
             workflows += has_workflow
             prompts += has_prompt
@@ -1996,7 +2166,6 @@ def _build_index_blocking() -> None:
         totals = index.execute(
             "select coalesce(sum(has_workflow),0), coalesce(sum(has_prompt),0) from flags"
         ).fetchone()
-        index.close()
         _set_index_state(
             state="done",
             scanned=scanned,
@@ -2006,6 +2175,12 @@ def _build_index_blocking() -> None:
         )
     except Exception as error:  # noqa: BLE001 - surfaced through the status route
         _set_index_state(state="error", error=str(error), finished_at=time.time())
+    finally:
+        if index is not None:
+            try:
+                index.close()
+            except sqlite3.Error:
+                pass
 
 
 def _start_index() -> bool:
@@ -2067,14 +2242,48 @@ async def asset_stats(_request: web.Request) -> web.Response:
 
 async def index_start(_request: web.Request) -> web.Response:
     started = _start_index()
+    status = await asyncio.to_thread(_index_status)
     return web.json_response(
-        {"started": started, "status": _index_status()},
+        {"started": started, "status": status},
         status=202 if started else 409,
     )
 
 
 async def index_status(_request: web.Request) -> web.Response:
-    return web.json_response(_index_status(), headers={"Cache-Control": "no-store"})
+    status = await asyncio.to_thread(_index_status)
+    return web.json_response(status, headers={"Cache-Control": "no-store"})
+
+
+def _durations_for_asset_ids(ids: list[str]) -> dict[str, float]:
+    clean = [str(i).strip() for i in ids if str(i or "").strip()][:200]
+    if not clean:
+        return {}
+    db_path = _assets_db_path()
+    if not os.path.exists(db_path):
+        return {}
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    try:
+        ph = ",".join("?" * len(clean))
+        rows = con.execute(
+            f"select id, job_id from assets where id in ({ph}) and job_id is not null",
+            clean,
+        ).fetchall()
+    finally:
+        con.close()
+    job_ids = [str(r[1]) for r in rows if r[1]]
+    dmap = _job_durations_map(job_ids)
+    return {
+        str(r[0]): dmap[str(r[1])]
+        for r in rows
+        if r[1] and str(r[1]) in dmap
+    }
+
+
+async def asset_durations(request: web.Request) -> web.Response:
+    raw = request.query.get("ids") or ""
+    ids = [part.strip() for part in raw.split(",") if part.strip()]
+    data = await asyncio.to_thread(_durations_for_asset_ids, ids)
+    return web.json_response({"durations": data}, headers={"Cache-Control": "no-store"})
 
 
 async def asset_meta(request: web.Request) -> web.Response:
@@ -2106,12 +2315,14 @@ async def asset_tags(request: web.Request) -> web.Response:
 async def asset_delete(request: web.Request) -> web.Response:
     try:
         payload = await request.json()
-    except ValueError:
+    except Exception:  # noqa: BLE001
         return web.json_response({"error": "invalid_json"}, status=400)
-    asset_id = str((payload or {}).get("id") or "")
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    asset_id = str(payload.get("id") or "")
     if not asset_id:
         return web.json_response({"error": "id_required"}, status=400)
-    delete_file = bool((payload or {}).get("delete_file"))
+    delete_file = bool(payload.get("delete_file"))
     try:
         result = await asyncio.to_thread(_delete_sync, asset_id, delete_file)
     except Exception as error:  # noqa: BLE001 - report, never 500 the loop
@@ -2185,6 +2396,22 @@ async def asset_download(request: web.Request) -> web.Response:
 
 
 async def asset_versions(request: web.Request) -> web.Response:
+    """One asset's version strip, or many at once with ``ids=a,b,c``.
+
+    The project editor needs a strip for every clip it draws; asking 57 times
+    costs more in latency than the lookups themselves.
+    """
+    batch = request.query.get("ids") or ""
+    if batch:
+        wanted = [text.strip() for text in batch.split(",") if text.strip()][:200]
+        out: dict[str, Any] = {}
+        for asset_id in wanted:
+            try:
+                out[asset_id] = await asyncio.to_thread(_versions_sync, asset_id)
+            except Exception:  # noqa: BLE001 - one bad id must not sink the strip
+                out[asset_id] = {"set": None, "versions": []}
+        return web.json_response({"versions": out}, headers={"Cache-Control": "no-store"})
+
     asset_id = request.query.get("id") or ""
     if not asset_id:
         return web.json_response({"error": "id_required"}, status=400)
@@ -2230,7 +2457,7 @@ STANDALONE_PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Waxa 资产管理器</title>
+<title>Waxa 管理器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235b9dff' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='1.5' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3C/svg%3E">
 <style>
     html, body { height: 100%; }
@@ -2247,7 +2474,7 @@ STANDALONE_PAGE = """<!doctype html>
 </style>
 </head>
 <body>
-<script type="module" src="/waxa/static/waxa_assets_page_v026.js"></script>
+<script type="module" src="/waxa/static/waxa_assets_page_v026.js?v=0.6.14"></script>
 </body>
 </html>
 """
@@ -2319,6 +2546,7 @@ def register_routes() -> None:
     routes.post("/waxa/assets/index")(index_start)
     routes.get("/waxa/assets/index/status")(index_status)
     routes.get("/waxa/assets/meta")(asset_meta)
+    routes.get("/waxa/assets/durations")(asset_durations)
     routes.get("/waxa/assets/tags")(asset_tags)
     routes.post("/waxa/assets/delete")(asset_delete)
     routes.post("/waxa/assets/move")(asset_move)

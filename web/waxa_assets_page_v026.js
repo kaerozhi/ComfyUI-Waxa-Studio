@@ -10,7 +10,7 @@
 if (/\/waxa\/assets\/?$/.test(window.location.pathname)) {
     window.__WAXA_STANDALONE__ = true;
 
-    const assets = await import("./waxa_assets_v026.js");
+    const assets = await import("./waxa_assets_v026.js?v=0.6.14");
 
     // Publishing hangs off the manager's context menu through
     // window.waxaCivitai; outside the extension host it needs its stylesheet
@@ -18,9 +18,9 @@ if (/\/waxa\/assets\/?$/.test(window.location.pathname)) {
     try {
         const stylesheet = document.createElement("link");
         stylesheet.rel = "stylesheet";
-        stylesheet.href = new URL("./civitai_v025.css", import.meta.url).href;
+        stylesheet.href = new URL("./civitai_v025.css?v=0.6.14", import.meta.url).href;
         document.head.append(stylesheet);
-        await import("./civitai_publish_v025.js");
+        await import("./civitai_publish_v025.js?v=0.6.14");
     } catch (error) {
         console.warn("[waxa-assets] Civitai publish unavailable:", error);
     }

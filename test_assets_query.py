@@ -701,5 +701,35 @@ class BatchGroupTests(unittest.TestCase):
         self.assertEqual(assets_query._batches_sync(min_size=2)["groups_count"], 0)
 
 
+class VersionsRouteTests(unittest.TestCase):
+    """The project editor asks for a whole episode's strips in one request."""
+
+    def test_batch_answers_one_strip_per_id(self):
+        import asyncio
+        import json
+
+        fake = types.SimpleNamespace(query={"ids": "asset-a,asset-b,,asset-c"})
+        response = asyncio.run(assets_query.asset_versions(fake))
+        payload = json.loads(response.text)
+        self.assertEqual(sorted(payload["versions"]), ["asset-a", "asset-b", "asset-c"])
+        for strip in payload["versions"].values():
+            self.assertIn("versions", strip)
+
+    def test_single_id_keeps_the_old_shape(self):
+        import asyncio
+        import json
+
+        fake = types.SimpleNamespace(query={"id": "asset-a"})
+        payload = json.loads(asyncio.run(assets_query.asset_versions(fake)).text)
+        self.assertNotIn("versions", payload.get("versions", {}) or {})
+        self.assertIn("set", payload)
+
+    def test_no_parameter_is_still_a_400(self):
+        import asyncio
+
+        fake = types.SimpleNamespace(query={})
+        self.assertEqual(asyncio.run(assets_query.asset_versions(fake)).status, 400)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

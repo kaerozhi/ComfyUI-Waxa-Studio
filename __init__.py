@@ -13,7 +13,7 @@ NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS = collect()
 WEB_DIRECTORY = "./web"
 
 #: Read by ComfyUI Manager and the node list header.
-__version__ = "0.6.13"
+__version__ = "0.6.14"
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
@@ -72,3 +72,10 @@ try:
     from . import projects  # noqa: F401  (import registers the HTTP routes)
 except Exception as error:  # noqa: BLE001 - pack-level guard
     print(f"[waxa-tools] Project routes unavailable: {error}")
+
+# Poster frames for the storyboard: one still per clip instead of one video
+# element per clip.
+try:
+    from . import thumbs  # noqa: F401  (import registers the HTTP routes)
+except Exception as error:  # noqa: BLE001 - pack-level guard
+    print(f"[waxa-tools] Thumbnail route unavailable: {error}")

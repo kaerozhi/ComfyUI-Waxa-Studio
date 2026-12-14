@@ -13,10 +13,28 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    padding: 4px 6px;
+    padding: 6px 6px 4px;
     background: linear-gradient(to top, rgb(0 0 0 / 0.72), rgb(0 0 0 / 0));
     pointer-events: none;
     font-family: var(--font-family, system-ui, sans-serif);
+}
+
+.waxa-assets-overlay-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+}
+
+.waxa-assets-dur-pill {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgb(0 0 0 / 0.55);
+    color: rgb(255 255 255 / 0.88);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 16px;
+    white-space: nowrap;
 }
 
 .waxa-assets-stars-host {
@@ -99,6 +117,19 @@
 :root {
     --waxa-accent: #008e59;
     --waxa-accent-strong: color-mix(in srgb, var(--waxa-accent) 74%, #0b1a33);
+    --waxa-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+    --waxa-surface-canvas: #0b0b0d;
+    --waxa-surface-chrome: rgb(28 28 32 / 0.84);
+    --waxa-surface-toolbar: #16161a;
+    --waxa-surface-sidebar: #131317;
+    --waxa-surface-card: #1c1c21;
+    --waxa-surface-control: rgb(255 255 255 / 0.06);
+    --waxa-surface-control-hover: rgb(255 255 255 / 0.11);
+    --waxa-border-subtle: rgb(255 255 255 / 0.08);
+    --waxa-border-strong: rgb(255 255 255 / 0.14);
+    --waxa-text-primary: #f5f5f7;
+    --waxa-text-secondary: #a1a1a6;
+    --waxa-text-tertiary: #6e6e73;
 }
 
 .waxa-assets-backdrop {
@@ -109,9 +140,11 @@
     align-items: center;
     justify-content: center;
     padding: 16px;
-    background: rgb(0 0 0 / 0.55);
-    backdrop-filter: blur(4px);
-    font-family: var(--font-family, system-ui, sans-serif);
+    background: rgb(0 0 0 / 0.62);
+    backdrop-filter: blur(12px);
+    font-family: var(--waxa-font);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     /* Everything inside - selects, date pickers, scrollbars - is dark themed. */
     color-scheme: dark;
 }
@@ -120,13 +153,13 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    width: min(1080px, calc(100vw - 32px));
+    width: min(1140px, calc(100vw - 32px));
     max-height: calc(100vh - 32px);
-    border: 1px solid var(--border-color, #3c3c3c);
-    border-radius: 14px;
-    background: var(--comfy-menu-bg, #202020);
-    color: var(--fg-color, #e8e8e8);
-    box-shadow: 0 24px 80px rgb(0 0 0 / 0.55);
+    border: 1px solid var(--waxa-border-strong);
+    border-radius: 16px;
+    background: var(--waxa-surface-canvas);
+    color: var(--waxa-text-primary);
+    box-shadow: 0 28px 90px rgb(0 0 0 / 0.68), 0 0 0 0.5px rgb(255 255 255 / 0.06) inset;
     overflow: hidden;
 }
 
@@ -136,7 +169,7 @@
 
 .waxa-assets-backdrop.waxa-assets-standalone {
     padding: 0;
-    background: var(--comfy-menu-bg, #202020);
+    background: var(--waxa-surface-canvas);
     backdrop-filter: none;
 }
 
@@ -163,33 +196,90 @@
 
 .waxa-assets-header {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 16px;
-    padding: 18px 20px 14px;
-    border-bottom: 1px solid var(--border-color, #3c3c3c);
+    padding: 14px 22px 12px;
+    background: var(--waxa-surface-chrome);
+    backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid var(--waxa-border-subtle);
 }
 
 .waxa-assets-heading {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
     min-width: 0;
 }
 
 .waxa-assets-kicker {
     color: var(--waxa-accent, #008e59);
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 0.12em;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
+}
+
+.waxa-assets-titlebar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex-wrap: wrap;
 }
 
 .waxa-assets-heading h2 {
     margin: 0;
     font-size: 19px;
-    font-weight: 650;
-    line-height: 1.2;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+    color: var(--waxa-text-primary);
+}
+
+.waxa-view-sep {
+    color: rgb(255 255 255 / 0.22);
+    font-size: 15px;
+    font-weight: 300;
+    user-select: none;
+}
+
+.waxa-view-select {
+    height: 28px;
+    padding: 0 26px 0 10px;
+    border: 1px solid var(--waxa-border-subtle);
+    border-radius: 8px;
+    background-color: var(--waxa-surface-control);
+    color: var(--waxa-text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.waxa-view-select:hover {
+    background-color: var(--waxa-surface-control-hover);
+    border-color: var(--waxa-border-strong);
+}
+
+.waxa-view-select:focus {
+    outline: none;
+    border-color: var(--waxa-accent);
+    box-shadow: 0 0 0 3px rgb(0 142 89 / 0.25);
+}
+
+.waxa-view-select option {
+    background: #1c1c21;
+    color: #f5f5f7;
+}
+
+.waxa-assets-project-frame {
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--waxa-surface-canvas);
 }
 
 /* The title is a control, not decoration: click it and the manager goes back to
@@ -241,6 +331,19 @@
     display: flex;
     flex: none;
     gap: 6px;
+    align-items: center;
+}
+
+/* A link that sits among the 32px icon buttons: same hit area, wider label,
+   and no underline because it is a header control, not body copy. */
+.waxa-assets-navlink {
+    width: auto;
+    padding: 0 10px;
+    font-size: 12px;
+    line-height: 32px;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
 }
 
 /* Scrolled down: the title block is worth nothing and the toolbar carries every
@@ -349,8 +452,9 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 12px 20px;
-    border-bottom: 1px solid var(--border-color, #3c3c3c);
+    padding: 10px 22px;
+    background: var(--waxa-surface-toolbar);
+    border-bottom: 1px solid var(--waxa-border-subtle);
 }
 
 .waxa-assets-toolbar.waxa-assets-toolbar-single {
@@ -720,13 +824,14 @@
     height: 30px;
     min-width: 180px;
     flex: 1 1 200px;
-    padding: 0 10px;
-    border: 1px solid var(--border-color, #3c3c3c);
-    border-radius: 7px;
-    background: var(--comfy-input-bg, #2a2a2a);
-    color: inherit;
+    padding: 0 11px;
+    border: 1px solid var(--waxa-border-subtle);
+    border-radius: 8px;
+    background: var(--waxa-surface-control);
+    color: var(--waxa-text-primary);
     font-family: inherit;
-    font-size: 12px;
+    font-size: 12.5px;
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .waxa-assets-select {
@@ -734,26 +839,34 @@
     flex: 0 1 auto;
     max-width: 132px;
     padding: 0 8px;
-    border: 1px solid var(--border-color, #3c3c3c);
-    border-radius: 7px;
-    background: var(--comfy-input-bg, #2a2a2a);
-    color: inherit;
+    border: 1px solid var(--waxa-border-subtle);
+    border-radius: 8px;
+    background: var(--waxa-surface-control);
+    color: var(--waxa-text-primary);
     font-family: inherit;
-    font-size: 12px;
+    font-size: 12.5px;
     cursor: pointer;
     text-overflow: ellipsis;
     /* Without this the browser draws the dropped-down list with the light OS
        palette: white text on light grey, unreadable on a dark UI. */
     color-scheme: dark;
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.waxa-assets-input:hover,
+.waxa-assets-select:hover {
+    background: var(--waxa-surface-control-hover);
+    border-color: var(--waxa-border-strong);
 }
 
 .waxa-assets-select option {
-    background: var(--comfy-input-bg, #2a2a2a);
-    color: var(--fg-color, #e8e8e8);
+    background: #1c1c21;
+    color: #f5f5f7;
 }
 
 .waxa-assets-select:focus {
     border-color: var(--waxa-accent, #008e59);
+    box-shadow: 0 0 0 3px rgb(0 142 89 / 0.25);
     outline: none;
 }
 
@@ -827,6 +940,7 @@
     display: flex;
     flex: 1;
     min-height: 0;
+    background: var(--waxa-surface-canvas);
 }
 
 .waxa-assets-browse > .waxa-assets-scroll {
@@ -836,13 +950,13 @@
 
 .waxa-assets-folders {
     display: flex;
-    flex: 0 0 232px;
+    flex: 0 0 236px;
     flex-direction: column;
-    width: 232px;
+    width: 236px;
     min-height: 0;
     max-height: min(62vh, 720px);
-    border-left: 1px solid var(--border-color, #3c3c3c);
-    background: var(--comfy-input-bg, #232323);
+    border-left: 1px solid var(--waxa-border-subtle);
+    background: var(--waxa-surface-sidebar);
 }
 
 .waxa-assets-folder-head {
@@ -1019,9 +1133,15 @@
     display: block;
     will-change: transform;
     overflow: hidden;
-    border: 1px solid var(--border-color, #3c3c3c);
-    border-radius: 10px;
-    background: var(--comfy-input-bg, #262626);
+    border: 1px solid var(--waxa-border-subtle);
+    border-radius: 12px;
+    background: var(--waxa-surface-card);
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.waxa-assets-tile:hover {
+    border-color: var(--waxa-border-strong);
+    box-shadow: 0 10px 26px rgb(0 0 0 / 0.42);
 }
 
 .waxa-assets-tile-media {
@@ -3625,4 +3745,41 @@
     .waxa-assets-modal.waxa-assets-stitch .waxa-assets-footer {
         flex-wrap: wrap;
     }
+}
+
+
+/* ---------- clickable tags & project chips in asset info ---------- */
+
+.waxa-assets-badge.is-clickable,
+.waxa-assets-project-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-radius: 6px;
+    background: rgb(255 255 255 / 0.06);
+    color: var(--waxa-text-primary, #f5f5f7);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.waxa-assets-badge.is-clickable:hover {
+    background: rgb(0 142 89 / 0.22);
+    border-color: var(--waxa-accent, #008e59);
+    color: #fff;
+}
+
+.waxa-assets-project-chip {
+    background: rgb(0 142 89 / 0.14);
+    border-color: rgb(0 142 89 / 0.35);
+    color: #6ce0b0;
+}
+
+.waxa-assets-project-chip:hover {
+    background: var(--waxa-accent, #008e59);
+    border-color: var(--waxa-accent, #008e59);
+    color: #fff;
 }

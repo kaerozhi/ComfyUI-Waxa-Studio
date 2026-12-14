@@ -30,5 +30,84 @@
         "tooltip": "The save prefix, ready for SaveImage or Image Saver, for example 'Krea2/2026-10-17/pornmasterv31'. SaveImage turns the slashes into subfolders and appends '_00001_' itself."
       }
     }
+  },
+  "WaxaSaveImageToProject": {
+    "display_name": "Save Image to Waxa Project",
+    "description": "Save images to ComfyUI output, register them in the asset library, and automatically attach them to the selected Waxa Studio project.",
+    "inputs": {
+      "images": { "name": "Images", "tooltip": "Images to save and import into the project." },
+      "project": {
+        "name": "Project",
+        "tooltip": "Target Waxa Studio project. Set '<none>' to save without linking.",
+        "options": { "<none>": "<none>" }
+      },
+      "target_kind": {
+        "name": "Target Kind",
+        "tooltip": "Attach as an episode shot or as a character/scene/prop/style asset.",
+        "options": {
+          "shot": "shot",
+          "character": "character",
+          "scene": "scene",
+          "prop": "prop",
+          "style": "style"
+        }
+      },
+      "episode_code": { "name": "Episode Code", "tooltip": "Episode code (used when target_kind is 'shot')." },
+      "target_name": { "name": "Target Name", "tooltip": "Shot or asset name. Matching an existing item adds a new version." },
+      "filename_prefix": { "name": "Filename Prefix", "tooltip": "Output filename prefix under ComfyUI output/." }
+    },
+    "outputs": {
+      "0": { "name": "Images", "tooltip": "The input images, unchanged." }
+    }
+  },
+  "WaxaSaveVideoToProject": {
+    "display_name": "Save Video to Waxa Project",
+    "description": "Save a video to ComfyUI output, register it in the asset library, and automatically attach it to the selected Waxa Studio project.",
+    "inputs": {
+      "video": { "name": "Video", "tooltip": "Video to save and import into the project." },
+      "project": {
+        "name": "Project",
+        "tooltip": "Target Waxa Studio project. Set '<none>' to save without linking.",
+        "options": { "<none>": "<none>" }
+      },
+      "target_kind": {
+        "name": "Target Kind",
+        "tooltip": "Attach as an episode shot or as a character/scene/prop/style asset.",
+        "options": {
+          "shot": "shot",
+          "character": "character",
+          "scene": "scene",
+          "prop": "prop",
+          "style": "style"
+        }
+      },
+      "episode_code": { "name": "Episode Code", "tooltip": "Episode code (used when target_kind is 'shot')." },
+      "target_name": { "name": "Target Name", "tooltip": "Shot or asset name. Matching an existing item adds a new version." },
+      "filename_prefix": { "name": "Filename Prefix", "tooltip": "Output filename prefix under ComfyUI output/." },
+      "format": {
+        "name": "Format",
+        "tooltip": "Container format.",
+        "options": {
+          "auto": "auto",
+          "mp4": "mp4",
+          "mkv": "mkv",
+          "webm": "webm",
+          "mov": "mov"
+        }
+      },
+      "codec": {
+        "name": "Codec",
+        "tooltip": "Video codec.",
+        "options": {
+          "auto": "auto",
+          "h264": "h264",
+          "av1": "av1",
+          "prores": "prores"
+        }
+      }
+    },
+    "outputs": {
+      "0": { "name": "Video", "tooltip": "The input video, unchanged." }
+    }
   }
 }

@@ -31,7 +31,7 @@ const api = {
 const EXTENSION_NAME = "Waxa.CivitaiPublish";
 const API_BASE = "/waxa/civitai";
 const MENU_MARK = "waxaCivitai";
-const PLUGIN_VERSION = "0.6.13";
+const PLUGIN_VERSION = "0.7.0";
 
 const STRINGS = {
     zh: {
@@ -724,6 +724,8 @@ function closeDialog() {
         "waxa:publish-settings",
         state.dialog.onSettings,
     );
+    for (const id of state.dialog.intervals || []) window.clearInterval(id);
+    for (const id of state.dialog.timeouts || []) window.clearTimeout(id);
     state.dialog.backdrop.remove();
     state.dialog = null;
 }
@@ -769,8 +771,11 @@ function debounce(fn, wait) {
     };
 }
 
+let openDialogToken = 0;
+
 async function openPublishDialog(asset) {
     if (!civitaiEnabled) return;
+    const token = ++openDialogToken;
     closeDialog();
 
     try {
@@ -787,6 +792,8 @@ async function openPublishDialog(asset) {
         };
         state.backendVersion = "";
     }
+    if (token !== openDialogToken) return;
+    closeDialog();
 
     const backdrop = element("div", "waxa-civitai-backdrop");
     const dialog = element("div", "waxa-civitai-modal");
@@ -1008,6 +1015,8 @@ async function openPublishDialog(asset) {
     dialog.append(header, body, footer);
     backdrop.append(dialog);
     document.body.append(backdrop);
+    const intervals = new Set();
+    const timeouts = new Set();
     state.dialog = {
         backdrop,
         dialog,
@@ -1016,6 +1025,8 @@ async function openPublishDialog(asset) {
         cancel,
         testButton,
         onSettings,
+        intervals,
+        timeouts,
     };
 
     const onKeyDown = (event) => {
@@ -1093,6 +1104,7 @@ async function openPublishDialog(asset) {
                 seconds = Math.floor((Date.now() - startedAt) / 1000);
                 paint();
             }, 1000);
+            intervals.add(ticker);
 
             const result = await hardTimeout(
                 requestJson(`${API_BASE}/whoami`, {
@@ -1144,6 +1156,7 @@ async function openPublishDialog(asset) {
             toast("error", T.testFailed, error.message || T.unknown);
         } finally {
             window.clearInterval(ticker);
+            intervals.delete(ticker);
             testButton.disabled = false;
             testButton.textContent = T.test;
         }
@@ -1200,9 +1213,11 @@ async function openPublishDialog(asset) {
             const seconds = Math.floor((Date.now() - startedAt) / 1000);
             setStatus(dialogStatus(), `${stageText} (${seconds}s)`, "info");
         }, 1000);
+        intervals.add(ticker);
         const stageTimer = window.setTimeout(() => {
             stageText = T.postStage;
         }, 1200);
+        timeouts.add(stageTimer);
 
         try {
             const result = await hardTimeout(
@@ -1216,6 +1231,8 @@ async function openPublishDialog(asset) {
             );
             window.clearTimeout(stageTimer);
             window.clearInterval(ticker);
+            timeouts.delete(stageTimer);
+            intervals.delete(ticker);
 
             try {
                 state.settings = await requestJson(`${API_BASE}/settings`, {
@@ -1266,11 +1283,18 @@ async function openPublishDialog(asset) {
                 );
             }
             if (result.post_url) {
-                const link = element("a", "waxa-civitai-link", T.openPost);
-                link.href = result.post_url;
-                link.target = "_blank";
-                link.rel = "noreferrer";
-                statusEl.append(link);
+                try {
+                    const parsed = new URL(result.post_url, window.location.origin);
+                    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+                        const link = element("a", "waxa-civitai-link", T.openPost);
+                        link.href = parsed.href;
+                        link.target = "_blank";
+                        link.rel = "noreferrer";
+                        statusEl.append(link);
+                    }
+                } catch {
+                    // Ignore malformed external URL.
+                }
             }
 
             publishButton.remove();
@@ -1280,6 +1304,8 @@ async function openPublishDialog(asset) {
         } catch (error) {
             window.clearTimeout(stageTimer);
             window.clearInterval(ticker);
+            timeouts.delete(stageTimer);
+            intervals.delete(ticker);
             const statusEl = dialogStatus();
             setStatus(statusEl, error.message || T.unknown, "error");
             toast("error", T.failed, error.message || T.unknown);

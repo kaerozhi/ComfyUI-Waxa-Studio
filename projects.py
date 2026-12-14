@@ -1,525 +1,414 @@
-"""Projects: the editing side of the library, kept out of the asset database.
+"""Waxa Studio — Project, Episode, Storyboard Shot, Asset & NLE Export Routes.
 
-A project is a small tree — episode, act, scene, clip — with references to
-assets rather than copies of them, so a clip is "this take, from here to there".
-None of that belongs in ComfyUI's ``assets`` table: the tree is read and written
-whole, it has no meaning without its project, and an asset that gets archived
-must not take a project down with it.
-
-So the tree lives in one JSON file next to the user directory, written
-atomically: a project is either the version you saved or the version you had
-before, never half of each. The store keeps a revision per project, so two open
-tabs cannot silently overwrite each other.
+Replaces the lightweight JSON project store with SQLite-backed Waxa Studio
+(``studio_db.py`` + ``studio_nle.py``). Every media reference points to an
+existing ComfyUI asset by ``asset_id`` — no standalone project folders.
 """
 
 from __future__ import annotations
 
-import copy
-import json
+import asyncio
 import os
-import tempfile
-import threading
-import time
-import uuid
 from typing import Any
 
 from aiohttp import web
 
 ROUTE_PREFIX = "/waxa/projects"
-
-SCHEMA = 1
-
-EPISODE_KINDS = ("episode", "movie", "mv", "trailer", "special")
-RESOURCE_KINDS = ("setting", "storyboard", "promo", "voice", "sfx", "ost")
-# 设定图 / 分镜图 share one taxonomy: what the picture is *for*, not what it is.
-RESOURCE_CATEGORIES = (
-    "character",
-    "scene",
-    "prop",
-    "style",
-    "shot",
-    "action",
-    "brand",
-    "other",
-)
-
-# Anything bigger is a symptom (a loop gone wrong, a paste), not an edit.
-LIMITS = {
-    "episodes": 200,
-    "acts": 200,
-    "scenes": 200,
-    "clips": 500,
-    "resources": 500,
-    "refs": 40,
-    "asset_ids": 60,
-    "tags": 40,
-    "text": 2000,
-    "name": 200,
-}
-
-_LOCK = threading.Lock()
 _ROUTES_REGISTERED = False
 
 
-# --------------------------------------------------------------------------- paths
-
-
-def projects_path() -> str:
-    """Where the tree file lives. ``WAXA_PROJECTS_FILE`` is the test hook."""
-    override = os.environ.get("WAXA_PROJECTS_FILE")
-    if override:
-        return os.path.abspath(override)
+def _db():
     try:
-        import folder_paths
+        from . import studio_db
+    except ImportError:
+        import studio_db  # type: ignore
 
-        base = folder_paths.get_user_directory()
-    except Exception:  # noqa: BLE001 - standalone use (tests, tooling)
-        base = os.path.expanduser("~")
-    return os.path.join(os.path.abspath(base), "waxa", "projects.json")
-
-
-# --------------------------------------------------------------------------- helpers
+    return studio_db
 
 
-def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
-
-
-def _new_id(prefix: str) -> str:
-    return f"{prefix}-{uuid.uuid4().hex[:12]}"
-
-
-def _text(value: Any, limit: int = None) -> str:
-    if value is None:
-        return ""
-    text = value if isinstance(value, str) else str(value)
-    limit = limit or LIMITS["text"]
-    return text.strip()[:limit]
-
-
-def _int(value: Any, default: int = 0, low: int = 0, high: int = 10**9) -> int:
+def _nle():
     try:
-        number = int(round(float(value)))
-    except (TypeError, ValueError):
-        return default
-    return max(low, min(high, number))
+        from . import studio_nle
+    except ImportError:
+        import studio_nle  # type: ignore
+
+    return studio_nle
 
 
-def _float(value: Any, default: float = 0.0) -> float:
+def _common():
     try:
-        return max(0.0, float(value))
-    except (TypeError, ValueError):
-        return default
+        from . import waxa_common
+    except ImportError:
+        import waxa_common  # type: ignore
+
+    return waxa_common
 
 
-def _id_list(value: Any, limit: int = None) -> list[str]:
-    if not isinstance(value, (list, tuple)):
-        return []
-    out = []
-    for item in value[: limit or LIMITS["asset_ids"]]:
-        text = _text(item, 64)
-        if text and text not in out:
-            out.append(text)
-    return out
-
-
-def _tags(value: Any) -> list[str]:
-    if isinstance(value, str):
-        value = [part for part in value.replace("，", ",").split(",")]
-    if not isinstance(value, (list, tuple)):
-        return []
-    out = []
-    for item in value[: LIMITS["tags"]]:
-        text = _text(item, 40)
-        if text and text not in out:
-            out.append(text)
-    return out
-
-
-# --------------------------------------------------------------------- normalising
-
-
-def _normalise_clip(raw: Any, order: int) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    asset_id = _text(raw.get("asset_id"), 64)
-    if not asset_id:
-        return None
-    # A clip is a window on one video: in and out are seconds, and out may be
-    # open (null) meaning "to the end of the take".
-    start = _float(raw.get("in_sec"))
-    end_raw = raw.get("out_sec")
-    end = None if end_raw in (None, "") else _float(end_raw)
-    if end is not None and end <= start:
-        end = None
-    return {
-        "id": _text(raw.get("id"), 64) or _new_id("clp"),
-        "order": _int(raw.get("order"), order, 1, 100000),
-        "name": _text(raw.get("name"), LIMITS["name"]),
-        "asset_id": asset_id,
-        # Null means "whatever the set's main take is right now": the project
-        # follows the best version unless someone pins one.
-        "version_id": _text(raw.get("version_id"), 64) or None,
-        "in_sec": start,
-        "out_sec": end,
-        "refs": _id_list(raw.get("refs"), LIMITS["refs"]),
-        "note": _text(raw.get("note")),
-    }
-
-
-def _normalise_scene(raw: Any, order: int) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    clips = []
-    for index, item in enumerate((raw.get("clips") or [])[: LIMITS["clips"]], start=1):
-        clip = _normalise_clip(item, index)
-        if clip:
-            clips.append(clip)
-    return {
-        "id": _text(raw.get("id"), 64) or _new_id("scn"),
-        "order": _int(raw.get("order"), order, 1, 100000),
-        "name": _text(raw.get("name"), LIMITS["name"]),
-        "clips": clips,
-    }
-
-
-def _normalise_act(raw: Any, order: int) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    scenes = []
-    for index, item in enumerate((raw.get("scenes") or [])[: LIMITS["scenes"]], start=1):
-        scene = _normalise_scene(item, index)
-        if scene:
-            scenes.append(scene)
-    return {
-        "id": _text(raw.get("id"), 64) or _new_id("act"),
-        "order": _int(raw.get("order"), order, 1, 100000),
-        "name": _text(raw.get("name"), LIMITS["name"]),
-        "scenes": scenes,
-    }
-
-
-def _normalise_episode(raw: Any, order: int) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    kind = _text(raw.get("kind"), 16).lower()
-    if kind not in EPISODE_KINDS:
-        kind = "episode"
-    acts = []
-    for index, item in enumerate((raw.get("acts") or [])[: LIMITS["acts"]], start=1):
-        act = _normalise_act(item, index)
-        if act:
-            acts.append(act)
-    return {
-        "id": _text(raw.get("id"), 64) or _new_id("ep"),
-        "kind": kind,
-        "order": _int(raw.get("order"), order, 1, 100000),
-        "name": _text(raw.get("name"), LIMITS["name"]),
-        "number": _int(raw.get("number"), order, 0, 100000),
-        "acts": acts,
-    }
-
-
-def _normalise_resource(raw: Any) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    kind = _text(raw.get("kind"), 16).lower()
-    if kind not in RESOURCE_KINDS:
-        kind = "setting"
-    category = _text(raw.get("category"), 24).lower()
-    if category not in RESOURCE_CATEGORIES:
-        category = "other"
-    asset_ids = _id_list(raw.get("asset_ids"))
-    asset_id = _text(raw.get("asset_id"), 64)
-    if asset_id and asset_id not in asset_ids:
-        asset_ids.insert(0, asset_id)
-    if not asset_ids:
-        return None
-    return {
-        "id": _text(raw.get("id"), 64) or _new_id("res"),
-        "kind": kind,
-        "category": category,
-        "name": _text(raw.get("name"), LIMITS["name"]),
-        "asset_ids": asset_ids,
-        "version_id": _text(raw.get("version_id"), 64) or None,
-        "episode_id": _text(raw.get("episode_id"), 64) or None,
-        "note": _text(raw.get("note")),
-        "tags": _tags(raw.get("tags")),
-    }
-
-
-def normalise_project(raw: Any, existing: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Rebuild one project from whatever the client sent.
-
-    Unknown keys are dropped rather than stored: the file is written by this
-    module and read by the editor, so anything else is a bug on one side or the
-    other, and silently keeping it would hide which.
-    """
-    source = raw if isinstance(raw, dict) else {}
-    base = existing or {}
-    episodes = []
-    for index, item in enumerate(
-        (source.get("episodes") or [])[: LIMITS["episodes"]], start=1
-    ):
-        episode = _normalise_episode(item, index)
-        if episode:
-            episodes.append(episode)
-    resources = []
-    for item in (source.get("resources") or [])[: LIMITS["resources"]]:
-        resource = _normalise_resource(item)
-        if resource:
-            resources.append(resource)
-    now = _now()
-    return {
-        "id": _text(source.get("id"), 64) or base.get("id") or _new_id("prj"),
-        "name": _text(source.get("name"), LIMITS["name"]),
-        "description": _text(source.get("description")),
-        "tags": _tags(source.get("tags")),
-        "created_at": base.get("created_at") or now,
-        "updated_at": now,
-        "rev": _int(base.get("rev"), 0, 0) + 1,
-        "episodes": episodes,
-        "resources": resources,
-    }
-
-
-def project_summary(project: dict[str, Any]) -> dict[str, Any]:
-    clips = 0
-    scenes = 0
-    acts = 0
-    for episode in project.get("episodes") or []:
-        acts += len(episode.get("acts") or [])
-        for act in episode.get("acts") or []:
-            scenes += len(act.get("scenes") or [])
-            for scene in act.get("scenes") or []:
-                clips += len(scene.get("clips") or [])
-    return {
-        "id": project.get("id"),
-        "name": project.get("name") or "",
-        "description": project.get("description") or "",
-        "tags": project.get("tags") or [],
-        "updated_at": project.get("updated_at"),
-        "created_at": project.get("created_at"),
-        "rev": project.get("rev", 0),
-        "episodes": len(project.get("episodes") or []),
-        "acts": acts,
-        "scenes": scenes,
-        "clips": clips,
-        "resources": len(project.get("resources") or []),
-    }
-
-
-# ------------------------------------------------------------------------- the file
-
-
-def _empty_store() -> dict[str, Any]:
-    return {"schema": SCHEMA, "projects": []}
-
-
-def _read_store(path: str) -> dict[str, Any]:
-    if not os.path.exists(path):
-        return _empty_store()
+def _stitch_module():
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        # Keep the broken file instead of overwriting it: it is the only copy of
-        # whatever the user had, and a rename costs nothing.
-        broken = f"{path}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
+        from . import stitch
+    except ImportError:
+        import stitch  # type: ignore
+
+    return stitch
+
+
+def _view_url(path: str) -> str | None:
+    return _db().view_url(path)
+
+
+def _suffix_kind(path: str) -> str:
+    try:
         try:
-            os.replace(path, broken)
-        except OSError:
-            pass
-        return _empty_store()
-    if not isinstance(data, dict) or not isinstance(data.get("projects"), list):
-        return _empty_store()
-    return data
+            from .assets_query import EXTENSION_GROUPS
+        except ImportError:
+            from assets_query import EXTENSION_GROUPS  # type: ignore
+    except Exception:  # noqa: BLE001
+        return "other"
+    lowered = (path or "").lower()
+    for kind, suffixes in EXTENSION_GROUPS.items():
+        if lowered.endswith(tuple(suffixes)):
+            return kind
+    return "other"
 
 
-def _write_store(path: str, data: dict[str, Any]) -> None:
-    """Replace the file in one step: tmp in the same directory, then rename."""
-    directory = os.path.dirname(path) or "."
-    os.makedirs(directory, exist_ok=True)
-    handle, tmp = tempfile.mkstemp(prefix=".projects-", suffix=".tmp", dir=directory)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=1)
-            stream.flush()
-            os.fsync(stream.fileno())
-        # One generation of history, cheap insurance against a bad save.
-        if os.path.exists(path):
-            try:
-                with open(path, "rb") as source, open(f"{path}.bak", "wb") as backup:
-                    backup.write(source.read())
-            except OSError:
-                pass
-        os.replace(tmp, path)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
-# --------------------------------------------------------------------- store facade
-
-
-def list_projects() -> dict[str, Any]:
-    path = projects_path()
-    with _LOCK:
-        store = _read_store(path)
-    return {
-        "projects": [project_summary(item) for item in store.get("projects") or []],
-        "file": path,
-    }
-
-
-def get_project(project_id: str) -> dict[str, Any] | None:
-    if not project_id:
-        return None
-    path = projects_path()
-    with _LOCK:
-        store = _read_store(path)
-    for project in store.get("projects") or []:
-        if project.get("id") == project_id:
-            return project
-    return None
-
-
-def create_project(payload: dict[str, Any]) -> dict[str, Any]:
-    path = projects_path()
-    with _LOCK:
-        store = _read_store(path)
-        project = normalise_project(payload)
-        store.setdefault("projects", []).append(project)
-        store["schema"] = SCHEMA
-        _write_store(path, store)
-    return project
-
-
-def save_project(project_id: str, payload: dict[str, Any], rev: Any) -> dict[str, Any]:
-    """Replace one project's tree. ``rev`` guards against two tabs overwriting.
-
-    Passing no rev means "I am the only editor": an explicit 0 would refuse to
-    save anything that already exists.
-    """
-    path = projects_path()
-    with _LOCK:
-        store = _read_store(path)
-        projects = store.setdefault("projects", [])
-        for index, existing in enumerate(projects):
-            if existing.get("id") != project_id:
-                continue
-            if rev is not None and str(rev) != "" and _int(rev, -1) != _int(
-                existing.get("rev"), 0
-            ):
-                raise ValueError(
-                    f"revision mismatch: expected {existing.get('rev')}, got {rev}"
-                )
-            merged = dict(payload or {})
-            merged["id"] = project_id
-            project = normalise_project(merged, existing)
-            projects[index] = project
-            store["schema"] = SCHEMA
-            _write_store(path, store)
-            return project
-    raise KeyError(project_id)
-
-
-def delete_project(project_id: str) -> bool:
-    path = projects_path()
-    with _LOCK:
-        store = _read_store(path)
-        projects = store.get("projects") or []
-        kept = [item for item in projects if item.get("id") != project_id]
-        if len(kept) == len(projects):
-            return False
-        store["projects"] = kept
-        _write_store(path, store)
-    return True
-
-
-def project_clip_ids(project: dict[str, Any]) -> list[str]:
-    """Every asset a project points at, for health checks and previews."""
-    ids: list[str] = []
-    for episode in project.get("episodes") or []:
-        for act in episode.get("acts") or []:
-            for scene in act.get("scenes") or []:
-                for clip in scene.get("clips") or []:
-                    for key in ("asset_id", "version_id"):
-                        value = clip.get(key)
-                        if value and value not in ids:
-                            ids.append(value)
-    for resource in project.get("resources") or []:
-        for value in resource.get("asset_ids") or []:
-            if value and value not in ids:
-                ids.append(value)
-    return ids
-
-
-def copy_project(project: dict[str, Any]) -> dict[str, Any]:
-    """A detached copy, so callers cannot mutate the stored tree."""
-    return copy.deepcopy(project)
-
-
-# ---------------------------------------------------------------------------- routes
+# ---------------------------------------------------------------------- routes
 
 
 async def projects_list(_request: web.Request) -> web.Response:
-    return web.json_response(list_projects(), headers={"Cache-Control": "no-store"})
+    try:
+        items = await asyncio.to_thread(_db().list_projects)
+        # Keep both keys so the asset manager's "add to project" dialog and the
+        # Studio UI both read cleanly.
+        summaries = [
+            {
+                **item,
+                "name": item["title"],
+                "episodes": item["episode_count"],
+                "clips": item["shot_count"],
+                "resources": item["asset_count"],
+            }
+            for item in items
+        ]
+    except Exception as error:  # noqa: BLE001
+        return web.json_response({"error": "read_failed", "message": str(error)}, status=500)
+    return web.json_response({"projects": summaries}, headers={"Cache-Control": "no-store"})
+
+
+async def project_choices(_request: web.Request) -> web.Response:
+    choices = await asyncio.to_thread(_db().list_project_choices)
+    return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
 
 
 async def project_get(request: web.Request) -> web.Response:
-    project_id = request.query.get("id") or ""
-    project = get_project(project_id)
-    if project is None:
+    project_id = (request.query.get("id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "id_required"}, status=400)
+    proj = await asyncio.to_thread(_db().get_project_full, project_id)
+    if proj is None:
         return web.json_response({"error": "project_not_found"}, status=404)
-    return web.json_response(project, headers={"Cache-Control": "no-store"})
+    # Compat alias `name` for older callers
+    proj.setdefault("name", proj["title"])
+    return web.json_response(proj, headers={"Cache-Control": "no-store"})
 
 
 async def project_create(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
         payload = {}
+    if "name" in payload and "title" not in payload:
+        payload["title"] = payload["name"]
     try:
-        project = create_project(payload if isinstance(payload, dict) else {})
-    except OSError as error:
+        proj = await asyncio.to_thread(_db().create_project, payload)
+    except Exception as error:  # noqa: BLE001
         return web.json_response({"error": "write_failed", "message": str(error)}, status=500)
-    return web.json_response(project, status=201, headers={"Cache-Control": "no-store"})
+    return web.json_response(proj, status=201, headers={"Cache-Control": "no-store"})
 
 
-async def project_save(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
+async def project_update(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
-    if not isinstance(payload, dict):
-        return web.json_response({"error": "invalid_json"}, status=400)
-    project_id = str(payload.get("id") or "")
-    tree = payload.get("project") if isinstance(payload.get("project"), dict) else payload
+    project_id = str(payload.get("id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
-    try:
-        project = save_project(project_id, tree, payload.get("rev"))
-    except KeyError:
+    proj = await asyncio.to_thread(_db().update_project, project_id, payload)
+    if proj is None:
         return web.json_response({"error": "project_not_found"}, status=404)
-    except ValueError as error:
-        return web.json_response({"error": "revision_mismatch", "message": str(error)}, status=409)
-    except OSError as error:
-        return web.json_response({"error": "write_failed", "message": str(error)}, status=500)
-    return web.json_response(project, headers={"Cache-Control": "no-store"})
+    return web.json_response(proj, headers={"Cache-Control": "no-store"})
 
 
 async def project_delete(request: web.Request) -> web.Response:
-    project_id = request.query.get("id") or ""
+    project_id = (request.query.get("id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
-    removed = delete_project(project_id)
+    removed = await asyncio.to_thread(_db().delete_project, project_id)
     if not removed:
         return web.json_response({"error": "project_not_found"}, status=404)
     return web.json_response({"deleted": project_id}, headers={"Cache-Control": "no-store"})
+
+
+async def project_episodes(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    action = str(payload.get("action") or "create").lower()
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+
+    db = _db()
+    if action == "create":
+        ep = await asyncio.to_thread(db.create_episode, project_id, payload)
+        return web.json_response({"ok": True, "episode": ep}, status=201)
+    episode_id = str(payload.get("episode_id") or "").strip()
+    if not episode_id:
+        return web.json_response({"error": "episode_id_required"}, status=400)
+    if action == "update":
+        ok = await asyncio.to_thread(db.update_episode, project_id, episode_id, payload)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "delete":
+        ok = await asyncio.to_thread(db.delete_episode, project_id, episode_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    return web.json_response({"error": "unknown_action"}, status=400)
+
+
+async def project_shots(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    action = str(payload.get("action") or "create").lower()
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+
+    db = _db()
+    if action == "create":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        if not episode_id:
+            return web.json_response({"error": "episode_id_required"}, status=400)
+        shot = await asyncio.to_thread(db.create_shot, project_id, episode_id, payload)
+        return web.json_response({"ok": True, "shot": shot}, status=201)
+    if action == "reorder":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        shot_ids = payload.get("shot_ids")
+        if not episode_id or not isinstance(shot_ids, list):
+            return web.json_response({"error": "bad_input"}, status=400)
+        await asyncio.to_thread(db.reorder_shots, project_id, episode_id, [str(i) for i in shot_ids])
+        return web.json_response({"ok": True})
+    if action == "delete_batch":
+        shot_ids = payload.get("shot_ids")
+        if not isinstance(shot_ids, list) or not shot_ids:
+            return web.json_response({"error": "shot_ids_required"}, status=400)
+        removed = await asyncio.to_thread(db.delete_shots_batch, project_id, [str(i) for i in shot_ids])
+        return web.json_response({"ok": True, "removed": removed})
+    if action == "archive_batch":
+        shot_ids = payload.get("shot_ids")
+        if not isinstance(shot_ids, list) or not shot_ids:
+            return web.json_response({"error": "shot_ids_required"}, status=400)
+        archived = bool(payload.get("archived", True))
+        changed = await asyncio.to_thread(db.archive_shots_batch, project_id, [str(i) for i in shot_ids], archived)
+        return web.json_response({"ok": True, "changed": changed})
+    if action == "merge_versions":
+        shot_ids = payload.get("shot_ids")
+        if not isinstance(shot_ids, list) or len(shot_ids) < 2:
+            return web.json_response({"error": "at_least_two_shots_required"}, status=400)
+        res = await asyncio.to_thread(db.merge_shots_to_versions, project_id, [str(i) for i in shot_ids])
+        if not res:
+            return web.json_response({"error": "merge_failed"}, status=400)
+        return web.json_response({"ok": True, **res})
+    if action == "split":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        after_shot_id = str(payload.get("after_shot_id") or "").strip()
+        level = str(payload.get("level") or "scene").lower()
+        if not episode_id or not after_shot_id:
+            return web.json_response({"error": "bad_input"}, status=400)
+        await asyncio.to_thread(db.split_at_shot, project_id, episode_id, after_shot_id, level)
+        return web.json_response({"ok": True})
+    if action in ("move", "copy"):
+        episode_id = str(payload.get("episode_id") or "").strip()
+        shot_ids = payload.get("shot_ids")
+        if not episode_id or not isinstance(shot_ids, list) or not shot_ids:
+            return web.json_response({"error": "bad_input"}, status=400)
+        count = await asyncio.to_thread(
+            db.place_shots,
+            project_id,
+            episode_id,
+            [str(i) for i in shot_ids],
+            str(payload.get("act") or "第一幕"),
+            str(payload.get("scene") or "SCN 1"),
+            int(payload.get("clip") or 1),
+            mode=action,
+        )
+        return web.json_response({"ok": True, "count": count})
+    if action == "replace_asset":
+        shot_id = str(payload.get("shot_id") or "").strip()
+        asset_id = str(payload.get("asset_id") or "").strip()
+        if not shot_id or not asset_id:
+            return web.json_response({"error": "bad_input"}, status=400)
+        try:
+            res = await asyncio.to_thread(db.replace_shot_asset, project_id, shot_id, asset_id)
+        except KeyError:
+            return web.json_response({"error": "shot_not_found"}, status=404)
+        return web.json_response({"ok": True, **res})
+
+    shot_id = str(payload.get("shot_id") or "").strip()
+    if not shot_id:
+        return web.json_response({"error": "shot_id_required"}, status=400)
+    if action == "update":
+        ok = await asyncio.to_thread(db.update_shot, project_id, shot_id, payload)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "add_version":
+        asset_id = str(payload.get("asset_id") or "").strip()
+        if not asset_id:
+            return web.json_response({"error": "asset_id_required"}, status=400)
+        try:
+            ver = await asyncio.to_thread(
+                db.add_shot_version,
+                shot_id,
+                asset_id,
+                feedback=str(payload.get("feedback") or ""),
+                workflow_name=str(payload.get("workflow_name") or ""),
+            )
+        except KeyError:
+            return web.json_response({"error": "shot_not_found"}, status=404)
+        return web.json_response({"ok": True, "version": ver})
+    if action == "delete":
+        ok = await asyncio.to_thread(db.delete_shot, project_id, shot_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    return web.json_response({"error": "unknown_action"}, status=400)
+
+
+async def project_studio_assets(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    action = str(payload.get("action") or "create").lower()
+    project_id = str(payload.get("project_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+
+    db = _db()
+    if action == "create":
+        item = await asyncio.to_thread(db.create_studio_asset, project_id, payload)
+        return web.json_response({"ok": True, "asset": item}, status=201)
+    studio_asset_id = str(payload.get("studio_asset_id") or "").strip()
+    if not studio_asset_id:
+        return web.json_response({"error": "studio_asset_id_required"}, status=400)
+    if action == "add_version":
+        asset_id = str(payload.get("asset_id") or "").strip()
+        if not asset_id:
+            return web.json_response({"error": "asset_id_required"}, status=400)
+        try:
+            ver = await asyncio.to_thread(
+                db.add_studio_asset_version,
+                studio_asset_id,
+                asset_id,
+                state_label=str(payload.get("state_label") or "默认"),
+                notes=str(payload.get("notes") or ""),
+            )
+        except KeyError:
+            return web.json_response({"error": "studio_asset_not_found"}, status=404)
+        return web.json_response({"ok": True, "version": ver})
+    if action == "delete":
+        ok = await asyncio.to_thread(db.delete_studio_asset, project_id, studio_asset_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    return web.json_response({"error": "unknown_action"}, status=400)
+
+
+async def project_add_clips(request: web.Request) -> web.Response:
+    """Attach selected library assets into a project's episode shots or studio assets."""
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    project_id = str(payload.get("id") or payload.get("project_id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "id_required"}, status=400)
+    asset_ids = payload.get("asset_ids")
+    if isinstance(asset_ids, str):
+        asset_ids = [asset_ids]
+    if not isinstance(asset_ids, list) or not asset_ids:
+        return web.json_response({"error": "asset_ids_required"}, status=400)
+
+    episode_id = str(payload.get("episode_id") or "").strip()
+    target_kind = str(payload.get("target_kind") or "shot").strip()
+
+    def _run() -> dict[str, Any]:
+        db = _db()
+        proj = db.get_project_full(project_id)
+        if not proj:
+            raise KeyError("project_not_found")
+        ep_id = episode_id
+        if not ep_id:
+            eps = proj.get("episodes") or []
+            if eps:
+                ep_id = eps[0]["id"]
+            else:
+                ep_id = db.create_episode(project_id, {"code": "EP01", "title": "第一集"})["id"]
+        media = db.resolve_media_map([str(i) for i in asset_ids])
+        added = 0
+        shot_ids: list[str] = []
+        for aid in asset_ids:
+            sid = str(aid or "").strip()
+            if not sid:
+                continue
+            info = media.get(sid) or {}
+            title = str(info.get("name") or "素材").rsplit(".", 1)[0][:60]
+            if target_kind in ("character", "scene", "prop", "style"):
+                db.create_studio_asset(
+                    project_id,
+                    {"type": target_kind, "name": title, "active_asset_id": sid},
+                )
+            else:
+                shot_payload: dict[str, Any] = {"title": title, "asset_id": sid}
+                if info.get("kind") == "image":
+                    shot_payload["seconds"] = 3.0
+                created = db.create_shot(
+                    project_id,
+                    ep_id,
+                    shot_payload,
+                )
+                if created and created.get("id"):
+                    shot_ids.append(created["id"])
+            added += 1
+        return {"ok": True, "added": added, "episode_id": ep_id, "shot_ids": shot_ids}
+
+    try:
+        res = await asyncio.to_thread(_run)
+    except KeyError:
+        return web.json_response({"error": "project_not_found"}, status=404)
+    return web.json_response(res, headers={"Cache-Control": "no-store"})
+
+
+async def project_export(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    project_id = str(payload.get("project_id") or "").strip()
+    episode_id = str(payload.get("episode_id") or "").strip()
+    fmt = str(payload.get("format") or "fcp7_xml").lower()
+    if not project_id:
+        return web.json_response({"error": "project_id_required"}, status=400)
+    try:
+        fps = int(payload.get("fps") or 24)
+    except (TypeError, ValueError):
+        fps = 24
+    if fps not in (24, 25, 30, 60):
+        fps = 24
+
+    nle = _nle()
+    try:
+        if fmt == "jianying":
+            result = await asyncio.to_thread(nle.export_jianying_draft, project_id, episode_id)
+        elif fmt == "edl":
+            result = await asyncio.to_thread(nle.export_cmx3600_edl, project_id, episode_id, fps)
+        else:
+            result = await asyncio.to_thread(nle.export_fcp7_xmeml, project_id, episode_id, fps)
+    except ValueError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except Exception as error:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": str(error)}, status=500)
+    return web.json_response(result, status=200 if result.get("ok") else 400, headers={"Cache-Control": "no-store"})
 
 
 PROJECT_PAGE = """<!doctype html>
@@ -527,25 +416,36 @@ PROJECT_PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Waxa 项目</title>
+<title>Waxa Studio · 项目视图</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23008E59' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='3' width='13' height='10' rx='1.6'/%3E%3Cpath d='M1.5 6.2h13M5.2 3v10M10.8 3v10'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css">
+<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css?v=0.7.0">
 </head>
 <body>
-<div id="app" class="waxa-prj-app"></div>
-<script type="module" src="/waxa/static/waxa_project_v070.js"></script>
+<div id="waxa-project-root" class="waxa-prj-app"></div>
+<script type="module" src="/waxa/static/waxa_project_v070.js?v=0.7.0"></script>
 </body>
 </html>
 """
 
 
 async def projects_page(_request: web.Request) -> web.Response:
-    """The project workspace as a page of its own, like /waxa/assets."""
     return web.Response(
         text=PROJECT_PAGE,
         content_type="text/html",
+        charset="utf-8",
         headers={"Cache-Control": "no-store"},
     )
+
+
+async def static_asset(request: web.Request) -> web.Response:
+    name = request.match_info.get("name", "")
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return web.json_response({"error": "not_found"}, status=404)
+    web_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+    target = os.path.join(web_dir, name)
+    if not os.path.isfile(target):
+        return web.json_response({"error": "not_found"}, status=404)
+    return web.FileResponse(target, headers={"Cache-Control": "no-store"})
 
 
 def register_routes() -> None:
@@ -554,17 +454,25 @@ def register_routes() -> None:
         return
     try:
         from server import PromptServer
-    except Exception:  # noqa: BLE001 - not running inside ComfyUI
+    except Exception:  # noqa: BLE001
         return
-    routes = PromptServer.instance.routes
-    # The page owns the bare path; the JSON list sits one level down so the two
-    # cannot fight over the same URL.
-    routes.get(f"{ROUTE_PREFIX}")(projects_page)
+    instance = getattr(PromptServer, "instance", None)
+    routes = getattr(instance, "routes", None) if instance else None
+    if routes is None:
+        return
+    routes.get(ROUTE_PREFIX)(projects_page)
     routes.get(f"{ROUTE_PREFIX}/list")(projects_list)
+    routes.get(f"{ROUTE_PREFIX}/choices")(project_choices)
     routes.get(f"{ROUTE_PREFIX}/get")(project_get)
     routes.post(f"{ROUTE_PREFIX}/create")(project_create)
-    routes.post(f"{ROUTE_PREFIX}/save")(project_save)
-    routes.post(f"{ROUTE_PREFIX}/delete")(project_delete)
+    routes.post(f"{ROUTE_PREFIX}/update")(project_update)
+    routes.post(f"{ROUTE_PREFIX}/episodes")(project_episodes)
+    routes.post(f"{ROUTE_PREFIX}/shots")(project_shots)
+    routes.post(f"{ROUTE_PREFIX}/assets")(project_studio_assets)
+    routes.post(f"{ROUTE_PREFIX}/clips")(project_add_clips)
+    routes.post(f"{ROUTE_PREFIX}/export")(project_export)
+    routes.delete(f"{ROUTE_PREFIX}/delete")(project_delete)
+    routes.get("/waxa/static/{name}")(static_asset)
     _ROUTES_REGISTERED = True
 
 

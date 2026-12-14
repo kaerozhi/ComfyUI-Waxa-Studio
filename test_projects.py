@@ -1,219 +1,220 @@
-"""Tests for the projects store: one JSON file, replaced whole."""
+"""Offline tests for Waxa Studio (studio_db + studio_nle + node attach)."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import shutil
+import sys
 import tempfile
+import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
-import projects
+PACK_DIR = Path(__file__).resolve().parent
+COMFY_ROOT = PACK_DIR.parents[1]
+sys.path.insert(0, str(COMFY_ROOT))
+os.environ["WAXA_DISABLE_ROUTES"] = "1"
+
+pkg = types.ModuleType("waxa_test_pkg")
+pkg.__path__ = [str(PACK_DIR)]
+sys.modules["waxa_test_pkg"] = pkg
 
 
-def clip(asset_id="a1", **extra):
-    data = {"asset_id": asset_id, "in_sec": 1.5, "out_sec": 4}
-    data.update(extra)
-    return data
+def _load(module_name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(
+        f"waxa_test_pkg.{module_name}", PACK_DIR / filename
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[f"waxa_test_pkg.{module_name}"] = module
+    spec.loader.exec_module(module)
+    return module
 
 
-def tree(**extra):
-    data = {
-        "name": "仓鼠的冒险",
-        "description": "第一集",
-        "tags": ["仓鼠", "冒险"],
-        "episodes": [
-            {
-                "kind": "episode",
-                "number": 1,
-                "name": "灯塔",
-                "acts": [
-                    {
-                        "name": "第一幕",
-                        "scenes": [{"name": "开场", "clips": [clip()]}],
-                    }
-                ],
-            }
-        ],
-        "resources": [
-            {"kind": "setting", "category": "character", "name": "仓鼠", "asset_ids": ["r1"]}
-        ],
-    }
-    data.update(extra)
-    return data
+waxa_common = _load("waxa_common", "waxa_common.py")
+studio_db = _load("studio_db", "studio_db.py")
+studio_nle = _load("studio_nle", "studio_nle.py")
 
 
-class ProjectStoreTests(unittest.TestCase):
+class StudioDbTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.mkdtemp(prefix="waxa-projects-")
-        self.path = os.path.join(self.directory, "waxa", "projects.json")
-        self.patch = mock.patch.dict(os.environ, {"WAXA_PROJECTS_FILE": self.path})
-        self.patch.start()
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.old_db = os.environ.get("WAXA_STUDIO_DB")
+        os.environ["WAXA_STUDIO_DB"] = os.path.join(self.dir, "waxa_studio.db")
+        studio_db._INITIALIZED_PATH = None
 
     def tearDown(self):
-        self.patch.stop()
+        if self.old_db is None:
+            os.environ.pop("WAXA_STUDIO_DB", None)
+        else:
+            os.environ["WAXA_STUDIO_DB"] = self.old_db
 
-    def test_create_and_list(self):
-        project = projects.create_project(tree())
-        self.assertTrue(project["id"].startswith("prj-"))
-        self.assertEqual(project["rev"], 1)
-        self.assertTrue(os.path.exists(self.path))
+    def test_create_project_episodes_shots_and_node_attach(self):
+        proj = studio_db.create_project({"title": "寒山一梦"})
+        self.assertEqual(proj["title"], "寒山一梦")
+        self.assertEqual(len(proj["episodes"]), 1)
 
-        listing = projects.list_projects()
-        self.assertEqual(len(listing["projects"]), 1)
-        summary = listing["projects"][0]
-        self.assertEqual(summary["name"], "仓鼠的冒险")
-        self.assertEqual(summary["episodes"], 1)
-        self.assertEqual(summary["acts"], 1)
-        self.assertEqual(summary["scenes"], 1)
-        self.assertEqual(summary["clips"], 1)
-        self.assertEqual(summary["resources"], 1)
+        ep_id = proj["episodes"][0]["id"]
+        choices = studio_db.list_project_choices()
+        self.assertTrue(any(proj["id"] in c for c in choices))
+        choice_str = next(c for c in choices if proj["id"] in c)
 
-    def test_save_roundtrip_and_revision(self):
-        project = projects.create_project(tree())
-        updated = projects.save_project(project["id"], tree(name="改名"), project["rev"])
-        self.assertEqual(updated["name"], "改名")
-        self.assertEqual(updated["rev"], 2)
-        self.assertEqual(updated["created_at"], project["created_at"])
+        # First node save creates a new shot
+        res1 = studio_db.attach_asset_from_node(
+            choice_str,
+            "asset-1",
+            target_kind="shot",
+            episode_code="EP01",
+            target_name="开场远景",
+        )
+        self.assertTrue(res1["attached"])
 
-        reloaded = projects.get_project(project["id"])
-        self.assertEqual(reloaded["name"], "改名")
-        self.assertEqual(reloaded["rev"], 2)
+        # Second node save with same target_name appends v2!
+        res2 = studio_db.attach_asset_from_node(
+            choice_str,
+            "asset-2",
+            target_kind="shot",
+            episode_code="EP01",
+            target_name="开场远景",
+        )
+        self.assertEqual(res2["version"], "v2")
 
-    def test_stale_revision_is_refused(self):
-        project = projects.create_project(tree())
-        projects.save_project(project["id"], tree(name="A"), project["rev"])
-        with self.assertRaises(ValueError):
-            projects.save_project(project["id"], tree(name="B"), project["rev"])
-        self.assertEqual(projects.get_project(project["id"])["name"], "A")
+        full = studio_db.get_project_full(proj["id"])
+        self.assertEqual(len(full["shots"]), 1)
+        self.assertEqual(full["shots"][0]["asset_id"], "asset-2")
+        self.assertEqual(len(full["shots"][0]["versions"]), 2)
 
-    def test_save_without_revision_overwrites(self):
-        project = projects.create_project(tree())
-        saved = projects.save_project(project["id"], tree(name="B"), None)
-        self.assertEqual(saved["name"], "B")
+        # Attach character asset
+        char_res = studio_db.attach_asset_from_node(
+            choice_str,
+            "asset-char-1",
+            target_kind="character",
+            target_name="小吴",
+        )
+        self.assertTrue(char_res["attached"])
+        full2 = studio_db.get_project_full(proj["id"])
+        self.assertEqual(len(full2["assets"]), 1)
+        self.assertEqual(full2["assets"][0]["name"], "小吴")
 
-    def test_unknown_keys_and_bad_clips_are_dropped(self):
-        project = projects.create_project(
-            tree(
-                garbage="drop me",
-                episodes=[
-                    {
-                        "kind": "nonsense",
-                        "acts": [
-                            {
-                                "scenes": [
-                                    {
-                                        "clips": [
-                                            clip(out_sec=0),  # out before in: open ended
-                                            {"name": "no asset"},
-                                            clip("a2", version_id="take-2"),
-                                        ]
-                                    }
-                                ]
-                            }
-                        ],
-                    }
-                ],
+        # Export FCP7 XML & EDL & Jianying draft
+        fake_vid = os.path.join(self.dir, "clip.mp4")
+        with open(fake_vid, "wb") as f:
+            f.write(b"fake")
+        with mock.patch.object(
+            studio_db,
+            "resolve_media_map",
+            return_value={
+                "asset-2": {
+                    "id": "asset-2",
+                    "name": "clip.mp4",
+                    "path": fake_vid,
+                    "url": "/view?filename=clip.mp4",
+                    "thumb_url": "/waxa/media/thumb?id=asset-2",
+                    "kind": "video",
+                    "missing": False,
+                }
+            },
+        ), mock.patch.object(waxa_common, "output_dir", return_value=self.dir):
+            xml_res = studio_nle.export_fcp7_xmeml(proj["id"], ep_id, fps=24)
+            self.assertTrue(xml_res["ok"])
+            self.assertTrue(os.path.isfile(xml_res["abs_path"]))
+
+            edl_res = studio_nle.export_cmx3600_edl(proj["id"], ep_id, fps=24)
+            self.assertTrue(edl_res["ok"])
+            self.assertTrue(os.path.isfile(edl_res["abs_path"]))
+
+            jy_res = studio_nle.export_jianying_draft(proj["id"], ep_id)
+            self.assertTrue(jy_res["ok"])
+            self.assertTrue(os.path.isdir(jy_res["draft_dir"]))
+            draft_json = json.loads(
+                Path(jy_res["draft_dir"], "draft_content.json").read_text(encoding="utf-8")
             )
-        )
-        self.assertNotIn("garbage", project)
-        episode = project["episodes"][0]
-        self.assertEqual(episode["kind"], "episode")
-        clips = episode["acts"][0]["scenes"][0]["clips"]
-        self.assertEqual([c["asset_id"] for c in clips], ["a1", "a2"])
-        self.assertIsNone(clips[0]["out_sec"])
-        self.assertEqual(clips[0]["in_sec"], 1.5)
-        self.assertEqual(clips[1]["version_id"], "take-2")
-        self.assertIsNone(clips[0]["version_id"])
+            self.assertEqual(len(draft_json["materials"]["videos"]), 1)
 
-    def test_limits_truncate_instead_of_hanging(self):
-        project = projects.create_project(
-            tree(
-                episodes=[
-                    {
-                        "acts": [
-                            {
-                                "scenes": [
-                                    {"clips": [clip(f"a{i}") for i in range(600)]}
-                                ]
-                            }
-                        ]
-                    }
-                ]
-            )
-        )
-        clips = project["episodes"][0]["acts"][0]["scenes"][0]["clips"]
-        self.assertEqual(len(clips), projects.LIMITS["clips"])
+    def test_timeline_hierarchy_operations(self):
+        proj = studio_db.create_project({"title": "层级时间轴测试"})
+        ep_id = proj["episodes"][0]["id"]
+        s1 = studio_db.create_shot(proj["id"], ep_id, {"title": "镜头1", "asset_id": "a1"})
+        s2 = studio_db.create_shot(proj["id"], ep_id, {"title": "镜头2", "asset_id": "a2"})
+        s3 = studio_db.create_shot(proj["id"], ep_id, {"title": "镜头3", "asset_id": "a3"})
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertEqual(by_id[s1["id"]]["act"], "第一幕")
+        self.assertEqual(by_id[s1["id"]]["scene"], "SCN 1")
 
-    def test_corrupt_file_is_kept_aside(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        with open(self.path, "w", encoding="utf-8") as handle:
-            handle.write("{not json")
-        listing = projects.list_projects()
-        self.assertEqual(listing["projects"], [])
-        leftovers = [n for n in os.listdir(os.path.dirname(self.path)) if ".corrupt-" in n]
-        self.assertEqual(len(leftovers), 1)
-        with open(os.path.join(os.path.dirname(self.path), leftovers[0]), encoding="utf-8") as handle:
-            self.assertEqual(handle.read(), "{not json")
+        # Split scene after s1 -> s2, s3 become SCN 2
+        studio_db.split_at_shot(proj["id"], ep_id, s1["id"], level="scene")
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertEqual(by_id[s1["id"]]["scene"], "SCN 1")
+        self.assertEqual(by_id[s2["id"]]["scene"], "SCN 2")
+        self.assertEqual(by_id[s3["id"]]["scene"], "SCN 2")
 
-    def test_failed_write_leaves_previous_file_untouched(self):
-        project = projects.create_project(tree(name="原始"))
-        with mock.patch.object(projects.os, "replace", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                projects.create_project(tree(name="新"))
-        with open(self.path, encoding="utf-8") as handle:
-            stored = json.load(handle)
-        self.assertEqual(len(stored["projects"]), 1)
-        self.assertEqual(stored["projects"][0]["name"], "原始")
-        self.assertFalse(
-            [n for n in os.listdir(os.path.dirname(self.path)) if n.endswith(".tmp")]
-        )
-        self.assertEqual(projects.get_project(project["id"])["name"], "原始")
+        # Split act after s2 -> s3 becomes 第二幕 / SCN 1
+        studio_db.split_at_shot(proj["id"], ep_id, s2["id"], level="act")
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertEqual(by_id[s3["id"]]["act"], "第二幕")
+        self.assertEqual(by_id[s3["id"]]["scene"], "SCN 1")
 
-    def test_delete(self):
-        project = projects.create_project(tree())
-        self.assertTrue(projects.delete_project(project["id"]))
-        self.assertFalse(projects.delete_project(project["id"]))
-        self.assertEqual(projects.list_projects()["projects"], [])
+        # Move s3 to 第一幕 / SCN 1 / clip 1
+        studio_db.place_shots(proj["id"], ep_id, [s3["id"]], target_act="第一幕", target_scene="SCN 1", target_clip_pos=1, mode="move")
+        full = studio_db.get_project_full(proj["id"])
+        ordered = sorted(full["shots"], key=lambda x: x["timeline_order"])
+        self.assertEqual([x["id"] for x in ordered], [s3["id"], s1["id"], s2["id"]])
+        self.assertEqual(ordered[0]["act"], "第一幕")
+        self.assertEqual(ordered[0]["scene"], "SCN 1")
 
-    def test_save_unknown_project(self):
-        with self.assertRaises(KeyError):
-            projects.save_project("prj-missing", tree(), None)
+        # Copy s1 to 第二幕 / SCN 1 / clip 1
+        studio_db.place_shots(proj["id"], ep_id, [s1["id"]], target_act="第二幕", target_scene="SCN 1", target_clip_pos=1, mode="copy")
+        full = studio_db.get_project_full(proj["id"])
+        self.assertEqual(len(full["shots"]), 4)
 
-    def test_clip_asset_ids_collects_every_reference(self):
-        project = projects.create_project(
-            tree(
-                episodes=[
-                    {
-                        "acts": [
-                            {
-                                "scenes": [
-                                    {
-                                        "clips": [
-                                            clip("a1"),
-                                            clip("a2", version_id="a3"),
-                                        ]
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ]
-            )
-        )
-        self.assertEqual(set(projects.project_clip_ids(project)), {"a1", "a2", "a3", "r1"})
+        # Archive s2 and restore
+        studio_db.archive_shots_batch(proj["id"], [s2["id"]], archived=True)
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertEqual(by_id[s2["id"]]["lifecycle"], "archived")
+        studio_db.archive_shots_batch(proj["id"], [s2["id"]], archived=False)
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertEqual(by_id[s2["id"]]["lifecycle"], "active")
 
-    def test_copy_is_detached(self):
-        project = projects.create_project(tree())
-        duplicate = projects.copy_project(project)
-        duplicate["episodes"][0]["acts"][0]["scenes"][0]["clips"][0]["asset_id"] = "changed"
-        self.assertEqual(
-            projects.get_project(project["id"])["episodes"][0]["acts"][0]["scenes"][0]["clips"][0][
-                "asset_id"
-            ],
-            "a1",
-        )
+        # Replace asset on s1
+        updated = studio_db.replace_shot_asset(proj["id"], s1["id"], "a-replaced")
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["asset_id"], "a-replaced")
+
+        # Merge s1 and s2 into one multi-version shot and verify ComfyUI assets DB sync
+        import sqlite3
+        assets_db = os.path.join(self.dir, "comfy_assets.db")
+        con = sqlite3.connect(assets_db)
+        con.execute("CREATE TABLE assets (id TEXT PRIMARY KEY, user_metadata TEXT, created_at TEXT)")
+        con.execute("INSERT INTO assets VALUES ('a-replaced', '{}', '2026-01-01')")
+        con.execute("INSERT INTO assets VALUES ('a2', '{}', '2026-01-02')")
+        con.commit()
+        con.close()
+
+        with mock.patch.object(waxa_common, "assets_db_path", return_value=assets_db):
+            merged = studio_db.merge_shots_to_versions(proj["id"], [s1["id"], s2["id"]])
+        self.assertIsNotNone(merged)
+        self.assertEqual(merged["shot_id"], s1["id"])
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertNotIn(s2["id"], by_id)
+        self.assertGreaterEqual(len(by_id[s1["id"]]["versions"]), 2)
+
+        con = sqlite3.connect(assets_db)
+        m1 = json.loads(con.execute("SELECT user_metadata FROM assets WHERE id='a-replaced'").fetchone()[0])
+        m2 = json.loads(con.execute("SELECT user_metadata FROM assets WHERE id='a2'").fetchone()[0])
+        con.close()
+        self.assertEqual(m1["waxa_version"]["set"], m2["waxa_version"]["set"])
+        self.assertTrue(m1["waxa_version"]["main"])
+        self.assertFalse(m2["waxa_version"]["main"])
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)

@@ -25,6 +25,9 @@ edit can continue there instead of being baked into pixels.
 
 from __future__ import annotations
 
+import asyncio
+import atexit
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -52,9 +55,27 @@ CRF = 20
 PRESET = "veryfast"
 OUTPUT_SUBDIR = "waxa_stitch"
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi")
+MAX_JOBS = 64
 
 _JOBS: dict[str, dict[str, Any]] = {}
 _JOB_LOCK = threading.Lock()
+_JOB_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="waxa-stitch")
+_ACTIVE_PROCS: set[subprocess.Popen[str]] = set()
+_PROC_LOCK = threading.Lock()
+
+
+def _cleanup_procs() -> None:
+    with _PROC_LOCK:
+        procs = list(_ACTIVE_PROCS)
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+
+
+atexit.register(_cleanup_procs)
 
 
 # ------------------------------------------------------------------ environment
@@ -76,20 +97,22 @@ def _exe(name: str) -> str | None:
     return None
 
 
-def _output_dir() -> str:
-    import folder_paths
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:
+        import waxa_common  # type: ignore
 
-    return os.path.abspath(folder_paths.get_output_directory())
+    return waxa_common
+
+
+def _output_dir() -> str:
+    return _common().output_dir()
 
 
 def _asset_rows(ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Reuse the montage lookup: same library, same ``{name, path, title}``."""
-    try:
-        from .montage import _asset_rows as lookup
-    except ImportError:  # standalone import (tests, scripts)
-        from montage import _asset_rows as lookup
-
-    return lookup(ids)
+    """Lookup ``{name, path, title}`` from the shared asset database helper."""
+    return _common().asset_rows(ids)
 
 
 def _ratio_to_float(value: Any) -> float:
@@ -265,12 +288,23 @@ def _normalise(raw: Any, rows: dict[str, dict[str, Any]]) -> list[dict[str, Any]
         if not info or float(info.get("duration") or 0) <= 0:
             continue
         total = float(info["duration"])
-        start = max(0.0, min(total, float(entry.get("in") or 0.0)))
-        end = float(entry.get("out") or total)
+        try:
+            raw_in = float(entry.get("in") if entry.get("in") is not None else 0.0)
+            raw_out = float(entry.get("out") if entry.get("out") is not None else total)
+        except (TypeError, ValueError) as error:
+            raise ValueError("裁剪时间点必须是数字。") from error
+        start = max(0.0, min(total, raw_in))
+        end = raw_out
         if end <= 0 or end > total:
             end = total
         if end - start < MIN_CLIP:
-            start, end = 0.0, total
+            if total <= MIN_CLIP:
+                start, end = 0.0, total
+            elif start + MIN_CLIP <= total:
+                end = start + MIN_CLIP
+            else:
+                start = max(0.0, total - MIN_CLIP)
+                end = total
         clips.append(
             {
                 "id": asset_id,
@@ -345,13 +379,14 @@ def _build_command(
         # fps first: a 60fps clip mixed with 24 has to land on the same grid
         # before concat, and setsar keeps a non-square source from drifting.
         chains.append(
-            f"[{index}:v]fps={fps:g},{geometry},setsar=1,format=yuv420p[v{index}]"
+            f"[{index}:v]fps={fps:g},{geometry},setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v{index}]"
         )
         if keep_audio:
             audio_index = silent_audio.get(index, index)
             chains.append(
                 f"[{audio_index}:a]aresample={AUDIO_RATE},"
-                f"aformat=channel_layouts=stereo[a{index}]"
+                f"aformat=channel_layouts=stereo,"
+                f"apad,atrim=duration={clip['duration']:.3f},asetpts=PTS-STARTPTS[a{index}]"
             )
 
     if keep_audio:
@@ -393,6 +428,28 @@ def _job_update(job_id: str, **fields: Any) -> None:
             job.update(fields)
 
 
+def _prune_jobs() -> None:
+    with _JOB_LOCK:
+        if len(_JOBS) <= MAX_JOBS:
+            return
+        finished = [
+            (jid, float(job.get("created") or 0.0))
+            for jid, job in _JOBS.items()
+            if job.get("state") != "running"
+        ]
+        finished.sort(key=lambda item: item[1])
+        for jid, _ in finished[: max(0, len(_JOBS) - MAX_JOBS)]:
+            _JOBS.pop(jid, None)
+
+
+def _remove_partial(path: str) -> None:
+    if path and os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _run_job(
     job_id: str, cmd: list[str], total: float, out_path: str, filename: str
 ) -> None:
@@ -407,28 +464,67 @@ def _run_job(
             bufsize=1,
         )
     except OSError as error:
+        _remove_partial(out_path)
         _job_update(job_id, state="error", message=f"无法启动 ffmpeg：{error}")
         return
 
-    tail: list[str] = []
-    assert proc.stdout is not None
-    for raw in proc.stdout:
-        line = raw.strip()
-        if line:
-            tail.append(line)
-            if len(tail) > 40:
-                del tail[:-40]
-        match = re.match(r"out_time_ms=(\d+)", line)
-        if match and total > 0:
-            seconds = int(match.group(1)) / 1_000_000
-            percent = min(99, int(seconds / total * 100))
-            if percent > 0:
-                _job_update(job_id, percent=percent)
-        elif line == "progress=end":
-            _job_update(job_id, percent=99)
+    with _PROC_LOCK:
+        _ACTIVE_PROCS.add(proc)
 
-    code = proc.wait()
+    timed_out = threading.Event()
+    timeout_sec = max(300.0, float(total) * 20.0)
+
+    def _kill_on_timeout() -> None:
+        timed_out.set()
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+
+    watchdog = threading.Timer(timeout_sec, _kill_on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
+
+    tail: list[str] = []
+    code = -1
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.strip()
+            if line:
+                tail.append(line)
+                if len(tail) > 40:
+                    del tail[:-40]
+            match = re.match(r"out_time_ms=(\d+)", line)
+            if match and total > 0:
+                seconds = int(match.group(1)) / 1_000_000
+                percent = min(99, int(seconds / total * 100))
+                if percent > 0:
+                    _job_update(job_id, percent=percent)
+            elif line == "progress=end":
+                _job_update(job_id, percent=99)
+        code = proc.wait()
+    except Exception as error:  # noqa: BLE001
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError:
+            pass
+        _remove_partial(out_path)
+        _job_update(job_id, state="error", message=f"ffmpeg 执行异常：{error}")
+        return
+    finally:
+        watchdog.cancel()
+        with _PROC_LOCK:
+            _ACTIVE_PROCS.discard(proc)
+
+    if timed_out.is_set():
+        _remove_partial(out_path)
+        _job_update(job_id, state="error", message="ffmpeg 转码超时已中止。")
+        return
     if code != 0:
+        _remove_partial(out_path)
         message = "；".join(tail[-3:]) or f"ffmpeg 退出码 {code}"
         _job_update(job_id, state="error", message=message)
         return
@@ -448,38 +544,11 @@ def _run_job(
 
 def _register(path: str, filename: str, mime: str) -> None:
     """Show the new clip without waiting for a full library scan."""
-    try:
-        from app.assets.services.ingest import register_file_in_place
-    except Exception:  # noqa: BLE001 - older ComfyUI; the next scan picks it up
-        return
-    try:
-        result = register_file_in_place(path, filename, ["output"], mime)
-    except Exception as error:  # noqa: BLE001 - never fail the request over indexing
-        print(f"[waxa-tools] stitch indexing skipped: {error}")
-        return
-    asset_id = getattr(getattr(result, "asset", None), "id", None)
-    if not asset_id:
-        return
-    try:  # same "registered as an upload" cleanup the montage does
-        from .montage import _strip_upload_tag
-    except ImportError:
-        from montage import _strip_upload_tag
-
-    _strip_upload_tag(str(asset_id))
+    _common().register_output_asset(path, filename, mime, label="stitch")
 
 
 def _unique_path() -> tuple[str, str]:
-    out_dir = os.path.join(_output_dir(), OUTPUT_SUBDIR)
-    os.makedirs(out_dir, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    filename = f"stitch_{stamp}.mp4"
-    path = os.path.join(out_dir, filename)
-    suffix = 1
-    while os.path.exists(path):
-        suffix += 1
-        filename = f"stitch_{stamp}_{suffix}.mp4"
-        path = os.path.join(out_dir, filename)
-    return path, filename
+    return _common().unique_output_path(OUTPUT_SUBDIR, "stitch", "mp4")
 
 
 # ---------------------------------------------------------------------- project
@@ -598,16 +667,7 @@ def _xmeml(
 # ----------------------------------------------------------------------- routes
 
 
-async def probe(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
-        return web.json_response({"error": "invalid_json"}, status=400)
-
-    ids = [str(value) for value in (payload.get("ids") or []) if value]
-    if not ids:
-        return web.json_response({"error": "no_ids"}, status=400)
-
+def _probe_clips_sync(ids: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
     rows = _asset_rows(ids)
     clips = []
     skipped = []
@@ -634,6 +694,58 @@ async def probe(request: web.Request) -> web.Response:
                 "has_audio": bool(info.get("has_audio")),
             }
         )
+    return clips, skipped
+
+
+def _prepare_clips_sync(requested: list[Any]) -> list[dict[str, Any]]:
+    ids = [str(item.get("id") or "") for item in requested if isinstance(item, dict)]
+    rows = _asset_rows(ids)
+    return _normalise(requested, rows)
+
+
+def _write_project_xml_sync(xml: str) -> tuple[str, str]:
+    out_dir = os.path.join(_output_dir(), OUTPUT_SUBDIR)
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    suffix = 1
+    while True:
+        filename = (
+            f"waxa_stitch_{stamp}.xml"
+            if suffix == 1
+            else f"waxa_stitch_{stamp}_{suffix}.xml"
+        )
+        path = os.path.join(out_dir, filename)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        except FileExistsError:
+            suffix += 1
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(xml)
+        return filename, path
+
+
+async def _read_json_dict(request: web.Request) -> dict[str, Any] | None:
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+async def probe(request: web.Request) -> web.Response:
+    payload = await _read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+
+    raw_ids = payload.get("ids") or []
+    if not isinstance(raw_ids, list):
+        return web.json_response({"error": "invalid_ids"}, status=400)
+    ids = [str(value) for value in raw_ids if value]
+    if not ids:
+        return web.json_response({"error": "no_ids"}, status=400)
+
+    clips, skipped = await asyncio.to_thread(_probe_clips_sync, ids)
     return web.json_response(
         {"ok": True, "clips": clips, "skipped": skipped, "max_clips": MAX_CLIPS},
         headers={"Cache-Control": "no-store"},
@@ -641,12 +753,13 @@ async def probe(request: web.Request) -> web.Response:
 
 
 async def stitch(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
+    payload = await _read_json_dict(request)
+    if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
 
     requested = payload.get("clips") or []
+    if not isinstance(requested, list):
+        return web.json_response({"error": "bad_input", "message": "clips 必须是数组。"}, status=400)
     if len(requested) < 2:
         return web.json_response(
             {"error": "need_two", "message": "至少要选择两段视频。"}, status=400
@@ -660,8 +773,10 @@ async def stitch(request: web.Request) -> web.Response:
             status=400,
         )
 
-    rows = _asset_rows([str(item.get("id") or "") for item in requested if isinstance(item, dict)])
-    clips = _normalise(requested, rows)
+    try:
+        clips = await asyncio.to_thread(_prepare_clips_sync, requested)
+    except ValueError as error:
+        return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
     if len(clips) < 2:
         return web.json_response(
             {"error": "no_clips", "message": "选中的资产里可用的视频不足两段。"},
@@ -702,6 +817,7 @@ async def stitch(request: web.Request) -> web.Response:
         ffmpeg, clips, width, height, fps, fit, keep_audio, out_path
     )
 
+    _prune_jobs()
     job_id = uuid.uuid4().hex
     total = _clip_durations(clips)
     with _JOB_LOCK:
@@ -713,11 +829,7 @@ async def stitch(request: web.Request) -> web.Response:
             "result": None,
             "title": filename,
         }
-    threading.Thread(
-        target=_run_job,
-        args=(job_id, cmd, total, out_path, filename),
-        daemon=True,
-    ).start()
+    _JOB_EXECUTOR.submit(_run_job, job_id, cmd, total, out_path, filename)
 
     return web.json_response(
         {
@@ -750,17 +862,26 @@ async def progress(request: web.Request) -> web.Response:
 
 
 async def project(request: web.Request) -> web.Response:
-    try:
-        payload = await request.json()
-    except ValueError:
+    payload = await _read_json_dict(request)
+    if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
 
     requested = payload.get("clips") or []
-    if not requested:
+    if not isinstance(requested, list) or not requested:
         return web.json_response({"error": "no_clips"}, status=400)
+    if len(requested) > MAX_CLIPS:
+        return web.json_response(
+            {
+                "error": "too_many",
+                "message": f"最多 {MAX_CLIPS} 段，当前选了 {len(requested)} 段。",
+            },
+            status=400,
+        )
 
-    rows = _asset_rows([str(item.get("id") or "") for item in requested if isinstance(item, dict)])
-    clips = _normalise(requested, rows)
+    try:
+        clips = await asyncio.to_thread(_prepare_clips_sync, requested)
+    except ValueError as error:
+        return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
     if not clips:
         return web.json_response({"error": "no_clips"}, status=400)
 
@@ -774,6 +895,8 @@ async def project(request: web.Request) -> web.Response:
         fps_choice = float(payload.get("fps") or 0) or None
     except (TypeError, ValueError):
         fps_choice = None
+    if fps_choice not in (None, 24, 25, 30):
+        fps_choice = None
     keep_audio = bool(payload.get("audio", True))
 
     try:
@@ -785,14 +908,7 @@ async def project(request: web.Request) -> web.Response:
     if not name:
         name = "waxa " + time.strftime("%Y-%m-%d %H.%M")
     xml = _xmeml(clips, width, height, fps, keep_audio, name)
-
-    out_dir = os.path.join(_output_dir(), OUTPUT_SUBDIR)
-    os.makedirs(out_dir, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    filename = f"waxa_stitch_{stamp}.xml"
-    path = os.path.join(out_dir, filename)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(xml)
+    filename, path = await asyncio.to_thread(_write_project_xml_sync, xml)
 
     return web.json_response(
         {

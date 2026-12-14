@@ -30,5 +30,84 @@
         "tooltip": "可直接用于 SaveImage 或 Image Saver 的保存前缀，例如 'Krea2/2026-10-17/pornmasterv31'。SaveImage 会把斜杠变成子文件夹，并自己补上 '_00001_'。"
       }
     }
+  },
+  "WaxaSaveImageToProject": {
+    "display_name": "保存图像到 Waxa 项目",
+    "description": "将图像保存到 ComfyUI output 目录、立即登记进资产库，并自动导入所选 Waxa Studio 项目的分镜或设定中。",
+    "inputs": {
+      "images": { "name": "图像", "tooltip": "要保存并导入项目的图像。" },
+      "project": {
+        "name": "目标项目",
+        "tooltip": "选择要自动导入的 Waxa Studio 项目；选 '<none>' 则只保存不关联。",
+        "options": { "<none>": "不关联项目" }
+      },
+      "target_kind": {
+        "name": "导入位置",
+        "tooltip": "导入为剧集分镜（shot），或角色/场景/道具/风格设定。",
+        "options": {
+          "shot": "剧集分镜",
+          "character": "角色设定",
+          "scene": "场景设定",
+          "prop": "道具设定",
+          "style": "风格参考"
+        }
+      },
+      "episode_code": { "name": "剧集编号", "tooltip": "目标剧集编号（如 EP01，仅导入分镜时生效）。" },
+      "target_name": { "name": "分镜/设定名称", "tooltip": "留空新建；若与项目内已有分镜或设定同名，则自动追加为新版本。" },
+      "filename_prefix": { "name": "文件名前缀", "tooltip": "output 目录下的保存前缀。" }
+    },
+    "outputs": {
+      "0": { "name": "图像", "tooltip": "原样透传输入的图像。" }
+    }
+  },
+  "WaxaSaveVideoToProject": {
+    "display_name": "保存视频到 Waxa 项目",
+    "description": "将视频保存到 ComfyUI output 目录、立即登记进资产库，并自动导入所选 Waxa Studio 项目的分镜或设定中。",
+    "inputs": {
+      "video": { "name": "视频", "tooltip": "要保存并导入项目的视频。" },
+      "project": {
+        "name": "目标项目",
+        "tooltip": "选择要自动导入的 Waxa Studio 项目；选 '<none>' 则只保存不关联。",
+        "options": { "<none>": "不关联项目" }
+      },
+      "target_kind": {
+        "name": "导入位置",
+        "tooltip": "导入为剧集分镜（shot），或角色/场景/道具/风格设定。",
+        "options": {
+          "shot": "剧集分镜",
+          "character": "角色设定",
+          "scene": "场景设定",
+          "prop": "道具设定",
+          "style": "风格参考"
+        }
+      },
+      "episode_code": { "name": "剧集编号", "tooltip": "目标剧集编号（如 EP01，仅导入分镜时生效）。" },
+      "target_name": { "name": "分镜/设定名称", "tooltip": "留空新建；若与项目内已有分镜或设定同名，则自动追加为新版本。" },
+      "filename_prefix": { "name": "文件名前缀", "tooltip": "output 目录下的保存前缀。" },
+      "format": {
+        "name": "容器格式",
+        "tooltip": "视频封装格式。",
+        "options": {
+          "auto": "自动",
+          "mp4": "mp4",
+          "mkv": "mkv",
+          "webm": "webm",
+          "mov": "mov"
+        }
+      },
+      "codec": {
+        "name": "视频编码",
+        "tooltip": "视频编码格式。",
+        "options": {
+          "auto": "自动",
+          "h264": "h264",
+          "av1": "av1",
+          "prores": "prores"
+        }
+      }
+    },
+    "outputs": {
+      "0": { "name": "视频", "tooltip": "原样透传输入的视频。" }
+    }
   }
 }

@@ -1,0 +1,315 @@
+"""Waxa Studio — NLE Exporter (FCP7 XMEML, CMX3600 EDL, Jianying Draft) & Cut Builder.
+
+Exports reference exact local media paths resolved from ComfyUI's asset library.
+Generated export files are written to ``output/waxa_studio/`` (or directly into
+JianyingPro's local draft root on Windows when present).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.parse
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+OUTPUT_SUBDIR = "waxa_studio"
+
+
+def _db():
+    try:
+        from . import studio_db
+    except ImportError:
+        import studio_db  # type: ignore
+
+    return studio_db
+
+
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:
+        import waxa_common  # type: ignore
+
+    return waxa_common
+
+
+def _path_to_file_url(p: Path) -> str:
+    posix = p.resolve().as_posix()
+    encoded = urllib.parse.quote(posix, safe="/:")
+    return f"file://localhost/{encoded}"
+
+
+def _export_dir() -> Path:
+    out_dir = Path(_common().output_dir()) / OUTPUT_SUBDIR / "exports"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
+def _collect_episode_clips(
+    project_id: str, episode_id: str
+) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
+    proj = _db().get_project_full(project_id)
+    if not proj:
+        raise ValueError("项目不存在。")
+    episodes = proj.get("episodes") or []
+    ep = next((e for e in episodes if e["id"] == episode_id), None)
+    if not ep:
+        ep = episodes[0] if episodes else {"id": episode_id, "code": "EP01", "title": proj["title"]}
+
+    shots = [s for s in (proj.get("shots") or []) if s.get("episode_id") == ep["id"]]
+    shots.sort(key=lambda x: int(x.get("timeline_order") or 0))
+
+    clips: list[dict[str, Any]] = []
+    cursor_sec = 0.0
+    for idx, s in enumerate(shots, start=1):
+        full_dur = max(0.5, float(s.get("seconds") or 5.0))
+        trim_in = max(0.0, float(s.get("trim_in_sec") or 0.0))
+        raw_out = float(s.get("trim_out_sec") or 0.0)
+        trim_out = raw_out if raw_out > trim_in else full_dur
+        eff_dur = max(0.04, trim_out - trim_in)
+        media = s.get("media") or {}
+        raw_path = str(media.get("path") or "")
+        abs_path = Path(raw_path).resolve() if raw_path and os.path.isfile(raw_path) else None
+        clips.append({
+            "index": idx,
+            "id": s["id"],
+            "asset_id": s.get("asset_id") or "",
+            "name": f"{ep.get('code', 'EP01')}_S{idx:02d}_{str(s.get('title') or 'Shot')[:24]}",
+            "title": s.get("title") or f"Shot {idx}",
+            "start_sec": cursor_sec,
+            "duration_sec": eff_dur,
+            "full_duration_sec": max(full_dur, trim_out),
+            "trim_in_sec": trim_in,
+            "trim_out_sec": trim_out,
+            "abs_path": abs_path,
+            "kind": media.get("kind") or "video",
+        })
+        cursor_sec += eff_dur
+    return proj, ep, clips
+
+
+def export_fcp7_xmeml(project_id: str, episode_id: str, fps: int = 24) -> dict[str, Any]:
+    proj, ep, vclips = _collect_episode_clips(project_id, episode_id)
+    if not vclips:
+        return {"ok": False, "error": "当前剧集暂无分镜可导出。"}
+
+    total_frames = sum(int(round(c["duration_sec"] * fps)) for c in vclips)
+    xmeml = ET.Element("xmeml", version="5")
+    seq = ET.SubElement(xmeml, "sequence", id=f"seq_{ep['id']}")
+    ET.SubElement(seq, "name").text = f"{proj['title']} - {ep['title']}"
+    ET.SubElement(seq, "duration").text = str(total_frames)
+    rate = ET.SubElement(seq, "rate")
+    ET.SubElement(rate, "timebase").text = str(fps)
+    ET.SubElement(rate, "ntsc").text = "FALSE"
+
+    tc = ET.SubElement(seq, "timecode")
+    tc_rate = ET.SubElement(tc, "rate")
+    ET.SubElement(tc_rate, "timebase").text = str(fps)
+    ET.SubElement(tc_rate, "ntsc").text = "FALSE"
+    ET.SubElement(tc, "string").text = "01:00:00:00"
+    ET.SubElement(tc, "frame").text = str(3600 * fps)
+    ET.SubElement(tc, "displayformat").text = "NDF"
+
+    media = ET.SubElement(seq, "media")
+    video = ET.SubElement(media, "video")
+    vfmt = ET.SubElement(video, "format")
+    vsc = ET.SubElement(vfmt, "samplecharacteristics")
+    ET.SubElement(vsc, "width").text = "1920"
+    ET.SubElement(vsc, "height").text = "1080"
+    ET.SubElement(vsc, "pixelaspectratio").text = "square"
+    vtrack = ET.SubElement(video, "track")
+
+    cursor_f = 0
+    linked_files = 0
+    for c in vclips:
+        in_f = max(0, int(round(c["trim_in_sec"] * fps)))
+        out_f = max(in_f + 1, int(round(c["trim_out_sec"] * fps)))
+        dur_f = out_f - in_f
+        full_f = max(out_f, int(round(c["full_duration_sec"] * fps)))
+        ci = ET.SubElement(vtrack, "clipitem", id=f"clip_{c['id']}")
+        ET.SubElement(ci, "name").text = c["name"]
+        ET.SubElement(ci, "duration").text = str(full_f)
+        cr = ET.SubElement(ci, "rate")
+        ET.SubElement(cr, "timebase").text = str(fps)
+        ET.SubElement(cr, "ntsc").text = "FALSE"
+        ET.SubElement(ci, "start").text = str(cursor_f)
+        ET.SubElement(ci, "end").text = str(cursor_f + dur_f)
+        ET.SubElement(ci, "in").text = str(in_f)
+        ET.SubElement(ci, "out").text = str(out_f)
+
+        if c["abs_path"]:
+            linked_files += 1
+            f_el = ET.SubElement(ci, "file", id=f"file_{c['id']}")
+            ET.SubElement(f_el, "name").text = c["abs_path"].name
+            ET.SubElement(f_el, "pathurl").text = _path_to_file_url(c["abs_path"])
+            fr = ET.SubElement(f_el, "rate")
+            ET.SubElement(fr, "timebase").text = str(fps)
+            ET.SubElement(fr, "ntsc").text = "FALSE"
+            ET.SubElement(f_el, "duration").text = str(full_f)
+            fm = ET.SubElement(f_el, "media")
+            fv = ET.SubElement(fm, "video")
+            ET.SubElement(fv, "duration").text = str(full_f)
+        cursor_f += dur_f
+
+    out_dir = _export_dir()
+    safe_code = (ep.get("code") or "EP01").replace("/", "_").replace("\\", "_")
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    filename = f"{safe_code}_{stamp}_resolve_premiere.xml"
+    out_file = out_dir / filename
+    ET.indent(xmeml, space="  ")
+    xml_bytes = b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(xmeml, encoding="utf-8")
+    out_file.write_bytes(xml_bytes)
+
+    return {
+        "ok": True,
+        "format": "fcp7_xml",
+        "filename": filename,
+        "subfolder": f"{OUTPUT_SUBDIR}/exports",
+        "abs_path": str(out_file),
+        "url": f"/view?filename={urllib.parse.quote(filename)}&subfolder={urllib.parse.quote(OUTPUT_SUBDIR + '/exports')}&type=output",
+        "clip_count": len(vclips),
+        "linked_files": linked_files,
+        "hint": "在 DaVinci Resolve 中「文件 → 导入 → 时间线(XML)」，或在 Premiere Pro 中直接导入此 .xml 文件。",
+    }
+
+
+def export_cmx3600_edl(project_id: str, episode_id: str, fps: int = 24) -> dict[str, Any]:
+    proj, ep, vclips = _collect_episode_clips(project_id, episode_id)
+    if not vclips:
+        return {"ok": False, "error": "当前剧集暂无分镜可导出。"}
+
+    def _tc(sec: float) -> str:
+        total_f = int(round(sec * fps))
+        ff = total_f % fps
+        s_tot = total_f // fps
+        ss = s_tot % 60
+        mm = (s_tot // 60) % 60
+        hh = s_tot // 3600
+        return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
+
+    lines = [
+        f"TITLE: {proj['title']} - {ep['title']}",
+        "FCM: NON-DROP FRAME",
+        "",
+    ]
+    rec_cursor = 3600.0
+    for idx, c in enumerate(vclips, start=1):
+        dur = c["duration_sec"]
+        reel = f"AX{idx:03d}"
+        lines.append(
+            f"{idx:03d}  {reel:<8} V     C        "
+            f"{_tc(c['trim_in_sec'])} {_tc(c['trim_out_sec'])} {_tc(rec_cursor)} {_tc(rec_cursor + dur)}"
+        )
+        lines.append(f"* FROM CLIP NAME: {c['abs_path'].name if c['abs_path'] else c['title']}")
+        lines.append("")
+        rec_cursor += dur
+
+    out_dir = _export_dir()
+    safe_code = (ep.get("code") or "EP01").replace("/", "_").replace("\\", "_")
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    filename = f"{safe_code}_{stamp}_timeline.edl"
+    out_file = out_dir / filename
+    out_file.write_text("\n".join(lines), encoding="utf-8")
+
+    return {
+        "ok": True,
+        "format": "edl",
+        "filename": filename,
+        "subfolder": f"{OUTPUT_SUBDIR}/exports",
+        "abs_path": str(out_file),
+        "url": f"/view?filename={urllib.parse.quote(filename)}&subfolder={urllib.parse.quote(OUTPUT_SUBDIR + '/exports')}&type=output",
+        "clip_count": len(vclips),
+        "hint": "通用 CMX 3600 EDL 已导出，可直接导入 Resolve / Premiere / Avid。",
+    }
+
+
+def export_jianying_draft(project_id: str, episode_id: str) -> dict[str, Any]:
+    proj, ep, vclips = _collect_episode_clips(project_id, episode_id)
+    if not vclips:
+        return {"ok": False, "error": "当前剧集暂无分镜可导出。"}
+
+    now_us = int(time.time() * 1_000_000)
+    draft_id = uuid.uuid4().hex.upper()
+    raw_name = f"{proj['title']}_{ep.get('code', 'EP01')}_{ep['title']}"
+    draft_name = raw_name.replace("/", "_").replace("\\", "_").replace(":", "_")[:48]
+
+    mat_videos = []
+    v_segments = []
+    cursor_us = 0
+    linked = 0
+    for c in vclips:
+        dur_us = int(round(c["duration_sec"] * 1_000_000))
+        in_us = int(round(c["trim_in_sec"] * 1_000_000))
+        full_us = int(round(c["full_duration_sec"] * 1_000_000))
+        if c["abs_path"]:
+            linked += 1
+            mid = uuid.uuid4().hex.upper()
+            mat_videos.append({
+                "id": mid,
+                "type": "video" if c["kind"] == "video" else "photo",
+                "path": str(c["abs_path"]),
+                "material_name": c["abs_path"].name,
+                "duration": full_us,
+                "width": 1920,
+                "height": 1080,
+            })
+            v_segments.append({
+                "id": uuid.uuid4().hex.upper(),
+                "material_id": mid,
+                "source_timerange": {"start": in_us, "duration": dur_us},
+                "target_timerange": {"start": cursor_us, "duration": dur_us},
+                "speed": 1.0,
+                "volume": 1.0,
+                "visible": True,
+            })
+        cursor_us += dur_us
+
+    draft_content = {
+        "id": draft_id,
+        "name": draft_name,
+        "duration": cursor_us,
+        "fps": 24.0,
+        "canvas_config": {"width": 1920, "height": 1080, "ratio": "16:9"},
+        "materials": {"videos": mat_videos, "audios": [], "texts": []},
+        "tracks": [{"id": uuid.uuid4().hex.upper(), "type": "video", "segments": v_segments}],
+    }
+
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    jy_root = Path(local_app) / "JianyingPro" / "User Data" / "Projects" / "com.lveditor.draft" if local_app else None
+    exported_to_jy = False
+    if jy_root and jy_root.exists():
+        dest_dir = jy_root / draft_name
+        exported_to_jy = True
+    else:
+        dest_dir = _export_dir() / f"{draft_name}_jianying"
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    draft_meta = {
+        "draft_id": draft_id,
+        "draft_name": draft_name,
+        "draft_fold_path": str(dest_dir),
+        "draft_root_path": str(dest_dir.parent),
+        "tm_draft_create": now_us,
+        "tm_draft_modified": now_us,
+        "tm_duration": cursor_us,
+    }
+    (dest_dir / "draft_content.json").write_text(json.dumps(draft_content, ensure_ascii=False, indent=2), encoding="utf-8")
+    (dest_dir / "draft_meta_info.json").write_text(json.dumps(draft_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {
+        "ok": True,
+        "format": "jianying",
+        "draft_dir": str(dest_dir),
+        "exported_to_jianying": exported_to_jy,
+        "clip_count": len(vclips),
+        "linked_files": linked,
+        "hint": (
+            f"已直接写入本机剪映草稿目录（{dest_dir}），打开剪映专业版即可在草稿箱看到！"
+            if exported_to_jy
+            else f"已生成剪映草稿文件夹（{dest_dir}），复制到剪映草稿目录即可打开。"
+        ),
+    }

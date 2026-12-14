@@ -1,7 +1,7 @@
 [project]
-name = "comfyui-waxa-tools"
-version = "0.6.13"
-description = "ComfyUI utilities: model-name save prefixes, asset browser with ratings/tags, Civitai publishing, and output organizer."
+name = "comfyui-waxa-studio"
+version = "0.7.0"
+description = "ComfyUI Waxa Studio: asset browser with ratings/tags/multi-version, storyboard timeline & NLE export, Civitai publishing, and output organizer."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -13,5 +13,5 @@ Issues = "https://github.com/kaerozhi/ComfyUI-Waxa-Tools/issues"
 
 [tool.comfy]
 PublisherId = "kaerozhi"
-DisplayName = "Waxa Tools"
+DisplayName = "Waxa Studio"
 Icon = ""

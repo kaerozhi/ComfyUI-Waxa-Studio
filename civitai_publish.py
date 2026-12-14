@@ -39,10 +39,10 @@ import folder_paths
 DEFAULT_MCP_URL = "https://mcp.civitai.com/mcp"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # upload_image's documented limit
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-USER_AGENT = "ComfyUI-Waxa-Tools/0.6.13"
+USER_AGENT = "ComfyUI-Waxa-Studio/0.7.0"
 
 #: Shown in the publish dialog so a stale frontend/backend is obvious.
-PLUGIN_VERSION = "0.6.13"
+PLUGIN_VERSION = "0.7.0"
 
 #: PNG text chunks this feature owns. Everything else in the file is copied
 #: through untouched, so the image bytes and any foreign metadata survive.
@@ -233,7 +233,7 @@ def _public_settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
         "has_env_key": bool(env_key),
         "key_hint": _mask_key(key),
         "mcp_url": settings.get("mcp_url") or DEFAULT_MCP_URL,
-        "proxy": settings.get("proxy") or "",
+        "proxy": _mask_proxy(settings.get("proxy") or ""),
         "env_proxy": _mask_proxy(_env_proxy()),
         "default_tags": settings.get("default_tags") or [],
         "publish_immediately": bool(settings.get("publish_immediately", True)),
@@ -898,11 +898,14 @@ def _decode_png_text(chunk_type: bytes, payload: bytes) -> tuple[str, str] | Non
         if chunk_type == b"iTXt":
             keyword, rest = payload.split(b"\0", 1)
             compressed = rest[0] if rest else 0
+            method = rest[1] if len(rest) > 1 else 0
             rest = rest[2:]
             _language, rest = rest.split(b"\0", 1)
             _translated, text = rest.split(b"\0", 1)
             if compressed:
-                return keyword.decode("latin-1"), ""
+                if method != 0:
+                    return None
+                text = zlib.decompress(text)
             return keyword.decode("latin-1"), text.decode("utf-8", "replace")
         if chunk_type == b"zTXt":
             keyword, _, rest = payload.partition(b"\0")
@@ -1365,7 +1368,10 @@ async def settings_post(request: web.Request) -> web.Response:
             settings["mcp_url"] = url
 
         if isinstance(body.get("proxy"), str):
-            settings["proxy"] = _normalize_proxy(body["proxy"])
+            incoming_proxy = body["proxy"].strip()
+            existing_proxy = str(settings.get("proxy") or "")
+            if not (existing_proxy and incoming_proxy == _mask_proxy(existing_proxy)):
+                settings["proxy"] = _normalize_proxy(incoming_proxy)
 
         if "default_tags" in body:
             tags = body["default_tags"]
@@ -1379,7 +1385,10 @@ async def settings_post(request: web.Request) -> web.Response:
             ][:20]
 
         if "publish_immediately" in body:
-            settings["publish_immediately"] = bool(body["publish_immediately"])
+            settings["publish_immediately"] = _as_bool(
+                body["publish_immediately"],
+                default=bool(settings.get("publish_immediately", True)),
+            )
 
         for key in ("embed_metadata", "embed_prompt", "embed_workflow"):
             if key in body:
@@ -1480,6 +1489,55 @@ def _clean_tags(value: Any) -> list[str]:
     return tags[:20]
 
 
+def _prepare_publish_media(
+    filename: str,
+    subfolder: str,
+    asset_type: str,
+    body: dict[str, Any],
+) -> tuple[str, str, int, int, list[str], list[str]]:
+    path = _resolve_asset_path(filename, subfolder, asset_type)
+    prepared, content_type, width, height, note = _prepare_image(path)
+    data = prepared
+    settings = _read_settings()
+    flags = {
+        "embed_metadata": _as_bool(
+            body.get("embed_metadata"),
+            default=bool(settings.get("embed_metadata", True)),
+        ),
+        "embed_prompt": _as_bool(
+            body.get("embed_prompt"),
+            default=bool(settings.get("embed_prompt", True)),
+        ),
+        "embed_workflow": _as_bool(
+            body.get("embed_workflow"),
+            default=bool(settings.get("embed_workflow", False)),
+        ),
+    }
+    notes = [note] if note else []
+    embedded: list[str] = []
+    if content_type == "image/png":
+        if note:
+            try:
+                with open(path, "rb") as handle:
+                    source_bytes = handle.read()
+            except OSError:
+                source_bytes = prepared
+        else:
+            source_bytes = prepared
+        data, embedded, embed_notes = _embed_png_metadata(
+            data, source_bytes, width, height, flags
+        )
+        notes.extend(embed_notes)
+        if len(data) > MAX_UPLOAD_BYTES:
+            data = prepared
+            embedded = []
+            notes.append("嵌入元数据后超过 10 MB，已按原图上传")
+    elif any(flags.values()):
+        notes.append("只有 PNG 会写入元数据；这张图按原样上传")
+    encoded = base64.b64encode(data).decode("ascii")
+    return encoded, content_type, width, height, notes, embedded
+
+
 async def publish(request: web.Request) -> web.Response:
     try:
         body = await _json_body(request)
@@ -1492,44 +1550,13 @@ async def publish(request: web.Request) -> web.Response:
             )
 
         filename = body.get("filename")
+        if not filename:
+            raise CivitaiError("缺少 filename 参数。", code="missing_filename", status=400)
         asset_type = body.get("type") or "output"
         subfolder = body.get("subfolder") or ""
-        path = _resolve_asset_path(filename, subfolder, asset_type)
-        prepared, content_type, width, height, note = _prepare_image(path)
-        data = prepared
-        settings = _read_settings()
-        flags = {
-            "embed_metadata": _as_bool(
-                body.get("embed_metadata"),
-                default=bool(settings.get("embed_metadata", True)),
-            ),
-            "embed_prompt": _as_bool(
-                body.get("embed_prompt"),
-                default=bool(settings.get("embed_prompt", True)),
-            ),
-            "embed_workflow": _as_bool(
-                body.get("embed_workflow"),
-                default=bool(settings.get("embed_workflow", False)),
-            ),
-        }
-        notes = [note] if note else []
-        embedded: list[str] = []
-        if content_type == "image/png":
-            try:
-                with open(path, "rb") as handle:
-                    source_bytes = handle.read()
-            except OSError:
-                source_bytes = data
-            data, embedded, embed_notes = _embed_png_metadata(
-                data, source_bytes, width, height, flags
-            )
-            notes.extend(embed_notes)
-            if len(data) > MAX_UPLOAD_BYTES:
-                data = prepared
-                embedded = []
-                notes.append("嵌入元数据后超过 10 MB，已按原图上传")
-        elif any(flags.values()):
-            notes.append("只有 PNG 会写入元数据；这张图按原样上传")
+        encoded_data, content_type, width, height, notes, embedded = await asyncio.to_thread(
+            _prepare_publish_media, str(filename), str(subfolder), str(asset_type), body
+        )
         proxy = _normalize_proxy(body["proxy"]) if isinstance(body.get("proxy"), str) else None
 
         title = str(body.get("title") or "").strip()
@@ -1538,16 +1565,16 @@ async def publish(request: web.Request) -> web.Response:
         title = title[:100]
         detail = str(body.get("detail") or "")[:20_000]
         tags = _clean_tags(body.get("tags"))
+        publish_now = _as_bool(body.get("publish"), default=True)
 
-        enabled = [key for key, value in flags.items() if value]
         print(f"[waxa-tools] publish: {filename} "
-              f"({len(data)} bytes, {content_type}), embedding={enabled or 'none'}")
+              f"({content_type}), embedding={embedded or 'none'}")
         upload_started = time.monotonic()
         upload = _tool_payload(await _mcp_call(
             key,
             "upload_image",
             {
-                "data": base64.b64encode(data).decode("ascii"),
+                "data": encoded_data,
                 "contentType": content_type,
             },
             timeout=120,
@@ -1567,7 +1594,7 @@ async def publish(request: web.Request) -> web.Response:
         arguments: dict[str, Any] = {
             "images": [image],
             "title": title,
-            "publish": bool(body.get("publish", True)),
+            "publish": publish_now,
         }
         if detail:
             arguments["detail"] = detail
@@ -1605,7 +1632,7 @@ async def publish(request: web.Request) -> web.Response:
                 "image_uuid": image_uuid,
                 "width": uploaded_width,
                 "height": uploaded_height,
-                "published": bool(body.get("publish", True)),
+                "published": publish_now,
                 "processing_image_ids": processing
                 if isinstance(processing, list) else [],
                 "message": _tool_text(post_result),

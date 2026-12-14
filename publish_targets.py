@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import sqlite3
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -48,7 +49,7 @@ def _default_settings() -> dict[str, Any]:
     return {
         # Folders the browser pretends do not exist. Lora preview dumps and
         # scratch folders are the usual reason; they stay on disk untouched.
-        "general": {"hidden_folders": []},
+        "general": {"hidden_folders": [], "output_only": False},
         # Civitai stays on: it existed before this switch did, and hiding it from
         # existing users would look like a regression.
         "civitai": {"enabled": True},
@@ -90,6 +91,8 @@ def _read_settings() -> dict[str, Any]:
                 if folder and folder not in cleaned:
                     cleaned.append(folder)
             settings["general"]["hidden_folders"] = cleaned
+        if "output_only" in general:
+            settings["general"]["output_only"] = bool(general["output_only"])
 
     for section in ("civitai", "piclist"):
         value = saved.get(section)
@@ -101,6 +104,11 @@ def _read_settings() -> dict[str, Any]:
 def hidden_folders() -> list[str]:
     """Relative folders ("samples", ".Example/sub") the browser should skip."""
     return list(_read_settings().get("general", {}).get("hidden_folders") or [])
+
+
+def output_only() -> bool:
+    """When True, default 'media' scope excludes /temp and /input."""
+    return bool(_read_settings().get("general", {}).get("output_only", False))
 
 
 def _write_settings(settings: dict[str, Any]) -> None:
@@ -162,7 +170,10 @@ def _asset_paths(ids: list[str]) -> tuple[list[str], list[str]]:
         return [], list(ids)
 
     con = sqlite3.connect(
-        f"file:{db_path}?mode=ro", uri=True, timeout=15, check_same_thread=False
+        f"{Path(db_path).resolve().as_uri()}?mode=ro",
+        uri=True,
+        timeout=15,
+        check_same_thread=False,
     )
     try:
         found: dict[str, str] = {}
@@ -264,7 +275,8 @@ async def settings_get(_request: web.Request) -> web.Response:
 
 async def general_settings_get(_request: web.Request) -> web.Response:
     return web.json_response(
-        {"hidden_folders": hidden_folders()}, headers={"Cache-Control": "no-store"}
+        {"hidden_folders": hidden_folders(), "output_only": output_only()},
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -285,9 +297,11 @@ async def general_settings_post(request: web.Request) -> web.Response:
             if folder and folder not in cleaned:
                 cleaned.append(folder)
         settings["general"]["hidden_folders"] = cleaned
+    if "output_only" in body:
+        settings["general"]["output_only"] = bool(body["output_only"])
     _write_settings(settings)
     return web.json_response(
-        {"ok": True, "hidden_folders": hidden_folders()},
+        {"ok": True, "hidden_folders": hidden_folders(), "output_only": output_only()},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -330,7 +344,10 @@ async def settings_post(request: web.Request) -> web.Response:
 
 async def piclist_heartbeat(_request: web.Request) -> web.Response:
     piclist = _read_settings()["piclist"]
-    base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
+    try:
+        base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
+    except ValueError as error:
+        return web.json_response({"ok": False, "message": str(error)}, status=400)
     ok, result = await _piclist_request(
         base, "GET", "/heartbeat", params=_piclist_params(piclist), timeout=8
     )
@@ -366,7 +383,10 @@ async def piclist_upload(request: web.Request) -> web.Response:
             {"ok": False, "error": "asset_not_found", "failed": missing}, status=404
         )
 
-    base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
+    try:
+        base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
+    except ValueError as error:
+        return web.json_response({"ok": False, "message": str(error)}, status=400)
     # Uploading several full-size images takes longer than a metadata call.
     ok, result = await _piclist_request(
         base,

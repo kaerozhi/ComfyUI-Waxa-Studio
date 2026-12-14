@@ -30,7 +30,7 @@ const api = {
 };
 
 const EXTENSION_NAME = "Waxa.Assets";
-const PLUGIN_VERSION = "0.6.13";
+const PLUGIN_VERSION = "0.7.0";
 const TOPBAR_ID = "waxa-assets-launch";
 const RATING_PREFIX = "waxa:rating:";
 const RATING_META = "waxa_rating";
@@ -59,7 +59,11 @@ const STRINGS = {
         tags: "标签",
         apply: "筛选",
         tagPlaceholder: "标签，例如 portrait",
-        resultsTitle: "Waxa 资产管理器",
+        resultsTitle: "Waxa Studio",
+        viewAssets: "资产视图",
+        viewProjects: "项目视图",
+        viewTimeline: "时间线视图",
+        viewTimelineHint: "时间线视图将在后续版本加入",
         resultsTitleHome: "回到默认视图（清空搜索与筛选）",
         moreFilters: "排序和筛选",
         compactFilters: "筛选面板",
@@ -86,6 +90,8 @@ const STRINGS = {
         tabGeneral: "全局设置",
         tabPublish: "发布相关",
         hiddenTitle: "隐藏文件夹",
+        outputOnlyTitle: "仅显示 /output 文件夹内容",
+        outputOnlyHint: "开启后，默认列表与项目素材选择器仅显示 /output 目录内容，不再显示 /temp 临时图与 /input 素材。",
         hiddenHint:
             "选中的文件夹（含子目录）不会出现在列表和统计里，磁盘上原封不动。Lora 预览图这类不想看又不能删的东西放在这里。",
         hiddenNone: "还没有隐藏任何文件夹。",
@@ -109,16 +115,30 @@ const STRINGS = {
         dupRetired: "条记录，回收",
         dupContents: "条内容行",
         versionMenu: "版本…",
-        versionJoin: "加入版本集",
+        versionJoin: "合并为多版本",
         versionLeave: "移出版本",
-        versionMixed: "只有同类型资产才能放进同一个版本集",
-        versionNeedTwo: "至少选两个才能建版本集",
+        versionMixed: "只有同类型资产才能合并为多版本",
+        versionNeedTwo: "至少选两个才能合并为多版本",
         versionJoined: "{n} 个资产已归为一组，最新的一版设为主版本",
-        versionLeft: "{n} 个资产已移出版本集",
+        versionLeft: "{n} 个资产已移出多版本",
         versionLeaveMissing: "这条记录的版本信息读不到，刷新一下再试",
-        versionMain: "合并显示版本集",
+        versionMain: "合并显示多版本",
         versionMainHint: "同一组只显示主版本；关掉就能看到每一个 take",
         versionMany: "多版本",
+        projectMenu: "项目…",
+        projectAdd: "加入项目…",
+        projectOnlyVideo: "只有视频能进分镜时间轴",
+        projectTitle: "加入项目",
+        projectSubtitle: "把选中的 {n} 条视频放进一个项目的分镜时间轴",
+        projectPick: "项目",
+        projectTarget: "加到",
+        projectNewScene: "（末尾新建场景）",
+        projectEmpty: "还没有项目，先去项目页新建一个",
+        projectOpen: "打开项目",
+        projectAddButton: "加入",
+        projectAdded: "{n} 个片段已加入",
+        projectDuplicate: "这几条已经都在这个场景里了",
+        projectFailed: "加入失败",
         versionBadge: "v{n}",
         versionStrip: "版本",
         versionMakeMain: "设为主版本",
@@ -132,7 +152,7 @@ const STRINGS = {
         batchNone: "没有待归组的批次",
         batchFound: "{g} 组 · {n} 张待归组",
         batchAction: "立即归组",
-        batchConfirm: "把这 {g} 组共 {n} 张按批次归成版本集？每一组里最新的一张会成为主版本。",
+        batchConfirm: "把这 {g} 组共 {n} 张按批次合并为多版本？每一组里最新的一张会成为主版本。",
         batchBusy: "归组中…",
         batchDone: "已归组 {g} 组 · {n} 张",
         batchAutoOn: "新生成的同批产出会自动归组",
@@ -413,6 +433,9 @@ const STRINGS = {
         fieldTitle: "标题",
         fieldDescription: "描述",
         fieldTags: "标签",
+        fieldProjects: "所属项目",
+        fieldGenDuration: "生成时长",
+        genDurationShort: "耗时",
         fieldPath: "文件路径",
         notSetValue: "未填写",
         edit: "编辑",
@@ -435,7 +458,11 @@ const STRINGS = {
         tags: "Tags",
         apply: "Filter",
         tagPlaceholder: "Tag, e.g. portrait",
-        resultsTitle: "Waxa Assets Manager",
+        resultsTitle: "Waxa Manager",
+        viewAssets: "Asset View",
+        viewProjects: "Project View",
+        viewTimeline: "Timeline View",
+        viewTimelineHint: "Timeline view will be added in a future release",
         resultsTitleHome: "Back to the default view (clears search and filters)",
         moreFilters: "Sort & filter",
         compactFilters: "Filter panel",
@@ -463,6 +490,8 @@ const STRINGS = {
         tabGeneral: "General",
         tabPublish: "Publishing",
         hiddenTitle: "Hidden folders",
+        outputOnlyTitle: "Show /output folder only",
+        outputOnlyHint: "When checked, default lists and project pickers only show /output (excluding /temp and /input).",
         hiddenHint:
             "Checked folders (and their subfolders) disappear from the list and the counts; nothing is touched on disk. Lora previews belong here.",
         hiddenNone: "No folders hidden yet.",
@@ -496,6 +525,20 @@ const STRINGS = {
         versionMain: "Merge version sets",
         versionMainHint: "One tile per set; switch off to see every take",
         versionMany: "multi-take",
+        projectMenu: "Projects…",
+        projectAdd: "Add to project…",
+        projectOnlyVideo: "Only video can go on a storyboard",
+        projectTitle: "Add to project",
+        projectSubtitle: "Put the {n} selected clip(s) on a project's storyboard",
+        projectPick: "Project",
+        projectTarget: "Into",
+        projectNewScene: "(new scene at the end)",
+        projectEmpty: "No projects yet — create one on the project page",
+        projectOpen: "Open project",
+        projectAddButton: "Add",
+        projectAdded: "{n} clip(s) added",
+        projectDuplicate: "Those are already in this scene",
+        projectFailed: "Could not add",
         versionBadge: "v{n}",
         versionStrip: "Versions",
         versionMakeMain: "Make main",
@@ -791,6 +834,9 @@ const STRINGS = {
         fieldTitle: "Title",
         fieldDescription: "Description",
         fieldTags: "Tags",
+        fieldProjects: "Projects",
+        fieldGenDuration: "Gen time",
+        genDurationShort: "took",
         fieldPath: "File path",
         notSetValue: "Not set",
         edit: "Edit",
@@ -1692,11 +1738,32 @@ function scheduleAutoGroup() {
 }
 
 function installAutoBatch() {
+    let liveTimer = 0;
+    const scheduleLiveRefresh = (delayMs = 500) => {
+        window.clearTimeout(liveTimer);
+        liveTimer = window.setTimeout(() => {
+            if (document.hidden) return;
+            const active = document.activeElement;
+            if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+                scheduleLiveRefresh(1200);
+                return;
+            }
+            if (state.results?.reload) void state.results.reload(false);
+        }, delayMs);
+    };
+
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) scheduleLiveRefresh(300);
+    });
+
     // Opening the library is itself a signal: whatever finished recently and is
     // still unlabelled gets swept without the user asking for it.
     scheduleAutoGroup();
     if (comfyApi?.addEventListener) {
-        comfyApi.addEventListener("execution_success", () => scheduleAutoGroup());
+        comfyApi.addEventListener("execution_success", () => {
+            scheduleAutoGroup();
+            scheduleLiveRefresh(500);
+        });
         return;
     }
     // The dedicated page has no ComfyUI shell. Note that execution_success is
@@ -1727,11 +1794,19 @@ function installAutoBatch() {
             } else if (busy) {
                 busy = false;
                 scheduleAutoGroup();
+                scheduleLiveRefresh(500);
             }
         });
         socket.addEventListener("close", () => {
             window.setTimeout(() => {
-                if (!document.hidden) connect();
+                if (!document.hidden) {
+                    connect();
+                    return;
+                }
+                const onVisible = () => {
+                    if (!document.hidden) connect();
+                };
+                document.addEventListener("visibilitychange", onVisible, { once: true });
             }, 4000);
         });
     };
@@ -1818,6 +1893,9 @@ async function injectCard(card) {
     if (!overlay) {
         overlay = element("div", "waxa-assets-overlay");
         overlay.append(element("div", "waxa-assets-stars-host"));
+        const rightGroup = element("div", "waxa-assets-overlay-right");
+        const durPill = element("span", "waxa-assets-dur-pill");
+        durPill.hidden = true;
         const tagButton = element("button", "waxa-assets-tagbtn", "🏷");
         tagButton.type = "button";
         tagButton.title = T.tags;
@@ -1828,7 +1906,8 @@ async function injectCard(card) {
             stop(event);
             void openTagEditor(overlay.dataset.assetId);
         });
-        overlay.append(tagButton);
+        rightGroup.append(durPill, tagButton);
+        overlay.append(rightGroup);
         imageBox.append(overlay);
     } else if (overlay.parentElement !== imageBox) {
         imageBox.append(overlay);
@@ -1846,6 +1925,41 @@ async function injectCard(card) {
     const asset = await loadAsset(assetId);
     if (!asset || overlay.dataset.assetId !== assetId) return;
     rebuildCardStars(overlay, assetId, ratingOf(asset));
+    scheduleSidebarDuration(assetId, overlay);
+}
+
+const sidebarDurQueue = new Map();
+let sidebarDurTimer = 0;
+
+function scheduleSidebarDuration(assetId, overlay) {
+    sidebarDurQueue.set(assetId, overlay);
+    window.clearTimeout(sidebarDurTimer);
+    sidebarDurTimer = window.setTimeout(async () => {
+        const batch = new Map(sidebarDurQueue);
+        sidebarDurQueue.clear();
+        const ids = [...batch.keys()];
+        if (!ids.length) return;
+        try {
+            const res = await apiJson(
+                `/waxa/assets/durations?ids=${encodeURIComponent(ids.join(","))}`,
+            );
+            const durations = res?.durations || {};
+            for (const [id, ov] of batch.entries()) {
+                if (ov.dataset.assetId !== id) continue;
+                const pill = ov.querySelector(".waxa-assets-dur-pill");
+                if (!pill) continue;
+                const text = formatGenDuration(durations[id]);
+                if (text) {
+                    pill.textContent = text;
+                    pill.hidden = false;
+                } else {
+                    pill.hidden = true;
+                }
+            }
+        } catch {
+            // Duration is optional; never break the card overlay.
+        }
+    }, 80);
 }
 
 function closeTagDialog() {
@@ -1967,12 +2081,42 @@ async function openSettingsDialog() {
     const generalPanel = element("div", "waxa-assets-settingspanel");
 
     let hiddenFolders = [];
+    let outputOnly = false;
     try {
         const saved = await apiJson(GENERAL_SETTINGS_URL);
         hiddenFolders = Array.isArray(saved?.hidden_folders) ? saved.hidden_folders : [];
+        outputOnly = Boolean(saved?.output_only);
     } catch {
         hiddenFolders = [];
+        outputOnly = false;
     }
+
+    const outputOnlyRow = element("label", "waxa-assets-toggle");
+    const outputOnlyCheck = element("input");
+    outputOnlyCheck.type = "checkbox";
+    outputOnlyCheck.checked = outputOnly;
+    outputOnlyRow.append(
+        outputOnlyCheck,
+        element("span", "waxa-assets-toggle-text", T.outputOnlyTitle),
+    );
+    const outputOnlyHintEl = element("p", "waxa-assets-hint", T.outputOnlyHint);
+    outputOnlyCheck.addEventListener("change", async () => {
+        outputOnlyCheck.disabled = true;
+        try {
+            await apiJson(GENERAL_SETTINGS_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ output_only: outputOnlyCheck.checked }),
+            });
+            say("success", T.hiddenSaved);
+            if (state.results?.reload) await state.results.reload(false);
+        } catch (error) {
+            outputOnlyCheck.checked = !outputOnlyCheck.checked;
+            say("error", error.message || String(error));
+        } finally {
+            outputOnlyCheck.disabled = false;
+        }
+    });
 
     const chipsRow = element("div", "waxa-assets-hiddenchips");
     const renderChips = () => {
@@ -2145,6 +2289,8 @@ async function openSettingsDialog() {
     });
 
     generalPanel.append(
+        outputOnlyRow,
+        outputOnlyHintEl,
         element("h3", "waxa-assets-sectionhead", T.hiddenTitle),
         pickerBox,
         actionsRow(saveHidden),
@@ -3331,6 +3477,162 @@ function closeMoveDialog() {
     state.moveDialog = null;
 }
 
+/**
+ * Put the selection on a project's storyboard.
+ *
+ * A clip is a window on a video, so only video assets make sense here — the
+ * dialog says so instead of failing after the click. The scene list comes from
+ * the project itself; picking nothing means "a new scene at the end", which is
+ * what you want the first time and never again.
+ */
+async function openProjectDialog(current) {
+    const chosen = selectedAssets(current).filter((asset) => asset.kind === "video");
+    if (!chosen.length) {
+        toast("info", T.projectTitle, T.projectOnlyVideo);
+        return;
+    }
+    let list = [];
+    try {
+        const payload = await apiJson("/waxa/projects/list");
+        // Most recently touched first: that is nearly always the one you mean.
+        list = (payload?.projects || []).slice().sort((a, b) =>
+            String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
+        );
+    } catch (error) {
+        toast("error", T.projectTitle, error.message || String(error));
+        return;
+    }
+    if (!list.length) {
+        toast("info", T.projectTitle, T.projectEmpty);
+        return;
+    }
+
+    const backdrop = element("div", "waxa-assets-backdrop waxa-assets-elevated");
+    const modal = element("div", "waxa-assets-modal waxa-assets-small");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+
+    const header = element("header", "waxa-assets-header");
+    const heading = element("div", "waxa-assets-heading");
+    heading.append(
+        element("span", "waxa-assets-kicker", `Waxa · v${PLUGIN_VERSION}`),
+        element("h2", "", T.projectTitle),
+        element(
+            "p",
+            "waxa-assets-subtitle",
+            T.projectSubtitle.replace("{n}", String(chosen.length)),
+        ),
+    );
+    const closeButton = element("button", "waxa-assets-close", "×");
+    closeButton.type = "button";
+    closeButton.setAttribute("aria-label", T.close);
+
+    const body = element("div", "waxa-assets-body");
+    const projectSelect = element("select", "waxa-assets-select");
+    projectSelect.dataset.role = "waxa-project";
+    for (const item of list) {
+        const option = element("option", null, item.name || T.untitledProject || T.projectTitle);
+        option.value = item.id;
+        projectSelect.append(option);
+    }
+    const sceneSelect = element("select", "waxa-assets-select");
+    sceneSelect.dataset.role = "waxa-scene";
+    const status = element("div", "waxa-assets-status");
+    status.hidden = true;
+    body.append(
+        element("p", "waxa-assets-move-label", T.projectPick),
+        projectSelect,
+        element("p", "waxa-assets-move-label", T.projectTarget),
+        sceneSelect,
+        status,
+    );
+
+    const footer = element("footer", "waxa-assets-footer");
+    const cancel = element("button", "waxa-assets-button", T.cancel);
+    cancel.type = "button";
+    const confirm = element("button", "waxa-assets-button primary", T.projectAddButton);
+    confirm.type = "button";
+    footer.append(cancel, confirm);
+
+    const dismiss = () => {
+        backdrop.remove();
+    };
+    header.append(heading, closeButton);
+    closeButton.addEventListener("click", dismiss);
+    cancel.addEventListener("click", dismiss);
+    backdrop.addEventListener("click", (event) => {
+        if (event.target === backdrop) dismiss();
+    });
+
+    const loadScenes = async () => {
+        sceneSelect.replaceChildren();
+        const none = element("option", null, T.projectNewScene);
+        none.value = "";
+        sceneSelect.append(none);
+        try {
+            const tree = await apiJson(
+                `/waxa/projects/get?id=${encodeURIComponent(projectSelect.value)}`,
+            );
+            for (const [episodeIndex, episode] of (tree?.episodes || []).entries()) {
+                for (const [actIndex, act] of (episode.acts || []).entries()) {
+                    for (const [sceneIndex, scene] of (act.scenes || []).entries()) {
+                        const option = element(
+                            "option",
+                            null,
+                            [
+                                episode.name || `${T.projectEpisode || "EP"} ${episodeIndex + 1}`,
+                                act.name || `幕 ${actIndex + 1}`,
+                                scene.name || `场景 ${sceneIndex + 1}`,
+                            ].join(" · "),
+                        );
+                        option.value = `${episode.id}|${act.id}|${scene.id}`;
+                        sceneSelect.append(option);
+                    }
+                }
+            }
+        } catch {
+            // A project that cannot be read still accepts the new-scene path.
+        }
+    };
+
+    projectSelect.addEventListener("change", () => void loadScenes());
+    await loadScenes();
+
+    confirm.addEventListener("click", async () => {
+        if (confirm.disabled) return;
+        confirm.disabled = true;
+        status.hidden = true;
+        const [episodeId, actId, sceneId] = String(sceneSelect.value || "").split("|");
+        try {
+            const result = await apiJson("/waxa/projects/clips", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    id: projectSelect.value,
+                    asset_ids: chosen.map((asset) => asset.id),
+                    episode_id: episodeId || undefined,
+                    act_id: actId || undefined,
+                    scene_id: sceneId || undefined,
+                }),
+            });
+            toast("ok", T.projectTitle, T.projectAdded.replace("{n}", String(result?.added || chosen.length)));
+            backdrop.remove();
+        } catch (error) {
+            const duplicate = error.message === "already_in_scene";
+            status.hidden = false;
+            status.dataset.kind = "error";
+            status.textContent = duplicate
+                ? T.projectDuplicate
+                : error.message || T.projectFailed;
+            confirm.disabled = false;
+        }
+    });
+
+    modal.append(header, body, footer);
+    backdrop.append(modal);
+    document.body.append(backdrop);
+}
+
 /** Repaint every tile's checkbox plus the batch bar. */function paintSelection(current) {
     if (!current?.grid) return;
     for (const tile of current.grid.children) {
@@ -3494,8 +3796,17 @@ function startMarquee(current, event) {
 
 // ----------------------------------------------------------------------- lightbox
 
-/** Title / description / tags, shown above the generation data. */
-function assetInfoBlock(asset, onEdit) {
+function formatGenDuration(seconds) {
+    const val = Number(seconds);
+    if (!Number.isFinite(val) || val < 0) return "";
+    if (val < 60) return `${val.toFixed(1)}s`;
+    const mins = Math.floor(val / 60);
+    const rem = val - mins * 60;
+    return `${mins}m ${rem.toFixed(0)}s`;
+}
+
+/** Title / description / tags / projects / generation duration, shown above generation data. */
+function assetInfoBlock(asset, onEdit, meta) {
     const section = element("section", "waxa-assets-info");
     const head = element("div", "waxa-assets-gen-head");
     head.append(element("h4", "", T.assetInfo));
@@ -3525,13 +3836,56 @@ function assetInfoBlock(asset, onEdit) {
         section.append(row);
     }
 
+    const genDur = meta?.gen_duration ?? asset.gen_duration;
+    if (genDur !== null && genDur !== undefined && Number(genDur) >= 0) {
+        const durRow = element("div", "waxa-assets-info-row");
+        durRow.append(element("span", "waxa-assets-info-label", T.fieldGenDuration));
+        durRow.append(
+            element("span", "waxa-assets-info-value", formatGenDuration(genDur)),
+        );
+        section.append(durRow);
+    }
+
+    const projects = Array.isArray(meta?.projects) ? meta.projects : [];
+    const projRow = element("div", "waxa-assets-info-row");
+    projRow.append(element("span", "waxa-assets-info-label", T.fieldProjects));
+    const projWrap = element("div", "waxa-assets-info-tags");
+    if (projects.length) {
+        for (const proj of projects) {
+            const chip = element("button", "waxa-assets-project-chip", proj.title || proj.id);
+            chip.type = "button";
+            if (proj.refs?.length) chip.title = proj.refs.join(" · ");
+            chip.addEventListener("click", () => {
+                closeLightbox();
+                if (state.results?.openProject) {
+                    state.results.openProject(proj.id);
+                } else {
+                    window.location.href = `/waxa/projects#/p/${encodeURIComponent(proj.id)}`;
+                }
+            });
+            projWrap.append(chip);
+        }
+    } else {
+        projWrap.append(element("span", "waxa-assets-info-value is-empty", T.notSetValue));
+    }
+    projRow.append(projWrap);
+    section.append(projRow);
+
     const tagRow = element("div", "waxa-assets-info-row");
     tagRow.append(element("span", "waxa-assets-info-label", T.fieldTags));
     const tagWrap = element("div", "waxa-assets-info-tags");
     const tags = assetTags(asset);
     if (tags.length) {
         for (const tag of tags) {
-            tagWrap.append(element("span", "waxa-assets-badge", tag));
+            const btn = element("button", "waxa-assets-badge is-clickable", tag);
+            btn.type = "button";
+            btn.addEventListener("click", () => {
+                if (state.results?.filterByTag) {
+                    closeLightbox();
+                    state.results.filterByTag(tag);
+                }
+            });
+            tagWrap.append(btn);
         }
     } else {
         tagWrap.append(element("span", "waxa-assets-info-value is-empty", T.notSetValue));
@@ -3575,11 +3929,25 @@ function assetInfoBlock(asset, onEdit) {
     return section;
 }
 
+function releaseStageMedia(root) {
+    if (!root) return;
+    for (const media of root.querySelectorAll("video, audio")) {
+        try {
+            media.pause();
+            media.removeAttribute("src");
+            media.load();
+        } catch {
+            // Best-effort cleanup.
+        }
+    }
+}
+
 function closeLightbox() {
     state.lightboxRefresh = null;
     if (!state.lightbox) return;
     document.removeEventListener("keydown", state.lightbox.onKey, true);
     state.lightbox.overlay.removeEventListener("wheel", state.lightbox.onWheel);
+    releaseStageMedia(state.lightbox.overlay);
     state.lightbox.overlay.remove();
     state.lightbox = null;
 }
@@ -3677,7 +4045,7 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
     // has no user_metadata. The panel needs both halves, so the tile wins.
     const panelAsset = { ...(full || {}), ...asset };
     box.append(
-        assetInfoBlock(panelAsset, () => void openTagEditor(asset.id)),
+        assetInfoBlock(panelAsset, () => void openTagEditor(asset.id), meta),
     );
 
     // Same small-caps heading as 资产信息: both are the top level of the panel,
@@ -4084,6 +4452,7 @@ function openLightbox(current, index) {
         if (!asset) return;
         token += 1;
         const url = previewUrl(asset);
+        releaseStageMedia(stage);
         stage.replaceChildren();
         if (!url) {
             stage.append(element("div", "waxa-assets-no-preview", T.noPreview));
@@ -4649,26 +5018,41 @@ function buildTile(asset, index, current) {
     if (!url) {
         media.append(element("div", "waxa-assets-no-preview", T.noPreview));
     } else if (asset.kind === "video") {
-        const video = element("video");
-        video.src = url;
-        video.muted = true;
-        video.preload = "metadata";
-        video.playsInline = true;
-        media.append(video);
-        video.addEventListener("loadedmetadata", () => {
-            const parts = [
-                formatTime(asset.mtime),
-                formatSize(asset.size),
-            ];
-            if (Number.isFinite(video.duration) && video.duration > 0) {
-                parts.push(formatDuration(video.duration));
-            }
-            if (video.videoWidth && video.videoHeight) {
-                parts.push(`${video.videoWidth}×${video.videoHeight}`);
-            }
-            metaLine.textContent = parts.filter(Boolean).join(" · ");
-            scheduleMasonry(current);
-        });
+        const attachVideoFallback = () => {
+            media.replaceChildren();
+            const video = element("video");
+            video.src = url;
+            video.muted = true;
+            video.preload = "metadata";
+            video.playsInline = true;
+            media.append(video);
+            video.addEventListener("loadedmetadata", () => {
+                const parts = [
+                    formatTime(asset.mtime),
+                    formatSize(asset.size),
+                ];
+                if (Number.isFinite(video.duration) && video.duration > 0) {
+                    parts.push(formatDuration(video.duration));
+                }
+                if (video.videoWidth && video.videoHeight) {
+                    parts.push(`${video.videoWidth}×${video.videoHeight}`);
+                }
+                metaLine.textContent = parts.filter(Boolean).join(" · ");
+                scheduleMasonry(current);
+            });
+        };
+        if (asset.id) {
+            const thumb = element("img");
+            thumb.loading = "lazy";
+            thumb.decoding = "async";
+            thumb.alt = asset.name || "";
+            thumb.src = `/waxa/media/thumb?id=${encodeURIComponent(asset.id)}&w=320`;
+            thumb.addEventListener("load", () => scheduleMasonry(current));
+            thumb.addEventListener("error", attachVideoFallback, { once: true });
+            media.append(thumb);
+        } else {
+            attachVideoFallback();
+        }
     } else if (asset.kind === "audio") {
         const box = element("div", "waxa-assets-audio");
         box.append(element("span", "waxa-assets-audio-icon", "♪"));
@@ -4711,10 +5095,13 @@ function buildTile(asset, index, current) {
     const name = element("div", "waxa-assets-result-name", asset.name || asset.id);
     name.title = asset.name || "";
     info.append(name);
+    const metaParts = [formatTime(asset.mtime), formatSize(asset.size)];
+    const genDurText = formatGenDuration(asset.gen_duration);
+    if (genDurText) metaParts.push(`${T.genDurationShort} ${genDurText}`);
     const metaLine = element(
         "div",
         "waxa-assets-result-meta",
-        `${formatTime(asset.mtime)} · ${formatSize(asset.size)}`,
+        metaParts.filter(Boolean).join(" · "),
     );
     info.append(metaLine);
 
@@ -4794,10 +5181,27 @@ async function openResults(options = {}) {
     // Second line does double duty: it reads as a description until the library
     // counts arrive, then becomes the counts. No extra row is spent on numbers.
     const subtitle = element("p", "waxa-assets-subtitle", T.resultsHint);
+    const titleBar = element("div", "waxa-assets-titlebar");
     const title = element("h2", "", T.resultsTitle);
+    const viewSep = element("span", "waxa-view-sep", "|");
+    viewSep.setAttribute("aria-hidden", "true");
+    const viewSelect = element("select", "waxa-view-select");
+    viewSelect.setAttribute("aria-label", T.resultsTitle);
+    for (const [val, label] of [
+        ["assets", T.viewAssets],
+        ["projects", T.viewProjects],
+        ["timeline", T.viewTimeline],
+    ]) {
+        const opt = element("option", "", label);
+        opt.value = val;
+        if (val === "timeline") opt.disabled = true;
+        viewSelect.append(opt);
+    }
+    viewSelect.value = "assets";
+    titleBar.append(title, viewSep, viewSelect);
     heading.append(
         element("span", "waxa-assets-kicker", `Waxa · v${PLUGIN_VERSION}`),
-        title,
+        titleBar,
         subtitle,
     );
     const close = element("button", "waxa-assets-close", "×");
@@ -4968,8 +5372,6 @@ async function openResults(options = {}) {
     popoverActions.append(clearFilters, applyFilters);
     popover.append(popoverActions);
 
-    const refresh = element("button", "waxa-assets-chip", T.refresh);
-    refresh.type = "button";
     const organizeButton = element("button", "waxa-assets-chip", T.organize);
     organizeButton.type = "button";
     organizeButton.title = T.organizeTitle;
@@ -4986,7 +5388,6 @@ async function openResults(options = {}) {
         sourceSelect,
         typeSelect,
         filterWrap,
-        refresh,
         toolbarDivider,
         organizeButton,
         folderButton,
@@ -4994,9 +5395,9 @@ async function openResults(options = {}) {
     toolbar.append(searchGroup, filterGroup);
 
     // Narrow windows: the search field keeps the left side while the right side
-    // becomes "sort & filter | refresh | organize / folders". Everything that
+    // becomes "sort & filter | organize / folders". Everything that
     // narrows the query (sort, rating, scope, type, metadata, dates, tags) goes
-    // into that one panel, one labelled row each; refresh, organize and folders
+    // into that one panel, one labelled row each; organize and folders
     // stay on the toolbar because they are actions, not filters.
     const compactWrap = element("div", "waxa-assets-compactwrap");
     const compactButton = element("button", "waxa-assets-chip", T.moreFilters);
@@ -5014,7 +5415,6 @@ async function openResults(options = {}) {
         sourceSelect,
         typeSelect,
         filterWrap,
-        refresh,
         toolbarDivider,
         organizeButton,
         folderButton,
@@ -5039,7 +5439,7 @@ async function openResults(options = {}) {
         if (compact) {
             // Chips first so the panel's DOM order matches the visual order.
             compactWrap.replaceChildren(compactButton);
-            compactWrap.append(refresh, toolbarDivider, organizeButton, folderButton);
+            compactWrap.append(toolbarDivider, organizeButton, folderButton);
             compactPanel.replaceChildren();
             for (const [label, node] of COMPACT_ROWS) {
                 const row = element("div", "waxa-assets-compact-row");
@@ -5341,6 +5741,19 @@ async function openResults(options = {}) {
     versions.menu.append(versionJoin, versionLeave);
     versions.wrap.hidden = false;
 
+    /*
+     * Projects. A video becomes a clip, and a clip is a window on a file, so
+     * the menu stays one level deep: pick a project and a scene in the dialog.
+     */
+    const projects = makeDropdown(T.projectMenu);
+    projects.menu.append(
+        menuItem(T.projectAdd, () => {
+            projects.close();
+            void openProjectDialog(current);
+        }),
+    );
+    projects.wrap.hidden = false;
+
     const batchClear = element("button", "waxa-assets-chip", T.batchClear);
     batchClear.type = "button";
     batchClear.addEventListener("click", () => {
@@ -5369,9 +5782,56 @@ async function openResults(options = {}) {
         batchTagGroup,
         quick.wrap,
         versions.wrap,
+        projects.wrap,
         publish.wrap,
         files.wrap,
     );
+
+    let projectFrame = null;
+    let activeView = "assets";
+    const switchView = (next, projectId = "") => {
+        if (next === "timeline") {
+            toast("info", T.viewTimeline, T.viewTimelineHint);
+            viewSelect.value = activeView;
+            return;
+        }
+        if (next === "projects") {
+            const targetHash = projectId ? `#/p/${encodeURIComponent(projectId)}` : "";
+            if (STANDALONE) {
+                window.location.href = `/waxa/projects${targetHash}`;
+                return;
+            }
+            activeView = "projects";
+            viewSelect.value = "projects";
+            toolbar.hidden = true;
+            batchBar.hidden = true;
+            status.hidden = true;
+            browse.hidden = true;
+            footer.hidden = true;
+            subtitle.hidden = true;
+            const nextSrc = `/waxa/projects?embed=1${targetHash}`;
+            if (!projectFrame) {
+                projectFrame = element("iframe", "waxa-assets-project-frame");
+                projectFrame.src = nextSrc;
+                projectFrame.title = T.viewProjects;
+                modal.append(projectFrame);
+            } else if (projectId) {
+                projectFrame.src = nextSrc;
+            }
+            projectFrame.hidden = false;
+            return;
+        }
+        activeView = "assets";
+        viewSelect.value = "assets";
+        if (projectFrame) projectFrame.hidden = true;
+        toolbar.hidden = false;
+        browse.hidden = false;
+        footer.hidden = false;
+        subtitle.hidden = false;
+        if (current.selected.size > 0) batchBar.hidden = false;
+        scheduleMasonry(current);
+    };
+    viewSelect.addEventListener("change", () => switchView(viewSelect.value));
 
     modal.append(header, toolbar, batchBar, status, browse, footer);
     backdrop.append(modal);
@@ -5568,6 +6028,20 @@ async function openResults(options = {}) {
         persistFilters();
         void current.fetchPage(1);
     };
+    current.filterByTag = (tag) => {
+        if (!tag) return;
+        if (activeView !== "assets") switchView("assets");
+        tagInput.value = tag;
+        popover.hidden = true;
+        compactPanel.hidden = true;
+        compactButton.classList.remove("is-active");
+        compactButton.setAttribute("aria-expanded", "false");
+        runFilters();
+    };
+    current.openProject = (projectId) => {
+        if (projectId) switchView("projects", projectId);
+    };
+
     title.classList.add("is-home");
     title.title = T.resultsTitleHome;
     title.tabIndex = 0;
@@ -5603,10 +6077,6 @@ async function openResults(options = {}) {
             event.preventDefault();
             runFilters();
         }
-    });
-    refresh.addEventListener("click", () => {
-        void current.fetchPage(current.page);
-        void current.refreshStats?.();
     });
     const onMarqueeDown = (event) => startMarquee(current, event);
     scroll.addEventListener("pointerdown", onMarqueeDown);
@@ -6830,9 +7300,9 @@ async function openStitchDialog(current) {
             paintAll();
             paintClock();
         };
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", finish);
-        window.addEventListener("pointercancel", finish);
+        window.addEventListener("pointermove", move, { signal: pointerAC.signal });
+        window.addEventListener("pointerup", finish, { signal: pointerAC.signal });
+        window.addEventListener("pointercancel", finish, { signal: pointerAC.signal });
     };
 
     const beginTrim = (event, index, side) => {
@@ -6887,9 +7357,9 @@ async function openStitchDialog(current) {
             paintAll();
             paintClock();
         };
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", finish);
-        window.addEventListener("pointercancel", finish);
+        window.addEventListener("pointermove", move, { signal: pointerAC.signal });
+        window.addEventListener("pointerup", finish, { signal: pointerAC.signal });
+        window.addEventListener("pointercancel", finish, { signal: pointerAC.signal });
     };
 
     /*
@@ -6945,9 +7415,9 @@ async function openStitchDialog(current) {
             renderList();
             paintBadge();
         };
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", finish);
-        window.addEventListener("pointercancel", finish);
+        window.addEventListener("pointermove", move, { signal: pointerAC.signal });
+        window.addEventListener("pointerup", finish, { signal: pointerAC.signal });
+        window.addEventListener("pointercancel", finish, { signal: pointerAC.signal });
     };
 
     const removeClip = (index) => {
@@ -7002,7 +7472,12 @@ async function openStitchDialog(current) {
             if (node.dataset.clipId === assetId) applyThumb(node, url);
         }
     };
+    const pointerAC = new AbortController();
+    const activeProbes = new Set();
+    let dialogClosed = false;
+
     const paintThumb = (asset, node) => {
+        if (dialogClosed) return;
         const cached = thumbs.get(asset.id);
         if (cached) {
             applyThumb(node, cached);
@@ -7016,13 +7491,21 @@ async function openStitchDialog(current) {
 
         let finished = false;
         let tries = 0;
+        let timer = 0;
         const stop = () => {
+            if (finished) return;
             finished = true;
+            window.clearTimeout(timer);
+            activeProbes.delete(stop);
             probe.removeAttribute("src");
             probe.load();
         };
+        activeProbes.add(stop);
         const draw = () => {
-            if (finished) return;
+            if (finished || dialogClosed) {
+                stop();
+                return;
+            }
             const canvas = document.createElement("canvas");
             const width = 220;
             const ratio =
@@ -7042,11 +7525,11 @@ async function openStitchDialog(current) {
             }
             stop();
         };
-        // Poll instead of trusting one event: a cached file can be past
-        // "loadeddata" before the listener is attached, and some files never
-        // fire "seeked" at all.
         const tick = () => {
-            if (finished) return;
+            if (finished || dialogClosed) {
+                stop();
+                return;
+            }
             tries += 1;
             if (probe.readyState >= 2) {
                 if (tries === 1) {
@@ -7058,7 +7541,7 @@ async function openStitchDialog(current) {
                     } catch {
                         /* keeps frame zero */
                     }
-                    window.setTimeout(draw, 260);
+                    timer = window.setTimeout(draw, 260);
                     return;
                 }
                 draw();
@@ -7068,10 +7551,10 @@ async function openStitchDialog(current) {
                 stop();
                 return;
             }
-            window.setTimeout(tick, 60);
+            timer = window.setTimeout(tick, 60);
         };
         probe.addEventListener("error", stop);
-        window.setTimeout(tick, 40);
+        timer = window.setTimeout(tick, 40);
     };
 
     function renderList() {
@@ -7445,6 +7928,9 @@ async function openStitchDialog(current) {
 
     let pollTimer = 0;
     const destroy = () => {
+        dialogClosed = true;
+        pointerAC.abort();
+        for (const stopProbe of [...activeProbes]) stopProbe();
         window.clearTimeout(pollTimer);
         window.clearTimeout(seekTimer);
         window.clearTimeout(followTimer);
@@ -7850,22 +8336,48 @@ function scheduleScan() {
     });
 }
 
-function installHooks() {
-    new MutationObserver(scheduleScan).observe(document.body, {
-        childList: true,
-        subtree: true,
-    });
-    window.setInterval(scheduleScan, 3000);
+let escapeKeyInstalled = false;
+
+function installEscapeKey() {
+    if (escapeKeyInstalled) return;
+    escapeKeyInstalled = true;
     document.addEventListener("keydown", (event) => {
         if (event.key !== "Escape") return;
         if (state.results?.menusOpen?.()) {
             state.results.closeMenus();
         } else if (state.cardMenu) closeCardMenu();
+        else if (state.stitchDialog) closeStitchDialog();
         else if (state.montageDialog) closeMontageDialog();
         else if (state.tagDialog) closeTagDialog();
         else if (state.organizeDialog) closeOrganizeDialog();
         else if (state.results) closeResults();
     });
+}
+
+function isOwnMutation(mutations) {
+    for (const m of mutations) {
+        const target = m.target instanceof Element ? m.target : m.target?.parentElement;
+        if (!target) return false;
+        if (
+            !target.closest(
+                ".waxa-assets-backdrop, .waxa-assets-lightbox, .waxa-assets-toast, .waxa-assets-menu",
+            )
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function installHooks() {
+    new MutationObserver((mutations) => {
+        if (!isOwnMutation(mutations)) scheduleScan();
+    }).observe(document.body, {
+        childList: true,
+        subtree: true,
+    });
+    window.setInterval(scheduleScan, 3000);
+    installEscapeKey();
 }
 
 /** True only on the dedicated page, never inside ComfyUI's workspace. */
@@ -7883,6 +8395,7 @@ export async function bootStandalone() {
     stylesheet.rel = "stylesheet";
     stylesheet.href = new URL(`./waxa_assets_v026.css?v=${PLUGIN_VERSION}`, import.meta.url).href;
     document.head.append(stylesheet);
+    installEscapeKey();
     applyStandaloneShell();
     const enabled = await checkAssets();
     if (!enabled) {
@@ -7898,6 +8411,23 @@ export async function bootStandalone() {
 if (app) {
     app.registerExtension({
         name: EXTENSION_NAME,
+        async nodeCreated(node) {
+            const cls = node?.comfyClass;
+            if (cls !== "WaxaSaveImageToProject" && cls !== "WaxaSaveVideoToProject") return;
+            const widget = node.widgets?.find((w) => w.name === "project");
+            if (!widget) return;
+            const refreshChoices = async () => {
+                try {
+                    const data = await apiJson("/waxa/projects/choices");
+                    if (Array.isArray(data?.choices) && data.choices.length) {
+                        widget.options.values = data.choices;
+                    }
+                } catch {
+                    // Keep existing choices when offline.
+                }
+            };
+            void refreshChoices();
+        },
         async setup() {
             console.info(`[waxa-assets] v${PLUGIN_VERSION} loaded`);
             try {
