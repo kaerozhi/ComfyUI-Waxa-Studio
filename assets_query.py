@@ -1696,19 +1696,40 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
     targets = [asset_id] + [item[0] for item in same_file if item[0] != asset_id]
     content_ids = {content_id, *(item[1] for item in same_file)}
 
-    from app.assets.services.asset_management import delete_asset_reference
-
     removed = 0
-    for target in targets:
+    delete_asset_reference = None
+    if os.environ.get("WAXA_DISABLE_ROUTES") != "1":
         try:
-            delete_asset_reference(reference_id=target)
-            removed += 1
-        except ValueError:
-            if target == asset_id:
-                return {"error": "asset_not_found"}
-        except PermissionError as error:
-            if target == asset_id:
-                return {"error": "forbidden", "message": str(error)}
+            from app.assets.services.asset_management import delete_asset_reference
+        except ImportError:
+            delete_asset_reference = None
+
+    if delete_asset_reference is not None:
+        for target in targets:
+            try:
+                delete_asset_reference(reference_id=target)
+                removed += 1
+            except ValueError:
+                if target == asset_id:
+                    return {"error": "asset_not_found"}
+            except PermissionError as error:
+                if target == asset_id:
+                    return {"error": "forbidden", "message": str(error)}
+    else:
+        con = sqlite3.connect(db_path, timeout=15)
+        try:
+            ph = ",".join("?" * len(targets))
+            con.execute(f"delete from asset_tags where asset_id in ({ph})", targets)
+            cur = con.execute(f"delete from assets where id in ({ph})", targets)
+            removed = cur.rowcount or 0
+            for cid in content_ids:
+                if cid:
+                    still = con.execute("select 1 from assets where content_id = ? limit 1", (cid,)).fetchone()
+                    if not still:
+                        con.execute("delete from asset_contents where id = ?", (cid,))
+            con.commit()
+        finally:
+            con.close()
 
     result: dict[str, Any] = {
         "deleted": True,
@@ -2139,8 +2160,6 @@ def _build_index_blocking() -> None:
     try:
         from PIL import Image
 
-        from app.database.db import get_db_path
-
         index_path = _index_path()
         os.makedirs(os.path.dirname(index_path), exist_ok=True)
         index = sqlite3.connect(index_path, timeout=30)
@@ -2164,7 +2183,7 @@ def _build_index_blocking() -> None:
         index.commit()
 
         source = sqlite3.connect(
-            f"file:{get_db_path()}?mode=ro", uri=True, timeout=15
+            f"file:{_assets_db_path()}?mode=ro", uri=True, timeout=15
         )
         try:
             rows = source.execute(
