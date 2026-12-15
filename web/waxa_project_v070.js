@@ -1743,10 +1743,28 @@ function paintSettingsPage(host) {
 }
 
 function paintUnifiedHome(host) {
-    paintAppleHeader(host, "Waxa", "近期产出与项目工作台");
+    paintAppleHeader(host, "Waxa", "开始创作、近期产出与项目工作台");
     const wrap = element("div", "waxa-studio-home-container");
 
-    // 1. 近期产出（打通 Assets）
+    // 1. 开始创作（直通 Create 对话框）
+    const createSec = element("section", "waxa-studio-home-section");
+    const createBox = element("div", "waxa-studio-genmeta");
+    createBox.style.cssText = "padding:14px 16px;border-radius:14px;display:flex;flex-direction:column;gap:10px;";
+    const quickInput = document.createElement("textarea");
+    quickInput.className = "waxa-create-textarea";
+    quickInput.style.minHeight = "96px";
+    quickInput.placeholder = "有了一点灵感？直接写下来，或点击右侧打开完整创作对话框…";
+    const bar = element("div", "");
+    bar.style.cssText = "display:flex;align-items:center;justify-content:flex-end;gap:8px;";
+    const openBtn = element("button", "waxa-studio-btn is-primary", "打开 AI 创作对话框");
+    openBtn.type = "button";
+    openBtn.addEventListener("click", () => openCreateDialog(quickInput.value.trim()));
+    bar.append(openBtn);
+    createBox.append(quickInput, bar);
+    createSec.append(createBox);
+    wrap.append(createSec);
+
+    // 2. 近期产出（打通 Assets）
     const recentSec = element("section", "waxa-studio-home-section");
     const recentHead = element("div", "waxa-studio-home-head");
     recentHead.append(element("h2", "waxa-studio-home-title", "近期产出"));
@@ -1972,16 +1990,6 @@ function paintProjectWorkspace(host) {
     }
 
     top.append(crumbs);
-    if (!inTimeline && !inEpHome && !inDocEditor) {
-        const docsJumpBtn = element("button", "waxa-studio-btn is-subtle", "灵感创作");
-        docsJumpBtn.type = "button";
-        docsJumpBtn.style.marginLeft = "auto";
-        docsJumpBtn.addEventListener("click", () => {
-            const sec = host.querySelector(".waxa-docs-section");
-            if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
-        top.append(docsJumpBtn);
-    }
     host.append(top);
 
     const body = element("div", `waxa-studio-workspace${inTimeline ? "" : " is-home-scroll"}`);
