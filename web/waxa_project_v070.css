@@ -1617,7 +1617,7 @@ html, body {
 }
 
 .waxa-studio-proj-grid {
-    padding: 20px 22px;
+    padding: 16px 28px 40px;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 16px;
@@ -3916,9 +3916,8 @@ html, body {
 .waxa-studio-home-container,
 .waxa-ep-home {
     width: 100%;
-    max-width: 1480px;
-    margin: 0 auto;
-    padding: 28px 36px 64px;
+    margin: 0;
+    padding: 12px 28px 64px;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
@@ -3977,6 +3976,7 @@ html, body {
 .waxa-ep-home .waxa-studio-proj-grid {
     padding: 0;
     gap: 18px;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
 }
 
 .waxa-studio-home-container .waxa-studio-asset-grid {

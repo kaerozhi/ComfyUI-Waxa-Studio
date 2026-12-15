@@ -1813,7 +1813,7 @@ function paintUnifiedHome(host) {
     projSec.append(projHead);
 
     const projGrid = element("div", "waxa-studio-proj-grid");
-    for (const p of (state.projects || []).slice(0, 6)) {
+    for (const p of (state.projects || []).slice(0, 4)) {
         projGrid.append(
             buildProjectCard(p, {
                 showDelete: false,
