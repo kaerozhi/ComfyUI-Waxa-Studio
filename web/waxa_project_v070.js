@@ -23,6 +23,11 @@ function applyWaxaTheme() {
     document.documentElement.style.setProperty("--waxa-prj-accent", accent);
     document.documentElement.style.setProperty("--waxa-prj-accent-dim", accent);
     document.documentElement.style.setProperty("--waxa-accent", accent);
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(accent);
+    if (m) {
+        const rgb = `${parseInt(m[1], 16)}, ${parseInt(m[2], 16)}, ${parseInt(m[3], 16)}`;
+        document.documentElement.style.setProperty("--waxa-accent-rgb", rgb);
+    }
 }
 
 applyWaxaTheme();
@@ -1435,8 +1440,8 @@ function attachChromeScroll(scrollEl) {
 }
 
 function paintSettingsPage(host) {
-    paintAppleHeader(host, "Settings", "系统配置、API 接入与媒体管理");
     const page = element("div", "waxa-settings-page");
+    paintAppleHeader(page, "Settings", "系统配置、API 接入与媒体管理");
     const urlTab = new URLSearchParams(window.location.search).get("tab");
     let activeTab = ["appearance", "api", "folders", "publish"].includes(urlTab) ? urlTab : "appearance";
 
@@ -1481,6 +1486,7 @@ function paintSettingsPage(host) {
                 btn.type = "button";
                 btn.addEventListener("click", () => {
                     window.localStorage.setItem("waxa_theme_mode", m);
+                    window.localStorage.setItem("waxa.studio.theme", m);
                     applyWaxaTheme();
                     void renderTabBody();
                 });
@@ -1504,6 +1510,7 @@ function paintSettingsPage(host) {
                 btn.prepend(dot);
                 btn.addEventListener("click", () => {
                     window.localStorage.setItem("waxa_accent_color", hex);
+                    window.localStorage.setItem("waxa.studio.accent", hex);
                     applyWaxaTheme();
                     void renderTabBody();
                 });
@@ -1515,6 +1522,7 @@ function paintSettingsPage(host) {
             picker.title = "自定义主题色";
             picker.addEventListener("change", () => {
                 window.localStorage.setItem("waxa_accent_color", picker.value);
+                window.localStorage.setItem("waxa.studio.accent", picker.value);
                 applyWaxaTheme();
                 void renderTabBody();
             });

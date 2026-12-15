@@ -411,12 +411,18 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
 
 /* Dedicated /waxa/settings page layout */
 .waxa-settings-page {
-    max-width: 920px;
-    margin: 0 auto;
+    width: 100%;
+    max-width: 880px;
+    margin: 0;
     padding: 0 28px 60px;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 20px;
+}
+
+.waxa-settings-page .waxa-apple-head {
+    padding: 26px 0 8px;
 }
 
 .waxa-settings-tabs {
