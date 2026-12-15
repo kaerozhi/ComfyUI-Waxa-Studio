@@ -125,6 +125,41 @@ def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
     return public_settings()
 
 
+def _build_project_context(project_id: str) -> str:
+    """Build a compact, token-efficient summary of a project's episodes, assets, and docs."""
+    try:
+        proj = studio_db.get_project_full(project_id)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not proj:
+        return ""
+
+    lines = [
+        f"当前关联项目：《{proj.get('title', '')}》（画幅 {proj.get('aspect_ratio', '16:9')}）",
+    ]
+    if proj.get("style"):
+        lines.append(f"- 风格设定：{str(proj['style'])[:120]}")
+    if proj.get("description"):
+        lines.append(f"- 项目简介：{str(proj['description'])[:200]}")
+
+    eps = proj.get("episodes") or []
+    if eps:
+        ep_txt = "、".join(f"{e.get('code', '')} {e.get('title', '')}".strip() for e in eps[:6])
+        lines.append(f"- 已有单集（共{len(eps)}集）：{ep_txt}")
+
+    assets = proj.get("assets") or []
+    if assets:
+        asset_txt = "、".join(f"[{a.get('type', 'asset')}] {a.get('name', '')}" for a in assets[:10])
+        lines.append(f"- 已有项目资产/设定（共{len(assets)}项）：{asset_txt}")
+
+    docs = proj.get("documents") or []
+    if docs:
+        doc_txt = "、".join(f"《{d.get('title', '')}》" for d in docs[:5])
+        lines.append(f"- 已有文档/脚本：{doc_txt}")
+
+    return "\n".join(lines)
+
+
 async def chat_complete(
     prompt: str,
     *,
@@ -157,12 +192,9 @@ async def chat_complete(
         if att_lines:
             user_parts.append("附带参考素材：\n" + "\n".join(att_lines))
     if project_id:
-        try:
-            proj = studio_db.get_project(project_id)
-            if proj:
-                user_parts.append(f"关联项目：《{proj.get('title', '')}》（画幅 {proj.get('aspect_ratio', '16:9')}）")
-        except Exception:  # noqa: BLE001
-            pass
+        ctx = _build_project_context(project_id)
+        if ctx:
+            user_parts.append(ctx)
 
     chosen_model = (model_override or settings["model"] or "").strip()
     sys_prompt = settings.get("system_prompt") or DEFAULT_SYSTEM_PROMPT

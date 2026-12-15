@@ -193,6 +193,11 @@ class V080StandaloneAndMcpTests(unittest.TestCase):
             pub = ai_client.public_settings()
             self.assertEqual(pub["provider"], "deepseek")
             self.assertEqual(pub["model"], "deepseek-chat")
+            proj = studio_db.create_project({"title": "古寺奇谭", "aspect_ratio": "9:16", "style": "水墨国风"})
+            ctx = ai_client._build_project_context(proj["id"])
+            self.assertIn("古寺奇谭", ctx)
+            self.assertIn("9:16", ctx)
+            self.assertIn("水墨国风", ctx)
         finally:
             os.environ.pop("WAXA_USER_DIR", None)
 
