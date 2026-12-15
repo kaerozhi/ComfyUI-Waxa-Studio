@@ -5513,6 +5513,46 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     let videoEl = null;
     const isVideo = Boolean(previewMedia && !previewMedia.missing && previewMedia.kind === "video" && previewMedia.url);
 
+    const openMediaLightbox = (media, titleText) => {
+        if (!media?.url) return;
+        const back = element("div", "waxa-studio-lightbox-back");
+        const closeBtn = element("button", "waxa-studio-lightbox-close", "×");
+        closeBtn.type = "button";
+        closeBtn.title = "关闭 (Esc)";
+        const closeBox = () => {
+            window.removeEventListener("keydown", onKey);
+            back.remove();
+        };
+        const onKey = (ev) => {
+            if (ev.key === "Escape") {
+                ev.stopPropagation();
+                closeBox();
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        closeBtn.addEventListener("click", closeBox);
+        back.addEventListener("click", (ev) => {
+            if (ev.target === back) closeBox();
+        });
+        let mediaNode;
+        if (media.kind === "video") {
+            mediaNode = element("video", "waxa-studio-lightbox-media");
+            mediaNode.src = media.url;
+            mediaNode.controls = true;
+            mediaNode.autoplay = true;
+            mediaNode.playsInline = true;
+        } else {
+            mediaNode = element("img", "waxa-studio-lightbox-media");
+            mediaNode.src = media.url;
+            mediaNode.alt = titleText || media.name || "";
+        }
+        back.append(closeBtn, mediaNode);
+        if (titleText || media.name) {
+            back.append(element("div", "waxa-studio-lightbox-caption", titleText || media.name));
+        }
+        document.body.append(back);
+    };
+
     if (previewMedia && !previewMedia.missing) {
         if (isVideo) {
             videoEl = element("video");
@@ -5529,7 +5569,20 @@ function paintShotDetail(host, proj, ep, shot, shots) {
         } else if (previewMedia.url) {
             const img = element("img");
             img.src = previewMedia.url;
+            img.style.cursor = "zoom-in";
+            img.addEventListener("dblclick", () => openMediaLightbox(previewMedia, shot.title || previewMedia.name || ""));
             preview.append(img);
+        }
+        if (previewMedia.url && previewMedia.kind !== "audio") {
+            const zoomBtn = element("button", `waxa-studio-preview-zoom${isVideo ? " is-video" : ""}`);
+            zoomBtn.type = "button";
+            zoomBtn.title = "放大查看";
+            zoomBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+            zoomBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                openMediaLightbox(previewMedia, shot.title || previewMedia.name || "");
+            });
+            preview.append(zoomBtn);
         }
     } else {
         preview.append(element("div", "waxa-studio-empty", "未关联资产库素材"));
