@@ -762,7 +762,7 @@ class WaxaLoadProjectAsset(io.ComfyNode):
                 for pil_img in loaded_pils:
                     out_tensors.append(_pil_to_tensor(_resize_to_megapixels(pil_img, target_px)))
 
-        return io.NodeOutput(project_title, *out_tensors)
+        return io.NodeOutput(*out_tensors, project_title)
 
 
 class WaxaLoadProjectAudio(io.ComfyNode):
@@ -817,7 +817,7 @@ class WaxaLoadProjectAudio(io.ComfyNode):
                 out_audios.append(loaded)
             else:
                 out_audios.append({"waveform": torch.zeros((1, 2, 44100), dtype=torch.float32), "sample_rate": 44100})
-        return io.NodeOutput(project_title, *out_audios)
+        return io.NodeOutput(*out_audios, project_title)
 
 
 class WaxaLoadProjectVideo(io.ComfyNode):
@@ -870,7 +870,7 @@ class WaxaLoadProjectVideo(io.ComfyNode):
                     out_videos.append(InputImpl.VideoFromFile(path))
                 except Exception:  # noqa: BLE001
                     out_videos.append(path)
-        return io.NodeOutput(project_title, *out_videos)
+        return io.NodeOutput(*out_videos, project_title)
 
 
 NODES = {

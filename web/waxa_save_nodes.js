@@ -873,25 +873,25 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     return slots;
   };
 
+  const maxW = getWidget(node, "max_megapixels");
+  if (maxW && Array.isArray(maxW.options?.values) && !maxW.options.values.includes(maxW.value)) {
+    maxW.value = maxW.options.values[0];
+  }
+
   const syncOutputs = () => {
     const desired = computeDesiredOutputs();
-    // Slot 0 is always project_name (STRING)
-    if (!node.outputs || !node.outputs.length) {
-      node.addOutput("project_name", "STRING");
-    } else {
-      node.outputs[0].name = "project_name";
-      node.outputs[0].type = "STRING";
-    }
-    while (node.outputs.length > 1 + desired.length) {
+    const allSlots = [...desired, { name: "project_name", type: "STRING" }];
+    if (!node.outputs) node.outputs = [];
+    while (node.outputs.length > allSlots.length) {
       node.removeOutput(node.outputs.length - 1);
     }
-    for (let i = 0; i < desired.length; i++) {
-      const idx = i + 1;
-      if (idx < node.outputs.length) {
-        node.outputs[idx].name = desired[i].name;
-        node.outputs[idx].type = desired[i].type;
+    for (let i = 0; i < allSlots.length; i++) {
+      if (i < node.outputs.length) {
+        node.outputs[i].name = allSlots[i].name;
+        node.outputs[i].type = allSlots[i].type;
+        delete node.outputs[i].localized_name;
       } else {
-        node.addOutput(desired[i].name, desired[i].type);
+        node.addOutput(allSlots[i].name, allSlots[i].type);
       }
     }
     node.setDirtyCanvas?.(true, true);
