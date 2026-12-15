@@ -4486,6 +4486,18 @@ html, body {
     color: #f5f5f7;
 }
 
+.waxa-studio-select option,
+.waxa-prj-select option {
+    background: #ffffff;
+    color: #1d1d1f;
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-select option,
+:root[data-waxa-theme="dark"] .waxa-prj-select option {
+    background: #1c1c21;
+    color: #f5f5f7;
+}
+
 :root[data-waxa-theme="dark"] .waxa-studio-subbar,
 :root[data-waxa-theme="dark"] .waxa-studio-breadcrumb-bar,
 :root[data-waxa-theme="dark"] .waxa-studio-modal-head,

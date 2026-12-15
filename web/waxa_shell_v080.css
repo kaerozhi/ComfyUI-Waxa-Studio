@@ -1,5 +1,6 @@
 /* Shared Pinterest-style left navigation rail (pure frog-themed icons), Apple headers, Create & Tools (v0.8.0) */
 :root {
+    color-scheme: light;
     --waxa-radius-sm: 8px;
     --waxa-radius-md: 12px;
     --waxa-radius-lg: 16px;
@@ -17,6 +18,7 @@
 }
 
 :root[data-waxa-theme="dark"] {
+    color-scheme: dark;
     --waxa-rail-bg: #141416;
     --waxa-rail-border: rgba(255, 255, 255, 0.08);
     --waxa-rail-icon: #f5f5f7;
@@ -411,6 +413,18 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
 
 .waxa-ai-input:focus {
     border-color: var(--waxa-accent, #007aff);
+}
+
+.waxa-shell-dialog select option,
+.waxa-settings-page select option {
+    background: #ffffff;
+    color: #1d1d1f;
+}
+
+:root[data-waxa-theme="dark"] .waxa-shell-dialog select option,
+:root[data-waxa-theme="dark"] .waxa-settings-page select option {
+    background: #1c1c21;
+    color: #f5f5f7;
 }
 
 /* Dedicated /waxa/settings page layout */
