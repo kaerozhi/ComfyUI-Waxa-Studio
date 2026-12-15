@@ -40,7 +40,7 @@ def create_standalone_app() -> web.Application:
         subfolder = (request.query.get("subfolder") or "").strip()
         if not filename or ".." in filename or ".." in subfolder:
             return web.json_response({"error": "bad_path"}, status=400)
-        root = Path(waxa_waxa_common.output_dir()).resolve()
+        root = Path(waxa_common.output_dir()).resolve()
         target = (root / subfolder / filename).resolve() if subfolder else (root / filename).resolve()
         try:
             target.relative_to(root)
@@ -242,6 +242,7 @@ def create_standalone_app() -> web.Application:
     # Mount all Waxa Studio project routes
     app.router.add_get("/", index_redirect)
     app.router.add_get("/view", standalone_view)
+    app.router.add_get("/api/view", standalone_view)
     app.router.add_get("/api/assets", standalone_api_assets)
     app.router.add_get("/api/assets/seed/status", standalone_api_seed_status)
     app.router.add_get("/api/assets/{id}", standalone_api_asset_detail)
