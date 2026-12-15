@@ -2265,6 +2265,49 @@ def list_studio_audio_choices(project_choice: str) -> list[str]:
     return list_studio_asset_choices(project_choice, audio_only=True)
 
 
+def list_studio_assets_structured(project_choice: str, *, media_kind: str = "all") -> list[dict[str, Any]]:
+    """Return structured studio assets with resolved media metadata for ComfyUI Load node panels."""
+    project_id = parse_project_choice(project_choice)
+    if not project_id:
+        return []
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT id, type, name, active_asset_id FROM studio_assets "
+                "WHERE project_id = ? AND lifecycle != 'archived' ORDER BY type ASC, created_at ASC",
+                (project_id,),
+            ).fetchall()
+    except Exception:  # noqa: BLE001
+        return []
+    aids = [str(r["active_asset_id"]) for r in rows if r["active_asset_id"]]
+    media_map = resolve_media_map(aids) if aids else {}
+    out: list[dict[str, Any]] = []
+    mk = str(media_kind or "all").strip().lower()
+    for r in rows:
+        t = str(r["type"] or "style")
+        aid = str(r["active_asset_id"] or "")
+        med = media_map.get(aid) if aid else None
+        actual_kind = str((med or {}).get("kind") or ("audio" if t in _AUDIO_ASSET_TYPES else "image")).lower()
+        if mk == "audio":
+            if t not in _AUDIO_ASSET_TYPES and actual_kind != "audio":
+                continue
+        elif mk == "video":
+            if actual_kind != "video":
+                continue
+        elif mk == "image":
+            if t in _AUDIO_ASSET_TYPES or actual_kind in ("audio", "video"):
+                continue
+        out.append({
+            "id": str(r["id"]),
+            "type": t,
+            "type_label": _STUDIO_TYPE_LABELS.get(t, t),
+            "name": str(r["name"] or ""),
+            "active_asset_id": aid,
+            "media": med,
+        })
+    return out
+
+
 def resolve_studio_asset_media(project_choice: str, asset_choice: str) -> dict[str, Any]:
     """Resolve a project asset choice string to its active media path and studio_asset_id."""
     text = str(asset_choice or "").strip()
@@ -2320,13 +2363,24 @@ def extract_project_asset_refs_from_prompt(prompt_graph: Any, project_id: str) -
         inputs = node.get("inputs") or {}
         if not isinstance(inputs, dict):
             continue
-        if cls in {"WaxaLoadProjectAsset", "WaxaLoadProjectAudio"}:
+        if cls in {"WaxaLoadProjectAsset", "WaxaLoadProjectAudio", "WaxaLoadProjectVideo"}:
             raw = str(inputs.get("asset") or inputs.get("studio_asset_id") or "").strip()
             m = re.search(r"\[(sa_[a-f0-9]+)\]$", raw)
             if m:
                 found.append(m.group(1))
             elif raw.startswith("sa_"):
                 found.append(raw)
+            sel_raw = inputs.get("selection_json")
+            if sel_raw:
+                try:
+                    sel_obj = json.loads(sel_raw) if isinstance(sel_raw, str) else sel_raw
+                    items = sel_obj.get("selected", []) if isinstance(sel_obj, dict) else (sel_obj if isinstance(sel_obj, list) else [])
+                    for item in items:
+                        sid = str((item.get("id") if isinstance(item, dict) else item) or "").strip()
+                        if sid.startswith("sa_"):
+                            found.append(sid)
+                except Exception:  # noqa: BLE001
+                    pass
         elif cls in {"LoadImage", "LoadImageMask", "LoadAudio", "VHS_LoadAudio", "VHS_LoadAudioUpload"}:
             fn = str(inputs.get("image") or inputs.get("audio") or inputs.get("audio_file") or "").strip()
             if fn:

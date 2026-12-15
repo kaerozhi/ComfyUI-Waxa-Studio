@@ -103,8 +103,105 @@ async def project_choices(_request: web.Request) -> web.Response:
 async def studio_asset_choices(request: web.Request) -> web.Response:
     project = request.query.get("project") or ""
     audio_only = (request.query.get("audio_only") or "").strip().lower() in ("1", "true", "yes")
+    structured = (request.query.get("structured") or "").strip().lower() in ("1", "true", "yes")
+    media_kind = (request.query.get("media_kind") or ("audio" if audio_only else "all")).strip().lower()
     choices = await asyncio.to_thread(_db().list_studio_asset_choices, project, audio_only=audio_only)
-    return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
+    payload: dict[str, Any] = {"choices": choices}
+    if structured:
+        payload["items"] = await asyncio.to_thread(
+            _db().list_studio_assets_structured, project, media_kind=media_kind
+        )
+    return web.json_response(payload, headers={"Cache-Control": "no-store"})
+
+
+async def project_upload_studio_asset(request: web.Request) -> web.Response:
+    """Upload an external image/audio/video file directly into a project's studio_assets category."""
+    import mimetypes
+
+    db = _db()
+    reader = await request.multipart()
+    project_raw = ""
+    asset_type = "style"
+    custom_name = ""
+    file_bytes: bytes | None = None
+    orig_filename = ""
+
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name == "project":
+            project_raw = (await part.text()).strip()
+        elif part.name == "type":
+            asset_type = (await part.text()).strip() or "style"
+        elif part.name == "name":
+            custom_name = (await part.text()).strip()
+        elif part.name == "file":
+            orig_filename = os.path.basename(part.filename or "upload.bin")
+            file_bytes = await part.read(decode=False)
+
+    project_id = db.parse_project_choice(project_raw)
+    if not project_id:
+        return web.json_response({"error": "project_required"}, status=400)
+    if not file_bytes or not orig_filename:
+        return web.json_response({"error": "file_required"}, status=400)
+
+    proj = db.get_project_full(project_id)
+    if not proj:
+        return web.json_response({"error": "project_not_found"}, status=404)
+
+    type_folder = db._STUDIO_TYPE_LABELS.get(asset_type, asset_type)
+    out_root = _common().output_dir()
+    dest_dir = os.path.join(
+        out_root,
+        "Settings",
+        db._safe_path_segment(str(proj.get("title") or "Project"), "Project"),
+        db._safe_path_segment(type_folder, "其他"),
+    )
+    os.makedirs(dest_dir, exist_ok=True)
+    stem, ext = os.path.splitext(orig_filename)
+    safe_stem = db._safe_path_segment(stem, "ref")
+    ext = ext.lower() or ".png"
+    dest_path = os.path.join(dest_dir, f"{safe_stem}{ext}")
+    idx = 1
+    while os.path.exists(dest_path):
+        dest_path = os.path.join(dest_dir, f"{safe_stem}_{idx}{ext}")
+        idx += 1
+
+    def _save_and_register() -> dict[str, Any]:
+        with open(dest_path, "wb") as fp:
+            fp.write(file_bytes)
+        mime, _ = mimetypes.guess_type(dest_path)
+        mime = mime or "application/octet-stream"
+        asset_id = ""
+        try:
+            from app.assets.services.ingest import register_file_in_place
+            res = register_file_in_place(dest_path, os.path.basename(dest_path), ["output", "studio_ref", type_folder], mime)
+            raw_id = getattr(getattr(res, "ref", None), "id", None) or getattr(getattr(res, "asset", None), "id", None)
+            if raw_id:
+                asset_id = str(raw_id)
+                _common().strip_upload_tag(asset_id)
+        except Exception:  # noqa: BLE001
+            asset_id = ""
+        if not asset_id:
+            asset_id = db._find_or_register_asset_id(dest_path)
+        title_name = (custom_name or stem or os.path.basename(dest_path)).strip()[:80]
+        created = db.create_studio_asset(
+            project_id,
+            {"type": asset_type, "name": title_name, "active_asset_id": asset_id},
+        )
+        media = db.resolve_media_map([asset_id]).get(asset_id) if asset_id else None
+        return {
+            "id": created["id"],
+            "type": asset_type,
+            "type_label": db._STUDIO_TYPE_LABELS.get(asset_type, asset_type),
+            "name": title_name,
+            "active_asset_id": asset_id,
+            "media": media,
+        }
+
+    item = await asyncio.to_thread(_save_and_register)
+    return web.json_response({"ok": True, "item": item}, headers={"Cache-Control": "no-store"})
 
 
 async def studio_audio_choices(request: web.Request) -> web.Response:
@@ -876,6 +973,7 @@ def register_routes() -> None:
     routes.post(f"{ROUTE_PREFIX}/episodes")(project_episodes)
     routes.post(f"{ROUTE_PREFIX}/shots")(project_shots)
     routes.post(f"{ROUTE_PREFIX}/assets")(project_studio_assets)
+    routes.post(f"{ROUTE_PREFIX}/upload_studio_asset")(project_upload_studio_asset)
     routes.post(f"{ROUTE_PREFIX}/audio_cues")(project_audio_cues)
     routes.post(f"{ROUTE_PREFIX}/import_script")(project_import_script)
     routes.post(f"{ROUTE_PREFIX}/documents")(project_documents)

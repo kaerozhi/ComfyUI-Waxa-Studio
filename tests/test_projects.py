@@ -976,6 +976,35 @@ class StudioDbTests(unittest.TestCase):
                 else:
                     os.environ["WAXA_ASSETS_DB"] = prev_env
 
+    def test_load_project_asset_structured_and_ref_extraction(self) -> None:
+        proj = studio_db.create_project({"title": "Ref Node Test"})
+        sa_c = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "主角"})
+        sa_b = studio_db.create_studio_asset(proj["id"], {"type": "bgm", "name": "古风BGM"})
+
+        img_items = studio_db.list_studio_assets_structured(proj["id"], media_kind="image")
+        aud_items = studio_db.list_studio_assets_structured(proj["id"], media_kind="audio")
+        self.assertEqual([x["id"] for x in img_items], [sa_c["id"]])
+        self.assertEqual([x["id"] for x in aud_items], [sa_b["id"]])
+
+        refs = studio_db.extract_project_asset_refs_from_prompt(
+            {
+                "1": {
+                    "class_type": "WaxaLoadProjectAsset",
+                    "inputs": {
+                        "selection_json": json.dumps({"selected": [{"id": sa_c["id"], "type": "character"}]}),
+                    },
+                },
+                "2": {
+                    "class_type": "WaxaLoadProjectAudio",
+                    "inputs": {
+                        "selection_json": json.dumps({"selected": [{"id": sa_b["id"], "type": "bgm"}]}),
+                    },
+                },
+            },
+            proj["id"],
+        )
+        self.assertEqual(refs, [sa_c["id"], sa_b["id"]])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

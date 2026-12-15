@@ -568,32 +568,152 @@ def _load_audio_tensor(path: str) -> dict[str, Any] | None:
     return None
 
 
+_MEGAPIXEL_CHOICES = ["0 (原图)", "0.5M", "1M", "1.5M", "2M"]
+_MEGAPIXEL_VALUES = {
+    "0 (原图)": 0,
+    "0": 0,
+    "0.5M": 500_000,
+    "1M": 1_000_000,
+    "1.5M": 1_500_000,
+    "2M": 2_000_000,
+}
+_IMAGE_CATEGORY_ORDER = ("character", "scene", "prop", "style")
+
+
+def _parse_megapixels(label: str) -> int:
+    return _MEGAPIXEL_VALUES.get(str(label or "").strip(), 0)
+
+
+def _resize_to_megapixels(img: Image.Image, target_px: int) -> Image.Image:
+    if target_px <= 0:
+        return img
+    w, h = img.size
+    if w <= 0 or h <= 0 or (w * h) <= target_px:
+        return img
+    import math
+    scale = math.sqrt(target_px / float(w * h))
+    nw = max(2, int(round(w * scale / 2.0)) * 2)
+    nh = max(2, int(round(h * scale / 2.0)) * 2)
+    return img.resize((nw, nh), Image.Resampling.LANCZOS)
+
+
+def _stitch_pil_images(imgs: list[Image.Image], target_px: int) -> Image.Image:
+    """Stitch multiple PIL images into one balanced grid canvas and optionally resize to target_px."""
+    import math
+
+    if not imgs:
+        return Image.new("RGB", (64, 64), (20, 20, 24))
+    if len(imgs) == 1:
+        return _resize_to_megapixels(imgs[0].convert("RGB"), target_px)
+
+    n = len(imgs)
+    cols = n if n <= 3 else math.ceil(math.sqrt(n))
+    rows = math.ceil(n / cols)
+    gap = 8
+    cell_h = max(256, min(768, max(im.height for im in imgs)))
+
+    row_canvases: list[Image.Image] = []
+    for r in range(rows):
+        chunk = imgs[r * cols : (r + 1) * cols]
+        scaled: list[Image.Image] = []
+        for im in chunk:
+            rgb = im.convert("RGB")
+            sw = max(2, int(round(rgb.width * (cell_h / max(1, rgb.height)))))
+            scaled.append(rgb.resize((sw, cell_h), Image.Resampling.LANCZOS))
+        rw = sum(im.width for im in scaled) + gap * max(0, len(scaled) - 1)
+        rcanvas = Image.new("RGB", (rw, cell_h), (20, 20, 24))
+        cx = 0
+        for im in scaled:
+            rcanvas.paste(im, (cx, 0))
+            cx += im.width + gap
+        row_canvases.append(rcanvas)
+
+    total_w = max(rc.width for rc in row_canvases)
+    total_h = sum(rc.height for rc in row_canvases) + gap * max(0, len(row_canvases) - 1)
+    canvas = Image.new("RGB", (total_w, total_h), (20, 20, 24))
+    cy = 0
+    for rc in row_canvases:
+        ox = (total_w - rc.width) // 2
+        canvas.paste(rc, (ox, cy))
+        cy += rc.height + gap
+    return _resize_to_megapixels(canvas, target_px)
+
+
+def _pil_to_tensor(img: Image.Image) -> Any:
+    import torch
+
+    rgb = img.convert("RGB")
+    arr = np.asarray(rgb, dtype=np.float32) / 255.0
+    return torch.from_numpy(arr)[None, ...]
+
+
+def _parse_selection_payload(selection_json: str, legacy_asset: str = "") -> tuple[list[dict[str, str]], dict[str, bool]]:
+    selected: list[dict[str, str]] = []
+    merge_cats: dict[str, bool] = {}
+    raw = str(selection_json or "").strip()
+    if raw and raw not in ("{}", "[]"):
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                raw_items = obj.get("selected") or []
+                raw_merge = obj.get("merge_categories") or {}
+                if isinstance(raw_merge, dict):
+                    merge_cats = {str(k): bool(v) for k, v in raw_merge.items()}
+            elif isinstance(obj, list):
+                raw_items = obj
+            else:
+                raw_items = []
+            for it in raw_items:
+                if isinstance(it, dict):
+                    sid = str(it.get("id") or "").strip()
+                    if sid:
+                        selected.append({
+                            "id": sid,
+                            "type": str(it.get("type") or "style").strip(),
+                            "name": str(it.get("name") or "").strip(),
+                        })
+                elif isinstance(it, str) and it.strip():
+                    selected.append({"id": it.strip(), "type": "style", "name": ""})
+        except Exception:  # noqa: BLE001
+            selected = []
+    if not selected and legacy_asset and legacy_asset != "<none>":
+        selected.append({"id": legacy_asset, "type": "style", "name": ""})
+    return selected, merge_cats
+
+
+def _resolve_effective_project_name(db: Any, project_choice: str, project_override: str = "") -> tuple[str, str]:
+    eff = str(project_override or "").strip() or str(project_choice or "").strip()
+    pid = db.parse_project_choice(eff)
+    if pid:
+        proj = db.get_project_full(pid)
+        if proj and proj.get("title"):
+            return eff, str(proj["title"])
+    return eff, eff if eff and eff != "<none>" else ""
+
+
 class WaxaLoadProjectAsset(io.ComfyNode):
-    """Load a project reference asset (character/scene/prop) and record its reference in workflows."""
+    """Load categorized project reference images (character/scene/prop/style) with dynamic output slots."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
         proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
-        asset_opts = _all_studio_asset_options()
         return io.Schema(
             node_id="WaxaLoadProjectAsset",
             display_name="Load Waxa Project Asset",
             category="Waxa Tools",
             description=(
-                "Load an active reference image from a Waxa Studio project asset "
-                "(character, scene, prop, style) and automatically link it to saved shots."
+                "Load categorized project reference images (character/scene/prop/style), "
+                "with dynamic output slots, category stitching, megapixel resize, and drag-and-drop upload."
             ),
             search_aliases=["Load Project Asset", "Waxa Ref", "waxa load project asset"],
             inputs=[
                 io.Combo.Input("project", options=proj_opts, default=proj_opts[0]),
-                io.Combo.Input("asset", options=asset_opts, default=asset_opts[0]),
-                io.Image.Input("fallback_image", optional=True),
+                io.Combo.Input("max_megapixels", options=_MEGAPIXEL_CHOICES, default=_MEGAPIXEL_CHOICES[0]),
+                io.String.Input("selection_json", default="{}"),
+                io.String.Input("project_override", optional=True, force_input=True),
             ],
             outputs=[
-                io.Image.Output(display_name="IMAGE"),
-                io.Mask.Output(display_name="MASK"),
-                io.String.Output(display_name="studio_asset_id"),
-                io.String.Output(display_name="asset_name"),
+                io.String.Output(display_name="project_name"),
             ],
         )
 
@@ -605,62 +725,68 @@ class WaxaLoadProjectAsset(io.ComfyNode):
     def execute(
         cls,
         project: str,
-        asset: str,
-        fallback_image: Any = None,
+        max_megapixels: str = "0 (原图)",
+        selection_json: str = "{}",
+        project_override: str = "",
+        asset: str = "",
     ) -> io.NodeOutput:
-        import torch
         from PIL import ImageOps
 
         db = _studio_db()
-        info = db.resolve_studio_asset_media(project, asset)
-        media = info.get("media") or {}
-        path = str(media.get("path") or "")
-        sa_id = str(info.get("studio_asset_id") or "")
-        sa_name = str(info.get("name") or "")
+        eff_project, project_title = _resolve_effective_project_name(db, project, project_override)
+        selected, merge_cats = _parse_selection_payload(selection_json, legacy_asset=asset)
+        target_px = _parse_megapixels(max_megapixels)
 
-        if path and os.path.isfile(path) and media.get("kind", "image") == "image":
-            with Image.open(path) as img:
-                img = ImageOps.exif_transpose(img)
-                rgba = img.convert("RGBA")
-                arr = np.asarray(rgba, dtype=np.float32) / 255.0
-                rgb_t = torch.from_numpy(arr[:, :, :3])[None, ...]
-                mask_t = torch.from_numpy(1.0 - arr[:, :, 3])[None, ...]
-                return io.NodeOutput(rgb_t, mask_t, sa_id, sa_name)
+        grouped: dict[str, list[dict[str, str]]] = {c: [] for c in _IMAGE_CATEGORY_ORDER}
+        for item in selected:
+            cat = item["type"] if item["type"] in grouped else "style"
+            grouped[cat].append(item)
 
-        if fallback_image is not None:
-            h, w = int(fallback_image.shape[1]), int(fallback_image.shape[2])
-            return io.NodeOutput(fallback_image, torch.zeros((1, h, w), dtype=torch.float32), sa_id, sa_name)
+        out_tensors: list[Any] = []
+        for cat in _IMAGE_CATEGORY_ORDER:
+            items = grouped[cat]
+            if not items:
+                continue
+            loaded_pils: list[Image.Image] = []
+            for item in items:
+                info = db.resolve_studio_asset_media(eff_project, item["id"])
+                media = info.get("media") or {}
+                path = str(media.get("path") or "")
+                if path and os.path.isfile(path) and media.get("kind", "image") == "image":
+                    with Image.open(path) as img:
+                        loaded_pils.append(ImageOps.exif_transpose(img).convert("RGB"))
+            if merge_cats.get(cat) and loaded_pils:
+                stitched = _stitch_pil_images(loaded_pils, target_px)
+                out_tensors.append(_pil_to_tensor(stitched))
+            else:
+                for pil_img in loaded_pils:
+                    out_tensors.append(_pil_to_tensor(_resize_to_megapixels(pil_img, target_px)))
 
-        empty_img = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
-        empty_mask = torch.zeros((1, 64, 64), dtype=torch.float32)
-        return io.NodeOutput(empty_img, empty_mask, sa_id, sa_name)
+        return io.NodeOutput(project_title, *out_tensors)
 
 
 class WaxaLoadProjectAudio(io.ComfyNode):
-    """Load a project audio asset (BGM/SFX/dialogue/voice ref) and record its reference in workflows."""
+    """Load categorized project audio assets (voice_ref/dialogue/bgm/sfx) with dynamic output slots."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
         proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
-        audio_opts = _all_studio_asset_options(audio_only=True)
         return io.Schema(
             node_id="WaxaLoadProjectAudio",
             display_name="Load Waxa Project Audio",
             category="Waxa Tools",
             description=(
-                "Load an active audio asset (BGM, SFX, dialogue, voice reference) from a Waxa Studio project "
-                "and automatically link it to saved shots."
+                "Load categorized audio assets (voice_ref, dialogue, BGM, SFX) from a Waxa Studio project "
+                "with dynamic output slots and drag-and-drop upload."
             ),
             search_aliases=["Load Project Audio", "Waxa Audio", "Waxa Voice Ref", "waxa load project audio"],
             inputs=[
                 io.Combo.Input("project", options=proj_opts, default=proj_opts[0]),
-                io.Combo.Input("asset", options=audio_opts, default=audio_opts[0]),
-                io.Audio.Input("fallback_audio", optional=True),
+                io.String.Input("selection_json", default="{}"),
+                io.String.Input("project_override", optional=True, force_input=True),
             ],
             outputs=[
-                io.Audio.Output(display_name="AUDIO"),
-                io.String.Output(display_name="studio_asset_id"),
-                io.String.Output(display_name="asset_name"),
+                io.String.Output(display_name="project_name"),
             ],
         )
 
@@ -672,28 +798,79 @@ class WaxaLoadProjectAudio(io.ComfyNode):
     def execute(
         cls,
         project: str,
-        asset: str,
-        fallback_audio: Any = None,
+        selection_json: str = "{}",
+        project_override: str = "",
+        asset: str = "",
     ) -> io.NodeOutput:
         import torch
 
         db = _studio_db()
-        info = db.resolve_studio_asset_media(project, asset)
-        media = info.get("media") or {}
-        path = str(media.get("path") or "")
-        sa_id = str(info.get("studio_asset_id") or "")
-        sa_name = str(info.get("name") or "")
-
-        if path and os.path.isfile(path):
-            loaded = _load_audio_tensor(path)
+        eff_project, project_title = _resolve_effective_project_name(db, project, project_override)
+        selected, _ = _parse_selection_payload(selection_json, legacy_asset=asset)
+        out_audios: list[Any] = []
+        for item in selected:
+            info = db.resolve_studio_asset_media(eff_project, item["id"])
+            media = info.get("media") or {}
+            path = str(media.get("path") or "")
+            loaded = _load_audio_tensor(path) if path and os.path.isfile(path) else None
             if loaded is not None:
-                return io.NodeOutput(loaded, sa_id, sa_name)
+                out_audios.append(loaded)
+            else:
+                out_audios.append({"waveform": torch.zeros((1, 2, 44100), dtype=torch.float32), "sample_rate": 44100})
+        return io.NodeOutput(project_title, *out_audios)
 
-        if fallback_audio is not None:
-            return io.NodeOutput(fallback_audio, sa_id, sa_name)
 
-        silent = {"waveform": torch.zeros((1, 2, 44100), dtype=torch.float32), "sample_rate": 44100}
-        return io.NodeOutput(silent, sa_id, sa_name)
+class WaxaLoadProjectVideo(io.ComfyNode):
+    """Load project video reference assets with dynamic output slots."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
+        return io.Schema(
+            node_id="WaxaLoadProjectVideo",
+            display_name="Load Waxa Project Video",
+            category="Waxa Tools",
+            description=(
+                "Load video reference assets from a Waxa Studio project with dynamic output slots "
+                "and drag-and-drop upload."
+            ),
+            search_aliases=["Load Project Video", "Waxa Video Ref", "waxa load project video"],
+            inputs=[
+                io.Combo.Input("project", options=proj_opts, default=proj_opts[0]),
+                io.String.Input("selection_json", default="{}"),
+                io.String.Input("project_override", optional=True, force_input=True),
+            ],
+            outputs=[
+                io.String.Output(display_name="project_name"),
+            ],
+        )
+
+    @classmethod
+    def validate_inputs(cls, **kwargs: Any) -> bool:
+        return True
+
+    @classmethod
+    def execute(
+        cls,
+        project: str,
+        selection_json: str = "{}",
+        project_override: str = "",
+    ) -> io.NodeOutput:
+        db = _studio_db()
+        eff_project, project_title = _resolve_effective_project_name(db, project, project_override)
+        selected, _ = _parse_selection_payload(selection_json)
+        out_videos: list[Any] = []
+        for item in selected:
+            info = db.resolve_studio_asset_media(eff_project, item["id"])
+            media = info.get("media") or {}
+            path = str(media.get("path") or "")
+            if path and os.path.isfile(path):
+                try:
+                    from comfy_api.latest import InputImpl
+                    out_videos.append(InputImpl.VideoFromFile(path))
+                except Exception:  # noqa: BLE001
+                    out_videos.append(path)
+        return io.NodeOutput(project_title, *out_videos)
 
 
 NODES = {
@@ -701,6 +878,7 @@ NODES = {
     "WaxaSaveVideoToProject": WaxaSaveVideoToProject,
     "WaxaLoadProjectAsset": WaxaLoadProjectAsset,
     "WaxaLoadProjectAudio": WaxaLoadProjectAudio,
+    "WaxaLoadProjectVideo": WaxaLoadProjectVideo,
 }
 
 DISPLAY_NAMES = {
@@ -708,4 +886,5 @@ DISPLAY_NAMES = {
     "WaxaSaveVideoToProject": "Save Video to Waxa Project",
     "WaxaLoadProjectAsset": "Load Waxa Project Asset",
     "WaxaLoadProjectAudio": "Load Waxa Project Audio",
+    "WaxaLoadProjectVideo": "Load Waxa Project Video",
 }

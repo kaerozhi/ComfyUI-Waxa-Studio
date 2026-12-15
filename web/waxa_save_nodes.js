@@ -799,26 +799,295 @@ function buildPanel(node) {
   refreshProjectChoices().then(() => refreshEpisodeChoices());
 }
 
-function attachLoadProjectAssetHooks(node, { audioOnly = false } = {}) {
+function hideWidgetSafe(node, name) {
+  const w = getWidget(node, name);
+  if (!w) return;
+  w.type = "hidden";
+  w.computeSize = () => [0, -4];
+  if (w.inputEl) w.inputEl.style.display = "none";
+}
+
+function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
   if (node.__waxaAssetHooks) return;
   node.__waxaAssetHooks = true;
   const projW = getWidget(node, "project");
-  const assetW = getWidget(node, "asset");
-  if (!projW || !assetW) return;
+  const selW = getWidget(node, "selection_json");
+  if (!projW || !selW) return;
+  hideWidgetSafe(node, "selection_json");
+
+  const isAudio = mediaKind === "audio";
+  const isVideo = mediaKind === "video";
+  const outputType = isAudio ? "AUDIO" : (isVideo ? "VIDEO" : "IMAGE");
+  const acceptAttr = isAudio ? "audio/*" : (isVideo ? "video/*" : "image/*");
+  const CATEGORIES = isAudio
+    ? [["voice_ref", "音色参考"], ["dialogue", "台词"], ["bgm", "音乐·BGM"], ["sfx", "音效"]]
+    : isVideo
+    ? [["scene", "场景视频"], ["character", "角色动作"], ["style", "风格·其他"]]
+    : [["character", "角色"], ["scene", "场景"], ["prop", "物品"], ["style", "风格·其他"]];
+
+  let allItems = [];
+  const parseState = () => {
+    try {
+      const obj = JSON.parse(String(selW.value || "{}"));
+      return {
+        selected: Array.isArray(obj?.selected) ? obj.selected : [],
+        merge_categories: (obj?.merge_categories && typeof obj.merge_categories === "object") ? obj.merge_categories : {},
+      };
+    } catch {
+      return { selected: [], merge_categories: {} };
+    }
+  };
+  let state = parseState();
+
+  const saveState = () => {
+    selW.value = JSON.stringify(state);
+    selW.callback?.(selW.value);
+    syncOutputs();
+  };
+
+  const computeDesiredOutputs = () => {
+    const slots = [];
+    if (!isAudio && !isVideo) {
+      const byCat = new Map(CATEGORIES.map(([k]) => [k, []]));
+      for (const it of state.selected) {
+        const cat = byCat.has(it.type) ? it.type : "style";
+        byCat.get(cat).push(it);
+      }
+      for (const [cat, label] of CATEGORIES) {
+        const list = byCat.get(cat) || [];
+        if (!list.length) continue;
+        if (state.merge_categories[cat]) {
+          slots.push({ name: `${label}(拼合·${list.length}张)`, type: outputType });
+        } else {
+          for (const it of list) {
+            slots.push({ name: `${label}·${it.name || it.id}`, type: outputType });
+          }
+        }
+      }
+    } else {
+      for (const it of state.selected) {
+        const catLabel = CATEGORIES.find(([k]) => k === it.type)?.[1] || "";
+        slots.push({ name: catLabel ? `${catLabel}·${it.name || it.id}` : (it.name || it.id), type: outputType });
+      }
+    }
+    return slots;
+  };
+
+  const syncOutputs = () => {
+    const desired = computeDesiredOutputs();
+    // Slot 0 is always project_name (STRING)
+    if (!node.outputs || !node.outputs.length) {
+      node.addOutput("project_name", "STRING");
+    } else {
+      node.outputs[0].name = "project_name";
+      node.outputs[0].type = "STRING";
+    }
+    while (node.outputs.length > 1 + desired.length) {
+      node.removeOutput(node.outputs.length - 1);
+    }
+    for (let i = 0; i < desired.length; i++) {
+      const idx = i + 1;
+      if (idx < node.outputs.length) {
+        node.outputs[idx].name = desired[i].name;
+        node.outputs[idx].type = desired[i].type;
+      } else {
+        node.addOutput(desired[i].name, desired[i].type);
+      }
+    }
+    node.setDirtyCanvas?.(true, true);
+  };
+
+  const root = document.createElement("div");
+  root.style.cssText =
+    "display:flex;flex-direction:column;gap:8px;padding:6px 4px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#e5e7eb;box-sizing:border-box;width:100%;max-height:360px;overflow-y:auto;";
+
+  const statusLine = document.createElement("div");
+  statusLine.style.cssText = "font-size:11px;color:#9ca3af;display:flex;justify-content:space-between;align-items:center;";
+  root.appendChild(statusLine);
+
+  const catsWrap = document.createElement("div");
+  catsWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+  root.appendChild(catsWrap);
+
+  const effectiveProject = () => {
+    const ovInput = (node.inputs || []).find((inp) => inp.name === "project_override");
+    if (ovInput && ovInput.link != null && app.graph) {
+      const link = app.graph.links?.[ovInput.link];
+      const upNode = link ? app.graph.getNodeById?.(link.origin_id) : null;
+      const upProj = upNode ? getWidget(upNode, "project")?.value : null;
+      if (upProj && String(upProj).trim() && String(upProj) !== "<none>") {
+        return String(upProj);
+      }
+    }
+    return String(projW.value || "");
+  };
+
+  const uploadFilesToCategory = async (files, catKey) => {
+    const pVal = effectiveProject();
+    if (!pVal || pVal === "<none>") {
+      statusLine.textContent = "请先选择一个 Waxa 项目后再拖入参考文件";
+      return;
+    }
+    for (const file of Array.from(files || [])) {
+      const fd = new FormData();
+      fd.append("project", pVal);
+      fd.append("type", catKey);
+      fd.append("file", file);
+      statusLine.textContent = `正在上传 ${file.name}…`;
+      try {
+        const res = await fetch("/waxa/projects/upload_studio_asset", { method: "POST", body: fd });
+        const data = await res.json();
+        if (res.ok && data?.item) {
+          const it = data.item;
+          allItems.push(it);
+          if (!state.selected.some((s) => s.id === it.id)) {
+            state.selected.push({ id: it.id, type: it.type, name: it.name });
+          }
+          saveState();
+        }
+      } catch {}
+    }
+    renderPanel();
+  };
+
+  const renderPanel = () => {
+    catsWrap.innerHTML = "";
+    const selSet = new Set(state.selected.map((s) => s.id));
+    const slots = computeDesiredOutputs();
+    statusLine.textContent = `已激活 ${state.selected.length} 个资产 · ${slots.length} 个${outputType}输出槽位`;
+
+    for (const [catKey, catLabel] of CATEGORIES) {
+      const items = allItems.filter((it) => (CATEGORIES.some(([k]) => k === it.type) ? it.type : CATEGORIES[CATEGORIES.length - 1][0]) === catKey);
+      const box = document.createElement("div");
+      box.style.cssText =
+        "border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(255,255,255,0.03);transition:border-color .15s,background .15s;";
+
+      box.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        box.style.borderColor = "#3b82f6";
+        box.style.background = "rgba(59,130,246,0.10)";
+      });
+      box.addEventListener("dragleave", () => {
+        box.style.borderColor = "rgba(255,255,255,0.12)";
+        box.style.background = "rgba(255,255,255,0.03)";
+      });
+      box.addEventListener("drop", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        box.style.borderColor = "rgba(255,255,255,0.12)";
+        box.style.background = "rgba(255,255,255,0.03)";
+        if (e.dataTransfer?.files?.length) {
+          void uploadFilesToCategory(e.dataTransfer.files, catKey);
+        }
+      });
+
+      const head = document.createElement("div");
+      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;";
+      const activeInCat = items.filter((it) => selSet.has(it.id)).length;
+      const title = document.createElement("span");
+      title.style.cssText = "font-weight:600;color:#f3f4f6;";
+      title.textContent = `${catLabel} (${activeInCat}/${items.length})`;
+      head.appendChild(title);
+
+      const rightCtrl = document.createElement("div");
+      rightCtrl.style.cssText = "display:flex;align-items:center;gap:6px;";
+      if (!isAudio && !isVideo) {
+        const mergeLbl = document.createElement("label");
+        mergeLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;cursor:pointer;";
+        const mergeCb = document.createElement("input");
+        mergeCb.type = "checkbox";
+        mergeCb.checked = Boolean(state.merge_categories[catKey]);
+        mergeCb.addEventListener("change", () => {
+          state.merge_categories[catKey] = mergeCb.checked;
+          saveState();
+          renderPanel();
+        });
+        mergeLbl.append(mergeCb, document.createTextNode("拼合参考图"));
+        rightCtrl.appendChild(mergeLbl);
+      }
+
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.textContent = "+ 拖入/上传";
+      upBtn.style.cssText =
+        "border:1px solid rgba(255,255,255,0.18);background:transparent;color:#d1d5db;border-radius:6px;padding:1px 6px;font-size:11px;cursor:pointer;";
+      const fileInp = document.createElement("input");
+      fileInp.type = "file";
+      fileInp.multiple = true;
+      fileInp.accept = acceptAttr;
+      fileInp.style.display = "none";
+      fileInp.addEventListener("change", () => {
+        if (fileInp.files?.length) void uploadFilesToCategory(fileInp.files, catKey);
+        fileInp.value = "";
+      });
+      upBtn.addEventListener("click", () => fileInp.click());
+      rightCtrl.append(upBtn, fileInp);
+      head.appendChild(rightCtrl);
+      box.appendChild(head);
+
+      const listEl = document.createElement("div");
+      listEl.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;";
+      if (!items.length) {
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:11px;color:#6b7280;padding:2px 0;";
+        empty.textContent = "暂无资产（可直接拖入文件上传到项目）";
+        listEl.appendChild(empty);
+      } else {
+        for (const it of items) {
+          const isOn = selSet.has(it.id);
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.style.cssText =
+            `display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border-radius:6px;font-size:11px;cursor:pointer;` +
+            `border:1px solid ${isOn ? "#3b82f6" : "rgba(255,255,255,0.15)"};` +
+            `background:${isOn ? "rgba(59,130,246,0.22)" : "rgba(255,255,255,0.04)"};` +
+            `color:${isOn ? "#ffffff" : "#d1d5db"};`;
+          const thumbUrl = it.media?.thumb_url || (it.media?.kind === "image" ? it.media?.url : "");
+          if (thumbUrl) {
+            const im = document.createElement("img");
+            im.src = thumbUrl;
+            im.style.cssText = "width:18px;height:18px;object-fit:cover;border-radius:3px;";
+            chip.appendChild(im);
+          }
+          chip.appendChild(document.createTextNode(it.name || it.id));
+          chip.addEventListener("click", () => {
+            if (selSet.has(it.id)) {
+              state.selected = state.selected.filter((s) => s.id !== it.id);
+            } else {
+              state.selected.push({ id: it.id, type: it.type, name: it.name });
+            }
+            saveState();
+            renderPanel();
+          });
+          listEl.appendChild(chip);
+        }
+      }
+      box.appendChild(listEl);
+      catsWrap.appendChild(box);
+    }
+  };
+
+  node.addDOMWidget("waxa_ref_picker", "waxa_ref_picker", root, {
+    getValue: () => selW.value,
+    setValue: (v) => {
+      selW.value = v;
+      state = parseState();
+      syncOutputs();
+      renderPanel();
+    },
+  });
 
   const refreshAssets = async () => {
     try {
-      const pVal = String(projW.value || "");
-      const url = audioOnly
-        ? `/waxa/projects/audio_choices?project=${encodeURIComponent(pVal)}`
-        : `/waxa/projects/asset_choices?project=${encodeURIComponent(pVal)}`;
+      const pVal = effectiveProject();
+      const url = `/waxa/projects/asset_choices?structured=1&media_kind=${encodeURIComponent(mediaKind)}&project=${encodeURIComponent(pVal)}`;
       const res = await fetch(url);
       if (!res.ok) return;
       const data = await res.json();
-      const opts = Array.isArray(data?.choices) && data.choices.length ? data.choices : ["<none>"];
-      assetW.options.values = opts;
-      if (!opts.includes(assetW.value)) assetW.value = opts[0];
-      node.setDirtyCanvas?.(true, true);
+      allItems = Array.isArray(data?.items) ? data.items : [];
+      syncOutputs();
+      renderPanel();
     } catch {}
   };
 
@@ -838,27 +1107,45 @@ function attachLoadProjectAssetHooks(node, { audioOnly = false } = {}) {
   const origProjCb = projW.callback;
   projW.callback = function (...args) {
     const r = origProjCb ? origProjCb.apply(this, args) : undefined;
+    state.selected = [];
+    saveState();
+    void refreshAssets();
+    return r;
+  };
+  const origConn = node.onConnectionsChange;
+  node.onConnectionsChange = function (...args) {
+    const r = origConn ? origConn.apply(this, args) : undefined;
     void refreshAssets();
     return r;
   };
   const origConfigure = node.onConfigure;
   node.onConfigure = function (...args) {
     const r = origConfigure ? origConfigure.apply(this, args) : undefined;
+    state = parseState();
     void refreshProjects();
     return r;
   };
+  syncOutputs();
+  renderPanel();
   void refreshProjects();
 }
 
 app.registerExtension({
   name: "Waxa.SaveProjectNodes",
   beforeRegisterNodeDef(nodeType, nodeData) {
-    if (nodeData?.name === "WaxaLoadProjectAsset" || nodeData?.name === "WaxaLoadProjectAudio") {
-      const audioOnly = nodeData.name === "WaxaLoadProjectAudio";
+    if (
+      nodeData?.name === "WaxaLoadProjectAsset" ||
+      nodeData?.name === "WaxaLoadProjectAudio" ||
+      nodeData?.name === "WaxaLoadProjectVideo"
+    ) {
+      const mediaKind =
+        nodeData.name === "WaxaLoadProjectAudio"
+          ? "audio"
+          : (nodeData.name === "WaxaLoadProjectVideo" ? "video" : "image");
       const origOnNodeCreated = nodeType.prototype.onNodeCreated;
       nodeType.prototype.onNodeCreated = function () {
         const ret = origOnNodeCreated ? origOnNodeCreated.apply(this, arguments) : undefined;
-        attachLoadProjectAssetHooks(this, { audioOnly });
+        attachLoadProjectAssetHooks(this, { mediaKind });
         return ret;
       };
       return;

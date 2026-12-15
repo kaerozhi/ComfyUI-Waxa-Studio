@@ -527,6 +527,7 @@ def create_standalone_app() -> web.Application:
     app.router.add_post(f"{prefix}/episodes", projects.project_episodes)
     app.router.add_post(f"{prefix}/shots", projects.project_shots)
     app.router.add_post(f"{prefix}/assets", projects.project_studio_assets)
+    app.router.add_post(f"{prefix}/upload_studio_asset", projects.project_upload_studio_asset)
     app.router.add_post(f"{prefix}/audio_cues", projects.project_audio_cues)
     app.router.add_post(f"{prefix}/import_script", projects.project_import_script)
     app.router.add_post(f"{prefix}/documents", projects.project_documents)
