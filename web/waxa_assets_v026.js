@@ -61,17 +61,17 @@ const api = {
     fetchApi: (path, options) => {
         if (comfyApi?.fetchApi) return comfyApi.fetchApi(path, options);
         const url = String(path ?? "");
-        // Server-provided paths sometimes arrive already prefixed with /api.
-        return window.fetch(
-            url.startsWith("/api") ? url : `/api${url}`,
-            options,
-        );
+        if (url.startsWith("/waxa/") || url.startsWith("/api")) {
+            return window.fetch(url, options);
+        }
+        return window.fetch(`/api${url}`, options);
     },
     apiURL: (path) => {
         if (comfyApi?.apiURL) return comfyApi.apiURL(path);
         const url = String(path ?? "");
         if (/^https?:\/\//i.test(url)) return url;
-        return url.startsWith("/api") ? url : `/api${url}`;
+        if (url.startsWith("/waxa/") || url.startsWith("/api")) return url;
+        return `/api${url}`;
     },
 };
 

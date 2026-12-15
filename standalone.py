@@ -194,12 +194,58 @@ def create_standalone_app() -> web.Application:
         items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=1000)
         return web.json_response({"ok": True, "started": True, "scanned": len(items)}, headers={"Cache-Control": "no-store"})
 
+    async def standalone_api_assets(request: web.Request) -> web.Response:
+        try:
+            limit = max(1, min(int(request.query.get("limit") or 50), 500))
+        except ValueError:
+            limit = 50
+        items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=limit)
+        assets = [_to_asset_item(it) for it in items]
+        return web.json_response({"assets": assets, "total": len(assets), "has_more": False, "mode": "standalone"})
+
+    async def standalone_api_asset_detail(request: web.Request) -> web.Response:
+        asset_id = (request.match_info.get("id") or "").strip()
+        path = db._resolve_asset_path(asset_id) if asset_id else ""
+        if not path or not os.path.isfile(path):
+            return web.json_response({"error": "not_found"}, status=404)
+        st = os.stat(path)
+        return web.json_response({
+            "id": asset_id,
+            "name": os.path.basename(path),
+            "path": path,
+            "size": st.st_size,
+            "created_at": st.st_mtime,
+            "tags": [],
+            "user_metadata": {},
+            "preview_url": media_store.standalone_view_url(path),
+        })
+
+    async def standalone_api_asset_content(request: web.Request) -> web.Response:
+        asset_id = (request.match_info.get("id") or "").strip()
+        path = db._resolve_asset_path(asset_id) if asset_id else ""
+        if not path or not os.path.isfile(path):
+            raise web.HTTPNotFound()
+        return web.FileResponse(path)
+
+    async def standalone_api_seed_status(_request: web.Request) -> web.Response:
+        return web.json_response({"running": False, "state": "idle", "mode": "standalone"})
+
+    async def standalone_assets_duplicates(_request: web.Request) -> web.Response:
+        return web.json_response({"groups": [], "total": 0}, headers={"Cache-Control": "no-store"})
+
+    async def standalone_assets_batches(_request: web.Request) -> web.Response:
+        return web.json_response({"groups": [], "assets": 0}, headers={"Cache-Control": "no-store"})
+
     async def standalone_providers(_request: web.Request) -> web.Response:
         return web.json_response({"providers": media_store.list_providers(), "mode": "standalone"})
 
     # Mount all Waxa Studio project routes
     app.router.add_get("/", index_redirect)
     app.router.add_get("/view", standalone_view)
+    app.router.add_get("/api/assets", standalone_api_assets)
+    app.router.add_get("/api/assets/seed/status", standalone_api_seed_status)
+    app.router.add_get("/api/assets/{id}", standalone_api_asset_detail)
+    app.router.add_get("/api/assets/{id}/content", standalone_api_asset_content)
     app.router.add_get("/waxa/media/file", standalone_media_file)
     app.router.add_get("/waxa/media/thumb", thumbs.media_thumb)
     app.router.add_get("/waxa/assets", assets_query.assets_page)
@@ -212,6 +258,8 @@ def create_standalone_app() -> web.Application:
     app.router.add_get("/waxa/assets/index/status", standalone_assets_index_status)
     app.router.add_get("/waxa/assets/folders", standalone_assets_folders)
     app.router.add_get("/waxa/assets/meta", standalone_assets_meta)
+    app.router.add_get("/waxa/assets/duplicates", standalone_assets_duplicates)
+    app.router.add_get("/waxa/assets/batches", standalone_assets_batches)
     app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
     app.router.add_get("/waxa/providers", standalone_providers)
 

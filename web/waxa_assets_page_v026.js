@@ -10,7 +10,7 @@
 if (/\/waxa\/assets\/?$/.test(window.location.pathname)) {
     window.__WAXA_STANDALONE__ = true;
 
-    const assets = await import("./waxa_assets_v026.js?v=0.6.14");
+    const assets = await import("./waxa_assets_v026.js?v=0.8.0-dev");
 
     // Publishing hangs off the manager's context menu through
     // window.waxaCivitai; outside the extension host it needs its stylesheet
