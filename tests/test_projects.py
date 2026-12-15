@@ -882,6 +882,26 @@ class StudioDbTests(unittest.TestCase):
                 srow2 = next(s for s in detail2["shots"] if s["id"] == shot["id"])
                 self.assertEqual(srow2["title"], "资产改标题")
                 self.assertEqual(srow2["prompt"], "资产改描述")
+
+                # Adding a second version to the shot groups both assets in assets.db
+                con = sqlite3.connect(adb)
+                con.execute("INSERT INTO asset_contents VALUES ('c3', ?, 120, 3, 0)", (p + "_v2.png",))
+                con.execute("INSERT INTO assets (id, name, mime_type, content_id, created_at) VALUES ('v2_id', 'v2.png', 'image/png', 'c3', '2026-12-15T17:00:00')")
+                con.commit()
+                con.close()
+
+                v2_res = studio_db.add_shot_version(shot["id"], "v2_id")
+                self.assertEqual(v2_res["version"], "v2")
+
+                con = sqlite3.connect(adb)
+                m_old = json.loads(con.execute("SELECT user_metadata FROM assets WHERE id = 'old_id'").fetchone()[0])
+                m_new = json.loads(con.execute("SELECT user_metadata FROM assets WHERE id = 'new_id'").fetchone()[0])
+                m_v2 = json.loads(con.execute("SELECT user_metadata FROM assets WHERE id = 'v2_id'").fetchone()[0])
+                con.close()
+                self.assertEqual(m_old["waxa_version"]["set"], m_v2["waxa_version"]["set"])
+                self.assertEqual(m_new["waxa_version"], m_old["waxa_version"])
+                self.assertFalse(m_old["waxa_version"]["main"])
+                self.assertTrue(m_v2["waxa_version"]["main"])
             finally:
                 if prev_env is None:
                     os.environ.pop("WAXA_ASSETS_DB", None)

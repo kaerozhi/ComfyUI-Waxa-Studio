@@ -1222,14 +1222,30 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
             description=fields["prompt"] if ("prompt" in payload or "description" in payload) else None,
             tags=parsed_tags,
         )
+    ver_aids: list[str] = []
+    if "active_version_id" in payload or "asset_id" in payload:
+        with connect() as conn:
+            ver_aids = [
+                str(vr["asset_id"])
+                for vr in conn.execute(
+                    "SELECT asset_id FROM shot_versions WHERE shot_id = ? ORDER BY created_at ASC",
+                    (shot_id,),
+                ).fetchall()
+                if vr["asset_id"]
+            ]
+        if target_aid and target_aid not in ver_aids:
+            ver_aids.append(target_aid)
+    if len(ver_aids) >= 2:
+        _sync_library_version_group(ver_aids, main_asset_id=target_aid)
     return True
 
 
 def add_shot_version(shot_id: str, asset_id: str, *, feedback: str = "", workflow_name: str = "") -> dict[str, Any]:
     now = _now()
     vid = _new_id("sv")
+    ver_aids: list[str] = []
     with connect() as conn:
-        srow = conn.execute("SELECT project_id FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        srow = conn.execute("SELECT project_id, asset_id FROM shots WHERE id = ?", (shot_id,)).fetchone()
         if not srow:
             raise KeyError("shot_not_found")
         cnt = conn.execute("SELECT COUNT(*) AS c FROM shot_versions WHERE shot_id = ?", (shot_id,)).fetchone()["c"]
@@ -1243,6 +1259,20 @@ def add_shot_version(shot_id: str, asset_id: str, *, feedback: str = "", workflo
             (asset_id, vid, now, shot_id),
         )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, srow["project_id"]))
+        ver_aids = [
+            str(vr["asset_id"])
+            for vr in conn.execute(
+                "SELECT asset_id FROM shot_versions WHERE shot_id = ? ORDER BY created_at ASC",
+                (shot_id,),
+            ).fetchall()
+            if vr["asset_id"]
+        ]
+        if srow["asset_id"] and str(srow["asset_id"]) not in ver_aids:
+            ver_aids.insert(0, str(srow["asset_id"]))
+        if asset_id and asset_id not in ver_aids:
+            ver_aids.append(asset_id)
+    if len(ver_aids) >= 2:
+        _sync_library_version_group(ver_aids, main_asset_id=asset_id)
     return {"id": vid, "version": ver, "asset_id": asset_id}
 
 
@@ -1566,17 +1596,24 @@ def _sync_library_version_group(asset_ids: list[str], *, main_asset_id: str | No
         ordered = sorted(by_id.values(), key=lambda x: (x["created_at"], x["id"]))
         set_id = existing_sets[0] if existing_sets else f"vs-{uuid.uuid4().hex[:8]}"
         chosen_main = main_asset_id if main_asset_id in by_id else ordered[-1]["id"]
+        sib_map = _sibling_asset_ids(con, [item["id"] for item in ordered])
         for idx, item in enumerate(ordered, start=1):
-            meta = dict(item["meta"])
-            meta["waxa_version"] = {
+            ver_obj = {
                 "set": set_id,
                 "index": idx,
                 "main": item["id"] == chosen_main,
             }
-            con.execute(
-                "UPDATE assets SET user_metadata = ? WHERE id = ?",
-                (json.dumps(meta, ensure_ascii=False), item["id"]),
-            )
+            for target_id in sib_map.get(item["id"], [item["id"]]):
+                if target_id == item["id"]:
+                    meta = dict(item["meta"])
+                else:
+                    srow = con.execute("SELECT user_metadata FROM assets WHERE id = ?", (target_id,)).fetchone()
+                    meta = _json_dict(srow["user_metadata"]) if srow else {}
+                meta["waxa_version"] = dict(ver_obj)
+                con.execute(
+                    "UPDATE assets SET user_metadata = ? WHERE id = ?",
+                    (json.dumps(meta, ensure_ascii=False), target_id),
+                )
         con.commit()
     except Exception:  # noqa: BLE001
         pass
@@ -2620,12 +2657,15 @@ def _sibling_asset_ids(con: sqlite3.Connection, asset_ids: list[str]) -> dict[st
     clean = list(dict.fromkeys(str(aid).strip() for aid in asset_ids if str(aid or "").strip()))
     if not clean:
         return {}
-    ph = ",".join("?" * len(clean))
-    rows = con.execute(
-        f"SELECT a.id, lower(ac.path) AS lpath FROM assets a "
-        f"JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id IN ({ph})",
-        clean,
-    ).fetchall()
+    try:
+        ph = ",".join("?" * len(clean))
+        rows = con.execute(
+            f"SELECT a.id, lower(ac.path) AS lpath FROM assets a "
+            f"JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id IN ({ph})",
+            clean,
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {aid: [aid] for aid in clean}
     path_by_id = {str(r[0]): str(r[1] or "") for r in rows}
     paths = list(dict.fromkeys(p for p in path_by_id.values() if p))
     by_path: dict[str, list[str]] = {}
