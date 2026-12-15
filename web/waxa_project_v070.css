@@ -2249,7 +2249,7 @@ html, body {
 }
 
 .waxa-studio-scene {
-    border-left: 2px solid rgba(255, 138, 101, 0.35);
+    border-left: 2px solid rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.35);
     padding-left: 10px;
     display: flex;
     flex-direction: column;
@@ -2866,7 +2866,7 @@ html, body {
         bottom: 6px;
         width: 2px;
         border-radius: 2px;
-        background: linear-gradient(180deg, rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.85), rgba(255, 138, 101, 0.35));
+        background: linear-gradient(180deg, rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.85), rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.35));
     }
 
     .waxa-studio-scene-grid .waxa-studio-shot-card {
@@ -3110,8 +3110,8 @@ html, body {
 
 .waxa-studio-verbar .waxa-studio-pill.is-previewing {
     opacity: 1;
-    border-color: rgba(255, 138, 101, 0.7);
-    background: rgba(255, 138, 101, 0.14);
+    border-color: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.7);
+    background: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.14);
 }
 
 .waxa-trim-actions {
@@ -3209,10 +3209,10 @@ html, body {
     bottom: 6px;
     width: 26px;
     height: 24px;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(0, 0, 0, 0.08);
     border-radius: 6px;
-    background: rgba(16, 18, 22, 0.72);
-    color: #98a2b3;
+    background: rgba(0, 0, 0, 0.045);
+    color: rgba(0, 0, 0, 0.42);
     font-size: 13px;
     line-height: 1;
     letter-spacing: -1px;
@@ -3222,6 +3222,12 @@ html, body {
     touch-action: none;
     user-select: none;
     z-index: 3;
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-drag-handle {
+    border-color: rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(255, 255, 255, 0.5);
 }
 
 .waxa-studio-drag-handle:active {
