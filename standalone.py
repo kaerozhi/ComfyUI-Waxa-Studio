@@ -542,7 +542,7 @@ def create_standalone_app() -> web.Application:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Waxa Studio Standalone Server")
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default 0.0.0.0 for LAN access).")
     parser.add_argument("--port", type=int, default=8199)
     parser.add_argument("--output-dir", default="", help="Root media directory to index and save outputs.")
     parser.add_argument("--db", default="", help="Path to waxa_studio.db SQLite file.")
@@ -572,7 +572,20 @@ def main() -> None:
         os.environ["WAXA_COMFYUI_URL"] = args.comfyui_url
 
     app = create_standalone_app()
-    print(f"[Waxa Studio] Standalone server running at http://{args.host}:{args.port}/waxa/projects")
+    if args.host == "0.0.0.0":
+        import socket
+        lan_ip = ""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                lan_ip = s.getsockname()[0]
+        except Exception:  # noqa: BLE001
+            lan_ip = ""
+        print(f"[Waxa Studio] Local: http://127.0.0.1:{args.port}/waxa/home")
+        if lan_ip:
+            print(f"[Waxa Studio] LAN:   http://{lan_ip}:{args.port}/waxa/home")
+    else:
+        print(f"[Waxa Studio] Standalone server running at http://{args.host}:{args.port}/waxa/home")
     web.run_app(app, host=args.host, port=args.port)
 
 
