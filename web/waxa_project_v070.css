@@ -4002,7 +4002,7 @@ html, body {
 .waxa-studio-btn.is-accent-outline:hover {
     background: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.18);
     border-color: var(--waxa-accent, #007aff);
-    color: #d4350c;
+    color: var(--waxa-accent, #007aff);
 }
 
 .waxa-studio-btn.is-subtle {
@@ -4120,7 +4120,7 @@ html, body {
 .waxa-corner-tag.is-accent {
     background: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.32);
     border-color: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.5);
-    color: #d4350c;
+    color: var(--waxa-accent, #007aff);
 }
 
 .waxa-corner-br.waxa-corner-action {
