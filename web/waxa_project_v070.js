@@ -1749,7 +1749,7 @@ function paintUnifiedHome(host) {
     // 1. 开始创作（直通 Create 对话框）
     const createSec = element("section", "waxa-studio-home-section");
     const createBox = element("div", "waxa-studio-genmeta");
-    createBox.style.cssText = "padding:14px 16px;border-radius:14px;display:flex;flex-direction:column;gap:10px;";
+    createBox.style.cssText = "padding:14px 16px;border-radius:var(--waxa-radius-md, 12px);display:flex;flex-direction:column;gap:10px;";
     const quickInput = document.createElement("textarea");
     quickInput.className = "waxa-create-textarea";
     quickInput.style.minHeight = "96px";
