@@ -801,6 +801,8 @@ async def ai_chat_post(request: web.Request) -> web.Response:
         attachments=attachments,
         history=history,
         project_id=project_id,
+        model_override=str(payload.get("model") or "").strip(),
+        thinking=bool(payload.get("thinking")),
     )
     if payload.get("save", False):
         combined_text = prompt

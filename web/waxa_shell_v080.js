@@ -35,17 +35,11 @@ export function openCreateDialog(initialPrompt = "") {
 
     const dialog = el("div", "waxa-shell-dialog");
     const head = el("div", "waxa-shell-head");
-    head.append(el("h3", "waxa-shell-title", "灵感创作 · AI 对话框"));
-    const headRight = el("div", "");
-    headRight.style.cssText = "display:flex;align-items:center;gap:8px;";
-    const aiCfgBtn = el("a", "waxa-create-pill", "⚙ AI 接口");
-    aiCfgBtn.href = "/waxa/settings?tab=api";
-    aiCfgBtn.style.textDecoration = "none";
+    head.append(el("h3", "waxa-shell-title", "Create"));
     const closeBtn = el("button", "waxa-shell-close", "×");
     closeBtn.type = "button";
     closeBtn.addEventListener("click", () => backdrop.remove());
-    headRight.append(aiCfgBtn, closeBtn);
-    head.append(headRight);
+    head.append(closeBtn);
     dialog.append(head);
 
     const chatLog = el("div", "waxa-ai-chatlog");
@@ -53,16 +47,16 @@ export function openCreateDialog(initialPrompt = "") {
     const history = [];
 
     const textarea = el("textarea", "waxa-create-textarea");
-    textarea.placeholder = "写下任何灵感或指令，例如：\n• 画一张雨夜古寺山门的概念图\n• 把刚才的图做成 5 秒推镜头视频\n• 写一个三幕短剧分镜脚本\n点击「发送给 AI」直接对话创作，或「仅记录灵感」稍后处理…";
+    textarea.placeholder = "描述你想创作的内容，或拖拽图片 / 视频 / 音频到这里…";
     textarea.value = initialPrompt || "";
 
     const attachments = [];
     const attsWrap = el("div", "waxa-create-atts");
-    const intentPill = el("span", "waxa-create-pill is-accent", "智能识别：灵感记录");
-    let detectedIntent = "note";
+    attsWrap.hidden = true;
 
     const renderAtts = () => {
         attsWrap.replaceChildren();
+        attsWrap.hidden = attachments.length === 0;
         attachments.forEach((att, idx) => {
             const chip = el("span", "waxa-create-att-chip", `${att.kind.toUpperCase()} · ${att.name}`);
             const rm = el("button", "waxa-shell-close", "×");
@@ -73,37 +67,33 @@ export function openCreateDialog(initialPrompt = "") {
             rm.addEventListener("click", () => {
                 attachments.splice(idx, 1);
                 renderAtts();
-                void refreshIntent();
             });
             chip.append(rm);
             attsWrap.append(chip);
         });
     };
 
-    let timer = null;
-    const refreshIntent = async () => {
-        const text = textarea.value.trim();
-        if (!text && !attachments.length) {
-            detectedIntent = "note";
-            intentPill.textContent = "智能识别：灵感记录";
-            return;
+    const addFiles = (fileList) => {
+        for (const f of fileList || []) {
+            let kind = "text";
+            if (f.type?.startsWith("image/")) kind = "image";
+            else if (f.type?.startsWith("video/")) kind = "video";
+            else if (f.type?.startsWith("audio/")) kind = "audio";
+            attachments.push({ name: f.name, kind, size: f.size });
         }
-        try {
-            const res = await apiPost("/waxa/create/interpret", { prompt: text, attachments, save: false });
-            if (res?.ok) {
-                detectedIntent = res.intent || "note";
-                intentPill.textContent = `智能识别：${res.label || detectedIntent}`;
-            }
-        } catch {}
+        renderAtts();
     };
 
-    textarea.addEventListener("input", () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => void refreshIntent(), 260);
+    textarea.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        textarea.classList.add("is-dragover");
     });
-
-    const bar = el("div", "waxa-create-bar");
-    bar.append(intentPill);
+    textarea.addEventListener("dragleave", () => textarea.classList.remove("is-dragover"));
+    textarea.addEventListener("drop", (e) => {
+        e.preventDefault();
+        textarea.classList.remove("is-dragover");
+        if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
+    });
 
     const fileInput = document.createElement("input");
     fileInput.type = "file";
@@ -111,119 +101,112 @@ export function openCreateDialog(initialPrompt = "") {
     fileInput.accept = "image/*,video/*,audio/*,.txt,.md";
     fileInput.hidden = true;
     fileInput.addEventListener("change", () => {
-        for (const f of fileInput.files || []) {
-            let kind = "text";
-            if (f.type.startsWith("image/")) kind = "image";
-            else if (f.type.startsWith("video/")) kind = "video";
-            else if (f.type.startsWith("audio/")) kind = "audio";
-            attachments.push({ name: f.name, kind, size: f.size });
-        }
+        addFiles(fileInput.files);
         fileInput.value = "";
-        renderAtts();
-        void refreshIntent();
     });
 
-    const attachBtn = el("button", "waxa-create-pill", "＋ 添加参考（图 / 音 / 视 / 文）");
+    const foot = el("div", "waxa-create-foot");
+    const leftBar = el("div", "waxa-create-bar");
+    const attachBtn = el("button", "waxa-create-pill", "+");
     attachBtn.type = "button";
+    attachBtn.title = "添加附件";
     attachBtn.addEventListener("click", () => fileInput.click());
-    bar.append(attachBtn, fileInput);
 
     const projSelect = document.createElement("select");
     projSelect.className = "waxa-create-pill";
-    projSelect.innerHTML = `<option value="">不绑定项目（全局灵感）</option>`;
+    projSelect.innerHTML = `<option value="">新项目</option>`;
     fetch("/waxa/projects/list")
         .then((r) => r.json())
         .then((data) => {
             for (const p of data?.projects || []) {
                 const opt = document.createElement("option");
                 opt.value = p.id;
-                opt.textContent = `关联：${p.title || "未命名项目"}`;
+                opt.textContent = p.title || "未命名项目";
                 projSelect.append(opt);
             }
         })
         .catch(() => {});
+    leftBar.append(attachBtn, projSelect, fileInput);
 
-    const statusLine = el("div", "", "");
-    statusLine.style.fontSize = "12px";
-    statusLine.style.color = "var(--waxa-modal-muted)";
-
-    const foot = el("div", "waxa-create-foot");
-    foot.append(projSelect);
-
-    const actions = el("div", "");
-    actions.style.display = "flex";
-    actions.style.gap = "8px";
-
-    const saveBtn = el("button", "waxa-shell-btn", "仅记录灵感");
-    saveBtn.type = "button";
-    saveBtn.addEventListener("click", async () => {
-        const text = textarea.value.trim();
-        if (!text && !attachments.length) {
-            statusLine.textContent = "请先输入灵感内容或添加附件。";
-            return;
-        }
-        saveBtn.disabled = true;
-        try {
-            const res = await apiPost("/waxa/create/interpret", {
-                prompt: text,
-                attachments,
-                project_id: projSelect.value || "",
-                save: true,
-            });
-            if (res?.ok) {
-                statusLine.textContent = `已保存至灵感库（${res.label}）。`;
-                window.dispatchEvent(new CustomEvent("waxa:inspiration-created", { detail: res.inspiration }));
-                setTimeout(() => backdrop.remove(), 450);
+    const rightBar = el("div", "waxa-create-bar");
+    const modelSelect = document.createElement("select");
+    modelSelect.className = "waxa-create-pill";
+    modelSelect.title = "选择 AI 模型";
+    modelSelect.innerHTML = `<option value="">默认模型</option>`;
+    fetch("/waxa/ai/settings")
+        .then((r) => r.json())
+        .then((s) => {
+            const cur = s?.model || "";
+            if (cur) {
+                modelSelect.innerHTML = `<option value="${cur}">${cur}</option>`;
             }
-        } finally {
-            saveBtn.disabled = false;
-        }
+            for (const preset of Object.values(s?.presets || {})) {
+                if (preset?.model && preset.model !== cur) {
+                    const opt = document.createElement("option");
+                    opt.value = preset.model;
+                    opt.textContent = preset.model;
+                    modelSelect.append(opt);
+                }
+            }
+        })
+        .catch(() => {});
+
+    let thinkingMode = false;
+    const thinkBtn = el("button", "waxa-create-pill", "思考");
+    thinkBtn.type = "button";
+    thinkBtn.title = "切换思考模式";
+    thinkBtn.addEventListener("click", () => {
+        thinkingMode = !thinkingMode;
+        thinkBtn.classList.toggle("is-accent", thinkingMode);
     });
 
-    const aiSendBtn = el("button", "waxa-shell-btn is-primary", "发送给 AI");
-    aiSendBtn.type = "button";
+    const sendBtn = el("button", "waxa-shell-btn is-primary", "发送");
+    sendBtn.type = "button";
+
     const sendToAi = async () => {
         const text = textarea.value.trim();
-        if (!text && !attachments.length) {
-            statusLine.textContent = "请先输入创作想法。";
-            return;
-        }
+        if (!text && !attachments.length) return;
         chatLog.hidden = false;
         chatLog.append(el("div", "waxa-ai-msg is-user", text || "(附件参考)"));
         chatLog.scrollTop = chatLog.scrollHeight;
         textarea.value = "";
-        aiSendBtn.disabled = true;
-        statusLine.textContent = "AI 思考中…";
+        sendBtn.disabled = true;
         try {
             const res = await apiPost("/waxa/ai/chat", {
                 prompt: text,
                 attachments,
                 history,
                 project_id: projSelect.value || "",
+                model: modelSelect.value || "",
+                thinking: thinkingMode,
                 save: true,
             });
             if (res?.ok) {
                 history.push({ role: "user", content: text }, { role: "assistant", content: res.reply });
                 chatLog.append(el("div", "waxa-ai-msg is-assistant", res.reply));
                 chatLog.scrollTop = chatLog.scrollHeight;
-                statusLine.textContent = `已完成并自动存入灵感库（${res.model || ""} · ${res.label || ""}）。`;
-                window.dispatchEvent(new CustomEvent("waxa:inspiration-created", { detail: res.inspiration }));
             } else {
-                chatLog.append(el("div", "waxa-ai-msg is-assistant", res?.message || "AI 暂不可用，请前往 Settings -> API 完成配置。"));
-                statusLine.textContent = res?.configured === false ? "尚未配置 AI 接口，可点击右上角「⚙ AI 接口」。" : (res?.message || "请求失败");
+                chatLog.append(el("div", "waxa-ai-msg is-assistant", res?.message || "请先在 Settings -> API 配置 AI 接口。"));
+                chatLog.scrollTop = chatLog.scrollHeight;
             }
         } catch {
-            statusLine.textContent = "网络请求失败。";
+            chatLog.append(el("div", "waxa-ai-msg is-assistant", "网络请求失败。"));
         } finally {
-            aiSendBtn.disabled = false;
+            sendBtn.disabled = false;
         }
     };
-    aiSendBtn.addEventListener("click", () => void sendToAi());
+    sendBtn.addEventListener("click", () => void sendToAi());
+    textarea.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            void sendToAi();
+        }
+    });
 
-    actions.append(saveBtn, aiSendBtn);
-    foot.append(actions);
+    rightBar.append(modelSelect, thinkBtn, sendBtn);
+    foot.append(leftBar, rightBar);
 
-    dialog.append(chatLog, textarea, bar, attsWrap, statusLine, foot);
+    dialog.append(chatLog, textarea, attsWrap, foot);
     backdrop.append(dialog);
     backdrop.addEventListener("click", (ev) => {
         if (ev.target === backdrop) backdrop.remove();

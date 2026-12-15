@@ -101,7 +101,7 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
 
 .waxa-rail-item.is-logo {
     opacity: 1;
-    color: #34c759;
+    color: var(--waxa-accent, #007aff);
 }
 
 .waxa-rail-item svg {
@@ -249,7 +249,8 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
     outline: none;
 }
 
-.waxa-create-textarea:focus {
+.waxa-create-textarea:focus,
+.waxa-create-textarea.is-dragover {
     border-color: var(--waxa-accent, #007aff);
 }
 

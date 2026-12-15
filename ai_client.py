@@ -131,6 +131,8 @@ async def chat_complete(
     attachments: list[dict[str, Any]] | None = None,
     history: list[dict[str, str]] | None = None,
     project_id: str = "",
+    model_override: str = "",
+    thinking: bool = False,
 ) -> dict[str, Any]:
     """Call the configured OpenAI-compatible chat endpoint and return structured reply."""
     settings = load_settings()
@@ -162,8 +164,13 @@ async def chat_complete(
         except Exception:  # noqa: BLE001
             pass
 
+    chosen_model = (model_override or settings["model"] or "").strip()
+    sys_prompt = settings.get("system_prompt") or DEFAULT_SYSTEM_PROMPT
+    if thinking:
+        sys_prompt += "\n请先进行充分的创作推演与结构拆解，再给出完整、细致的最终方案。"
+
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": settings.get("system_prompt") or DEFAULT_SYSTEM_PROMPT},
+        {"role": "system", "content": sys_prompt},
     ]
     for h in (history or [])[-8:]:
         if isinstance(h, dict) and h.get("role") in ("user", "assistant") and h.get("content"):
@@ -175,9 +182,9 @@ async def chat_complete(
         headers["Authorization"] = f"Bearer {settings['api_key']}"
 
     body = {
-        "model": settings["model"],
+        "model": chosen_model,
         "messages": messages,
-        "temperature": 0.7,
+        "temperature": 0.5 if thinking else 0.7,
     }
 
     timeout = aiohttp.ClientTimeout(total=60)
