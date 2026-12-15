@@ -216,6 +216,22 @@ def create_standalone_app() -> web.Application:
         assets = [_to_asset_item(it) for it in items]
         return web.json_response({"assets": assets, "total": len(assets), "has_more": False, "mode": "standalone"})
 
+    def _sibling_ids(con: sqlite3.Connection, asset_id: str) -> list[str]:
+        row = con.execute(
+            "select lower(ac.path) from assets a join asset_contents ac on ac.id = a.content_id where a.id = ?",
+            (asset_id,),
+        ).fetchone()
+        if not row or not row[0]:
+            return [asset_id]
+        sibs = [
+            str(r[0])
+            for r in con.execute(
+                "select a.id from assets a join asset_contents ac on ac.id = a.content_id where lower(ac.path) = ?",
+                (row[0],),
+            ).fetchall()
+        ]
+        return list(dict.fromkeys([asset_id, *sibs]))
+
     def _read_comfy_asset(db_path: str, asset_id: str) -> dict[str, Any] | None:
         con = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=15, check_same_thread=False)
         con.row_factory = sqlite3.Row
@@ -227,17 +243,50 @@ def create_standalone_app() -> web.Application:
             ).fetchone()
             if not row:
                 return None
-            tags = [r[0] for r in con.execute("select tag_name from asset_tags where asset_id = ?", (asset_id,)).fetchall()]
+            sibs = _sibling_ids(con, asset_id)
+            ph = ",".join("?" * len(sibs))
+            tags: list[str] = []
+            seen_tags: set[str] = set()
+            for r in con.execute(f"select tag_name from asset_tags where asset_id in ({ph})", sibs).fetchall():
+                t = str(r[0] or "").strip()
+                if t and t != "missing" and t not in seen_tags:
+                    seen_tags.add(t)
+                    tags.append(t)
+            try:
+                user_meta = json.loads(row["user_metadata"] or "{}") or {}
+            except (TypeError, ValueError):
+                user_meta = {}
+            if len(sibs) > 1:
+                for sr in con.execute(f"select user_metadata from assets where id in ({ph})", sibs).fetchall():
+                    try:
+                        smeta = json.loads(sr["user_metadata"] or "{}") or {}
+                    except (TypeError, ValueError):
+                        smeta = {}
+                    for k, v in smeta.items():
+                        if v not in (None, "", {}) and k not in user_meta:
+                            user_meta[k] = v
         finally:
             con.close()
-        try:
-            user_meta = json.loads(row["user_metadata"] or "{}") or {}
-        except (TypeError, ValueError):
-            user_meta = {}
         try:
             sys_meta = json.loads(row["system_metadata"] or "{}") or {}
         except (TypeError, ValueError):
             sys_meta = {}
+        # Fallback title/description from linked storyboard shot if missing in asset user_metadata
+        if not user_meta.get("waxa_title") or not user_meta.get("waxa_description"):
+            try:
+                with studio_db.connect() as sconn:
+                    srow = sconn.execute(
+                        f"select title, prompt from shots where asset_id in ({','.join('?' * len(sibs))}) "
+                        "order by updated_at desc limit 1",
+                        sibs,
+                    ).fetchone()
+                    if srow:
+                        if not user_meta.get("waxa_title") and srow["title"] and not str(srow["title"]).startswith(("Clip ", "镜头 ", "空镜")):
+                            user_meta["waxa_title"] = srow["title"]
+                        if not user_meta.get("waxa_description") and srow["prompt"]:
+                            user_meta["waxa_description"] = srow["prompt"]
+            except Exception:  # noqa: BLE001
+                pass
         path = row["path"] or ""
         return {
             "id": row["id"],
@@ -292,9 +341,11 @@ def create_standalone_app() -> web.Application:
         def _write() -> bool:
             con = sqlite3.connect(db_path, timeout=15)
             try:
+                sibs = _sibling_ids(con, asset_id)
+                ph = ",".join("?" * len(sibs))
                 cur = con.execute(
-                    "update assets set user_metadata = ?, updated_at = datetime('now') where id = ?",
-                    (json.dumps(user_meta, ensure_ascii=False), asset_id),
+                    f"update assets set user_metadata = ?, updated_at = datetime('now') where id in ({ph})",
+                    [json.dumps(user_meta, ensure_ascii=False), *sibs],
                 )
                 con.commit()
                 return cur.rowcount > 0
@@ -304,6 +355,12 @@ def create_standalone_app() -> web.Application:
         ok = await asyncio.to_thread(_write)
         if not ok:
             return web.json_response({"error": "not_found"}, status=404)
+        await asyncio.to_thread(
+            studio_db.sync_shot_attrs_from_asset,
+            asset_id,
+            title=str(user_meta["waxa_title"]) if "waxa_title" in user_meta else None,
+            description=str(user_meta["waxa_description"]) if "waxa_description" in user_meta else None,
+        )
         item = await asyncio.to_thread(_read_comfy_asset, db_path, asset_id)
         return web.json_response(item or {"id": asset_id, "user_metadata": user_meta})
 
@@ -321,12 +378,14 @@ def create_standalone_app() -> web.Application:
         def _add() -> None:
             con = sqlite3.connect(db_path, timeout=15)
             try:
-                for tag in tags:
-                    con.execute(
-                        "insert or ignore into asset_tags (asset_id, tag_name, origin, added_at) "
-                        "values (?, ?, 'manual', datetime('now'))",
-                        (asset_id, tag),
-                    )
+                sibs = _sibling_ids(con, asset_id)
+                for sid in sibs:
+                    for tag in tags:
+                        con.execute(
+                            "insert or ignore into asset_tags (asset_id, tag_name, origin, added_at) "
+                            "values (?, ?, 'manual', datetime('now'))",
+                            (sid, tag),
+                        )
                 con.commit()
             finally:
                 con.close()
@@ -348,8 +407,10 @@ def create_standalone_app() -> web.Application:
         def _del() -> None:
             con = sqlite3.connect(db_path, timeout=15)
             try:
+                sibs = _sibling_ids(con, asset_id)
+                ph = ",".join("?" * len(sibs))
                 for tag in tags:
-                    con.execute("delete from asset_tags where asset_id = ? and tag_name = ?", (asset_id, tag))
+                    con.execute(f"delete from asset_tags where asset_id in ({ph}) and tag_name = ?", [*sibs, tag])
                 con.commit()
             finally:
                 con.close()

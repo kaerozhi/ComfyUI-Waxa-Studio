@@ -821,6 +821,73 @@ class StudioDbTests(unittest.TestCase):
         self.assertEqual(len(plan["missing_shots"][1]["ref_assets"]), 2)
         self.assertEqual(plan["missing_shots"][2]["act_num"], 2)
 
+    def test_unified_asset_and_shot_metadata_sync(self) -> None:
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            adb = os.path.join(tmp, "comfyui.db")
+            con = sqlite3.connect(adb)
+            con.executescript(
+                """
+                CREATE TABLE asset_contents (id TEXT PRIMARY KEY, path TEXT, size_bytes INTEGER, mtime_ns INTEGER, is_missing INTEGER DEFAULT 0);
+                CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT, mime_type TEXT, content_id TEXT, user_metadata TEXT, system_metadata TEXT, job_id TEXT, created_at TEXT, updated_at TEXT);
+                CREATE TABLE asset_tags (asset_id TEXT, tag_name TEXT, origin TEXT, added_at TEXT, PRIMARY KEY (asset_id, tag_name));
+                """
+            )
+            p = r"D:\AI\Output\Projects\Test\EP01\Act01_Scn02_Clip002_待雪邀饮_v1.png"
+            con.execute("INSERT INTO asset_contents VALUES ('c1', ?, 100, 1, 1)", (p,))
+            con.execute("INSERT INTO asset_contents VALUES ('c2', ?, 100, 2, 0)", (p,))
+            con.execute(
+                "INSERT INTO assets (id, name, mime_type, content_id, user_metadata) VALUES ('old_id', 'x.png', 'image/png', 'c1', ?)",
+                (json.dumps({"waxa_title": "待雪邀饮", "waxa_description": "炉边邀饮"}, ensure_ascii=False),),
+            )
+            con.execute("INSERT INTO assets (id, name, mime_type, content_id, user_metadata) VALUES ('new_id', 'x.png', 'image/png', 'c2', NULL)")
+            for t in ("output", "missing", "EP09", "小吴"):
+                con.execute("INSERT INTO asset_tags VALUES ('old_id', ?, 'manual', 'now')", (t,))
+            con.execute("INSERT INTO asset_tags VALUES ('new_id', 'output', 'system', 'now')")
+            con.commit()
+            con.close()
+
+            prev_env = os.environ.get("WAXA_ASSETS_DB")
+            os.environ["WAXA_ASSETS_DB"] = adb
+            try:
+                attrs = studio_db.get_asset_attrs_map(["new_id"])
+                self.assertEqual(attrs["new_id"]["title"], "待雪邀饮")
+                self.assertEqual(attrs["new_id"]["description"], "炉边邀饮")
+                self.assertIn("EP09", attrs["new_id"]["tags"])
+                self.assertIn("小吴", attrs["new_id"]["tags"])
+                self.assertNotIn("missing", attrs["new_id"]["tags"])
+
+                proj = studio_db.create_project({"title": "Meta Sync"})
+                ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "First"})
+                shot = studio_db.create_shot(proj["id"], ep["id"], {"title": "Clip 1", "asset_id": "old_id"})
+
+                detail = studio_db.get_project_full(proj["id"])
+                srow = next(s for s in detail["shots"] if s["id"] == shot["id"])
+                self.assertEqual(srow["title"], "待雪邀饮")
+                self.assertEqual(srow["description"], "炉边邀饮")
+                self.assertIn("小吴", srow["tags"])
+
+                studio_db.update_shot(proj["id"], shot["id"], {
+                    "title": "新标题",
+                    "prompt": "新描述内容",
+                    "tags": ["output", "夜雪", "特写"],
+                })
+                attrs2 = studio_db.get_asset_attrs_map(["new_id"])
+                self.assertEqual(attrs2["new_id"]["title"], "新标题")
+                self.assertEqual(attrs2["new_id"]["description"], "新描述内容")
+                self.assertEqual(set(attrs2["new_id"]["tags"]), {"output", "夜雪", "特写"})
+
+                studio_db.sync_shot_attrs_from_asset("new_id", title="资产改标题", description="资产改描述")
+                detail2 = studio_db.get_project_full(proj["id"])
+                srow2 = next(s for s in detail2["shots"] if s["id"] == shot["id"])
+                self.assertEqual(srow2["title"], "资产改标题")
+                self.assertEqual(srow2["prompt"], "资产改描述")
+            finally:
+                if prev_env is None:
+                    os.environ.pop("WAXA_ASSETS_DB", None)
+                else:
+                    os.environ["WAXA_ASSETS_DB"] = prev_env
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

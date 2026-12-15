@@ -5811,9 +5811,27 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     }
     sizeIn.value = curSize;
     const promptIn = element("textarea", "waxa-studio-textarea");
-    promptIn.value = shot.prompt || "";
+    promptIn.value = shot.prompt || shot.description || "";
+    const parseShotTags = (raw) => {
+        const seen = new Set();
+        const out = [];
+        for (const part of String(raw || "").split(/[,，]+/)) {
+            const t = part.trim();
+            if (t && t !== "missing" && !t.startsWith("waxa:") && !seen.has(t)) {
+                seen.add(t);
+                out.push(t);
+            }
+        }
+        return out;
+    };
+    const tagsIn = element("input", "waxa-studio-input");
+    tagsIn.placeholder = "逗号分隔标签，与资产库同步";
+    tagsIn.value = (Array.isArray(shot.tags) ? shot.tags : [])
+        .filter((t) => t && t !== "missing" && !String(t).startsWith("waxa:"))
+        .join(", ");
 
     const saveFieldsQuiet = async (silent = false) => {
+        const nextTags = parseShotTags(tagsIn.value);
         await call("/waxa/projects/shots", {
             json: {
                 action: "update",
@@ -5825,11 +5843,14 @@ function paintShotDetail(host, proj, ep, shot, shots) {
                 trim_in_sec: Number(shot.trim_in_sec) || 0,
                 trim_out_sec: Number(shot.trim_out_sec) || 0,
                 prompt: promptIn.value,
+                tags: nextTags,
             },
         });
         shot.title = titleIn.value.trim();
         shot.shot_size = sizeIn.value.trim();
         shot.prompt = promptIn.value;
+        shot.description = promptIn.value;
+        shot.tags = nextTags;
         if (!silent) flash("已自动保存", "success");
     };
 
@@ -5859,7 +5880,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
         }
     };
 
-    for (const inp of [titleIn, promptIn, sizeIn]) {
+    for (const inp of [titleIn, promptIn, tagsIn, sizeIn]) {
         inp.addEventListener("change", () => void saveFieldsQuiet(false));
     }
     for (const inp of [actIn, sceneIn, clipIn]) {
@@ -5876,8 +5897,9 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     );
 
     form.append(
-        field("镜头标题", titleIn),
-        field("画面提示词 / 备注", promptIn),
+        field("标题", titleIn),
+        field("描述 / 画面提示词", promptIn),
+        field("标签", tagsIn),
         twoColGrid,
     );
     host.append(form);

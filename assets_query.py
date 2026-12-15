@@ -1023,12 +1023,67 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
                 f"where {' and '.join(where)}",
                 params,
             ).fetchone()[0]
+        # Fold metadata/tags from hidden duplicate siblings so keeper cards in the
+        # grid display merged tags, rating, and version badge immediately.
+        loser_map: dict[str, list[str]] = {
+            g["keeper"]: g["losers"] for g in _duplicate_groups() if g.get("keeper") and g.get("losers")
+        }
+        folded_extra: dict[str, dict[str, Any]] = {}
+        page_losers = [
+            lid for r in rows if r["id"] in loser_map for lid in loser_map[r["id"]]
+        ]
+        if page_losers:
+            sib_meta: dict[str, dict[str, Any]] = {}
+            sib_tags: dict[str, list[str]] = {}
+            for i in range(0, len(page_losers), 400):
+                chunk = page_losers[i : i + 400]
+                cph = ",".join("?" * len(chunk))
+                for sr in con.execute(f"select id, user_metadata from assets where id in ({cph})", chunk).fetchall():
+                    try:
+                        sib_meta[str(sr[0])] = json.loads(sr[1] or "{}") or {}
+                    except (TypeError, ValueError):
+                        sib_meta[str(sr[0])] = {}
+                for tr in con.execute(f"select asset_id, tag_name from asset_tags where asset_id in ({cph})", chunk).fetchall():
+                    tname = str(tr[1] or "").strip()
+                    if tname and tname != "missing":
+                        sib_tags.setdefault(str(tr[0]), []).append(tname)
+            for r in rows:
+                kid = r["id"]
+                lids = loser_map.get(kid)
+                if not lids:
+                    continue
+                extra_tags: list[str] = []
+                extra_meta: dict[str, Any] = {}
+                for lid in lids:
+                    for tname in sib_tags.get(lid, []):
+                        if tname not in extra_tags:
+                            extra_tags.append(tname)
+                    for k, v in sib_meta.get(lid, {}).items():
+                        if v not in (None, "", {}) and k not in extra_meta:
+                            extra_meta[k] = v
+                folded_extra[kid] = {"tags": extra_tags, "meta": extra_meta}
     finally:
         con.close()
 
     job_ids = [str(row["job_id"]) for row in rows if "job_id" in row.keys() and row["job_id"]]
     durations = _job_durations_map(job_ids)
     items = [_row_to_item(row, has_index, durations) for row in rows]
+    if folded_extra:
+        for item in items:
+            ext = folded_extra.get(item["id"])
+            if not ext:
+                continue
+            for t in ext["tags"]:
+                if t not in item["tags"]:
+                    item["tags"].append(t)
+            em = ext["meta"]
+            if not item["rating"] and em.get("waxa_rating") is not None:
+                try:
+                    item["rating"] = int(em["waxa_rating"])
+                except (TypeError, ValueError):
+                    pass
+            if not item["version"] and em.get("waxa_version"):
+                item["version"] = _version_info(em)
     return {
         "assets": items,
         "has_more": has_more,

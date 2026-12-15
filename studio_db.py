@@ -785,6 +785,7 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
 
     media = resolve_media_map(all_media_ids)
     lib_versions = resolve_library_versions([s["asset_id"] for s in shots if s["asset_id"]])
+    shot_attrs = get_asset_attrs_map([s["asset_id"] for s in shots if s["asset_id"]])
 
     return {
         "id": proj["id"],
@@ -834,13 +835,19 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
                 "code": s["code"],
                 "act": s["act"] or "第一幕",
                 "scene": (s["scene"] if "scene" in s.keys() and s["scene"] else "SCN 1"),
-                "title": s["title"],
+                "title": (
+                    (shot_attrs.get(s["asset_id"] or "", {}).get("title") or s["title"])
+                    if (not s["title"] or str(s["title"]).startswith(("Clip ", "镜头 ", "空镜")))
+                    else s["title"]
+                ),
                 "shot_size": s["shot_size"],
                 "camera_move": s["camera_move"],
                 "seconds": float(s["seconds"] or 5.0),
                 "trim_in_sec": float(s["trim_in_sec"] or 0.0),
                 "trim_out_sec": float(s["trim_out_sec"] or 0.0),
-                "prompt": s["prompt"],
+                "prompt": s["prompt"] or shot_attrs.get(s["asset_id"] or "", {}).get("description", ""),
+                "description": shot_attrs.get(s["asset_id"] or "", {}).get("description", "") or s["prompt"] or "",
+                "tags": shot_attrs.get(s["asset_id"] or "", {}).get("tags", []),
                 "dialogue_sfx": s["dialogue_sfx"],
                 "active_version_id": s["active_version_id"],
                 "asset_id": s["asset_id"],
@@ -1106,7 +1113,7 @@ def create_shot(project_id: str, episode_id: str, payload: dict[str, Any]) -> di
         seconds = max(0.5, float(payload.get("seconds") or 5.0))
         trim_in = max(0.0, float(payload.get("trim_in_sec") or 0.0))
         trim_out = max(0.0, float(payload.get("trim_out_sec") or 0.0))
-        prompt = str(payload.get("prompt") or "").strip()[:4000]
+        prompt = str(payload.get("prompt") if "prompt" in payload else payload.get("description") or "").strip()[:4000]
         dialogue_sfx = str(payload.get("dialogue_sfx") or "").strip()[:1000]
         asset_id = str(payload.get("asset_id") or "").strip()
         active_vid = ""
@@ -1132,6 +1139,20 @@ def create_shot(project_id: str, episode_id: str, payload: dict[str, Any]) -> di
                     (sid, str(ref_id), idx),
                 )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    if asset_id and ("title" in payload or "prompt" in payload or "description" in payload or "tags" in payload):
+        raw_tags = payload.get("tags")
+        parsed_tags: list[str] | None = None
+        if isinstance(raw_tags, list):
+            parsed_tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+        elif isinstance(raw_tags, str):
+            parsed_tags = [t.strip() for t in re.split(r"[,，]+", raw_tags) if t.strip()]
+        is_generic_title = not title or title.startswith(("Clip ", "镜头 ", "空镜"))
+        sync_asset_attrs(
+            asset_id,
+            title=title if ("title" in payload and not is_generic_title) else None,
+            description=prompt if (("prompt" in payload or "description" in payload) and prompt) else None,
+            tags=parsed_tags,
+        )
     return {"id": sid, "code": code, "title": title, "active_version_id": active_vid, "asset_id": asset_id}
 
 
@@ -1151,7 +1172,11 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
             "seconds": max(0.5, float(payload["seconds"])) if "seconds" in payload else row["seconds"],
             "trim_in_sec": max(0.0, float(payload["trim_in_sec"])) if "trim_in_sec" in payload else row["trim_in_sec"],
             "trim_out_sec": max(0.0, float(payload["trim_out_sec"])) if "trim_out_sec" in payload else row["trim_out_sec"],
-            "prompt": str(payload["prompt"]).strip()[:4000] if "prompt" in payload else row["prompt"],
+            "prompt": (
+                str(payload["prompt"]).strip()[:4000]
+                if "prompt" in payload
+                else (str(payload["description"]).strip()[:4000] if "description" in payload else row["prompt"])
+            ),
             "dialogue_sfx": str(payload["dialogue_sfx"]).strip()[:1000] if "dialogue_sfx" in payload else row["dialogue_sfx"],
             "asset_id": str(payload["asset_id"]).strip() if "asset_id" in payload else row["asset_id"],
             "active_version_id": str(payload["active_version_id"]).strip() if "active_version_id" in payload else row["active_version_id"],
@@ -1183,6 +1208,20 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
                         (shot_id, str(ref_id), idx),
                     )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    target_aid = fields["asset_id"]
+    if target_aid and ("title" in payload or "prompt" in payload or "description" in payload or "tags" in payload):
+        raw_tags = payload.get("tags")
+        parsed_tags: list[str] | None = None
+        if isinstance(raw_tags, list):
+            parsed_tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+        elif isinstance(raw_tags, str):
+            parsed_tags = [t.strip() for t in re.split(r"[,，]+", raw_tags) if t.strip()]
+        sync_asset_attrs(
+            target_aid,
+            title=fields["title"] if "title" in payload else None,
+            description=fields["prompt"] if ("prompt" in payload or "description" in payload) else None,
+            tags=parsed_tags,
+        )
     return True
 
 
@@ -2429,6 +2468,7 @@ def resolve_node_save_target(
     clip: str = "",
     clip_mode: str = "update",
     title: str = "",
+    description: str = "",
 ) -> dict[str, Any]:
     """Resolve exact project/episode/act/scene/clip/version slot before saving a file."""
     project_id, project_title = _resolve_or_create_project_for_node(project_choice)
@@ -2569,44 +2609,236 @@ def resolve_node_save_target(
         "pad_empty_count": pad_empty_count,
         "pad_empty_scenes": pad_empty_scenes,
         "title": clean_title,
+        "description": str(description or "").strip()[:2000],
         "rel_dir": rel_dir,
         "filename_stem": stem,
     }
 
 
-def set_asset_title_description(asset_id: str, title: str = "", description: str = "") -> None:
-    """Persist waxa_title / waxa_description into ComfyUI's assets.user_metadata."""
+def _sibling_asset_ids(con: sqlite3.Connection, asset_ids: list[str]) -> dict[str, list[str]]:
+    """Map each asset_id to all asset_ids sharing the same file path in assets.db."""
+    clean = list(dict.fromkeys(str(aid).strip() for aid in asset_ids if str(aid or "").strip()))
+    if not clean:
+        return {}
+    ph = ",".join("?" * len(clean))
+    rows = con.execute(
+        f"SELECT a.id, lower(ac.path) AS lpath FROM assets a "
+        f"JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id IN ({ph})",
+        clean,
+    ).fetchall()
+    path_by_id = {str(r[0]): str(r[1] or "") for r in rows}
+    paths = list(dict.fromkeys(p for p in path_by_id.values() if p))
+    by_path: dict[str, list[str]] = {}
+    if paths:
+        for i in range(0, len(paths), 400):
+            chunk = paths[i : i + 400]
+            pph = ",".join("?" * len(chunk))
+            for r in con.execute(
+                f"SELECT a.id, lower(ac.path) FROM assets a "
+                f"JOIN asset_contents ac ON ac.id = a.content_id WHERE lower(ac.path) IN ({pph})",
+                chunk,
+            ).fetchall():
+                by_path.setdefault(str(r[1]), []).append(str(r[0]))
+    out: dict[str, list[str]] = {}
+    for aid in clean:
+        lp = path_by_id.get(aid, "")
+        sibs = by_path.get(lp, [aid]) if lp else [aid]
+        out[aid] = list(dict.fromkeys([aid, *sibs]))
+    return out
+
+
+def get_asset_attrs_map(asset_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Read unified {title, description, tags} from ComfyUI's assets.db (folding duplicate-path rows)."""
+    clean = list(dict.fromkeys(str(aid).strip() for aid in asset_ids if str(aid or "").strip()))
+    if not clean:
+        return {}
+    try:
+        db_path_str = _common().assets_db_path()
+    except Exception:  # noqa: BLE001
+        return {}
+    if not db_path_str or not os.path.exists(db_path_str):
+        return {}
+    try:
+        con = _common().open_assets_ro(db_path_str)
+    except Exception:  # noqa: BLE001
+        return {}
+    try:
+        sib_map = _sibling_asset_ids(con, clean)
+        all_ids = list(dict.fromkeys(s for sibs in sib_map.values() for s in sibs))
+        if not all_ids:
+            return {}
+        meta_by_id: dict[str, dict[str, Any]] = {}
+        tags_by_id: dict[str, list[str]] = {}
+        for i in range(0, len(all_ids), 400):
+            chunk = all_ids[i : i + 400]
+            ph = ",".join("?" * len(chunk))
+            for r in con.execute(f"SELECT id, user_metadata FROM assets WHERE id IN ({ph})", chunk).fetchall():
+                meta_by_id[str(r[0])] = _json_dict(r[1])
+            for r in con.execute(f"SELECT asset_id, tag_name FROM asset_tags WHERE asset_id IN ({ph})", chunk).fetchall():
+                tname = str(r[1] or "").strip()
+                if tname and tname != "missing" and not tname.startswith("waxa:"):
+                    tags_by_id.setdefault(str(r[0]), []).append(tname)
+        result: dict[str, dict[str, Any]] = {}
+        for aid in clean:
+            title = ""
+            desc = ""
+            merged_tags: list[str] = []
+            seen_tags: set[str] = set()
+            for sid in sib_map.get(aid, [aid]):
+                m = meta_by_id.get(sid, {})
+                if not title and m.get("waxa_title"):
+                    title = str(m["waxa_title"]).strip()
+                if not desc and m.get("waxa_description"):
+                    desc = str(m["waxa_description"]).strip()
+                for t in tags_by_id.get(sid, []):
+                    if t not in seen_tags:
+                        seen_tags.add(t)
+                        merged_tags.append(t)
+            result[aid] = {"title": title, "description": desc, "tags": merged_tags}
+        return result
+    except Exception:  # noqa: BLE001
+        return {}
+    finally:
+        con.close()
+
+
+def sync_asset_attrs(
+    asset_id: str,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    tags: list[str] | None = None,
+    merge_tags: bool = False,
+) -> None:
+    """Persist unified title/description/tags into ComfyUI's assets.db across sibling rows."""
     aid = str(asset_id or "").strip()
-    clean_title = str(title or "").strip()[:200]
-    clean_desc = str(description or "").strip()[:2000]
-    if not aid or (not clean_title and not clean_desc):
+    if not aid or (title is None and description is None and tags is None):
         return
     try:
         db_path_str = _common().assets_db_path()
-        if not os.path.exists(db_path_str):
+        if not db_path_str or not os.path.exists(db_path_str):
             return
         con = sqlite3.connect(db_path_str, timeout=30.0)
         con.row_factory = sqlite3.Row
     except Exception:  # noqa: BLE001
         return
     try:
-        row = con.execute("SELECT user_metadata FROM assets WHERE id = ?", (aid,)).fetchone()
-        if not row:
-            return
-        meta = _json_dict(row["user_metadata"])
-        if clean_title:
-            meta["waxa_title"] = clean_title
-        if clean_desc:
-            meta["waxa_description"] = clean_desc
-        con.execute(
-            "UPDATE assets SET user_metadata = ? WHERE id = ?",
-            (json.dumps(meta, ensure_ascii=False), aid),
-        )
+        sib_ids = _sibling_asset_ids(con, [aid]).get(aid, [aid])
+        ph = ",".join("?" * len(sib_ids))
+        rows = con.execute(f"SELECT id, user_metadata FROM assets WHERE id IN ({ph})", sib_ids).fetchall()
+        for r in rows:
+            meta = _json_dict(r["user_metadata"])
+            changed = False
+            if title is not None:
+                clean_title = str(title).strip()[:200]
+                if clean_title:
+                    if meta.get("waxa_title") != clean_title:
+                        meta["waxa_title"] = clean_title
+                        changed = True
+                elif "waxa_title" in meta:
+                    meta.pop("waxa_title", None)
+                    changed = True
+            if description is not None:
+                clean_desc = str(description).strip()[:2000]
+                if clean_desc:
+                    if meta.get("waxa_description") != clean_desc:
+                        meta["waxa_description"] = clean_desc
+                        changed = True
+                elif "waxa_description" in meta:
+                    meta.pop("waxa_description", None)
+                    changed = True
+            if changed:
+                con.execute(
+                    "UPDATE assets SET user_metadata = ? WHERE id = ?",
+                    (json.dumps(meta, ensure_ascii=False), str(r["id"])),
+                )
+
+        if tags is not None:
+            clean_tags = list(dict.fromkeys(
+                str(t).strip() for t in tags
+                if str(t or "").strip() and str(t).strip() != "missing" and not str(t).strip().startswith("waxa:")
+            ))
+            for sid in sib_ids:
+                existing = [
+                    str(tr[0])
+                    for tr in con.execute("SELECT tag_name FROM asset_tags WHERE asset_id = ?", (sid,)).fetchall()
+                ]
+                if merge_tags:
+                    for t in clean_tags:
+                        if t not in existing:
+                            con.execute(
+                                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_name, origin, added_at) "
+                                "VALUES (?, ?, 'manual', datetime('now'))",
+                                (sid, t),
+                            )
+                else:
+                    # Keep system/bookkeeping tags ('missing', 'waxa:*', and 'output' if already present and not explicitly omitted? Keep 'missing'/'waxa:*' always; if user removed 'output' in editor allow it, else keep 'output' if not mentioned)
+                    keep_sys = [t for t in existing if t == "missing" or t.startswith("waxa:")]
+                    desired = list(dict.fromkeys([*keep_sys, *clean_tags]))
+                    for t in existing:
+                        if t not in desired:
+                            con.execute("DELETE FROM asset_tags WHERE asset_id = ? AND tag_name = ?", (sid, t))
+                    for t in desired:
+                        if t not in existing:
+                            con.execute(
+                                "INSERT OR IGNORE INTO asset_tags (asset_id, tag_name, origin, added_at) "
+                                "VALUES (?, ?, 'manual', datetime('now'))",
+                                (sid, t),
+                            )
         con.commit()
     except Exception:  # noqa: BLE001
         pass
     finally:
         con.close()
+
+
+def sync_shot_attrs_from_asset(
+    asset_id: str,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+) -> None:
+    """Propagate waxa_title / waxa_description edits back to matching storyboard shots."""
+    aid = str(asset_id or "").strip()
+    if not aid or (title is None and description is None):
+        return
+    sib_ids = [aid]
+    try:
+        db_path_str = _common().assets_db_path()
+        if db_path_str and os.path.exists(db_path_str):
+            con = _common().open_assets_ro(db_path_str)
+            try:
+                sib_ids = _sibling_asset_ids(con, [aid]).get(aid, [aid])
+            finally:
+                con.close()
+    except Exception:  # noqa: BLE001
+        pass
+    now = _now()
+    ph = ",".join("?" * len(sib_ids))
+    with connect() as conn:
+        rows = conn.execute(f"SELECT id, title, prompt FROM shots WHERE asset_id IN ({ph})", sib_ids).fetchall()
+        for r in rows:
+            new_title = str(title).strip()[:120] if title is not None else r["title"]
+            if title is not None and not new_title:
+                new_title = r["title"]
+            new_prompt = str(description).strip()[:4000] if description is not None else r["prompt"]
+            conn.execute(
+                "UPDATE shots SET title = ?, prompt = ?, updated_at = ? WHERE id = ?",
+                (new_title, new_prompt, now, r["id"]),
+            )
+
+
+def set_asset_title_description(asset_id: str, title: str = "", description: str = "") -> None:
+    """Persist waxa_title / waxa_description into ComfyUI's assets.user_metadata."""
+    clean_title = str(title or "").strip()[:200]
+    clean_desc = str(description or "").strip()[:2000]
+    if not clean_title and not clean_desc:
+        return
+    sync_asset_attrs(
+        asset_id,
+        title=clean_title if clean_title else None,
+        description=clean_desc if clean_desc else None,
+    )
 
 
 def attach_node_saved_asset(
@@ -2637,13 +2869,19 @@ def attach_node_saved_asset(
     if target_shot_id:
         res = add_shot_version(str(target_shot_id), asset_id, workflow_name=workflow_name)
         with connect() as conn:
-            if target.get("title"):
-                row = conn.execute("SELECT title FROM shots WHERE id = ?", (target_shot_id,)).fetchone()
+            if target.get("title") or target.get("description"):
+                row = conn.execute("SELECT title, prompt FROM shots WHERE id = ?", (target_shot_id,)).fetchone()
                 cur_title = str(row["title"] or "") if row else ""
-                if not cur_title or cur_title.startswith(("Clip ", "镜头 ", "ComfyUI", "空镜")):
+                cur_prompt = str(row["prompt"] or "") if row else ""
+                if target.get("title") and (not cur_title or cur_title.startswith(("Clip ", "镜头 ", "ComfyUI", "空镜"))):
                     conn.execute(
                         "UPDATE shots SET title = ?, updated_at = ? WHERE id = ?",
                         (str(target["title"])[:120], now, target_shot_id),
+                    )
+                if target.get("description") and not cur_prompt.strip():
+                    conn.execute(
+                        "UPDATE shots SET prompt = ?, updated_at = ? WHERE id = ?",
+                        (str(target["description"])[:4000], now, target_shot_id),
                     )
             if clean_refs:
                 _save_refs(conn, str(target_shot_id))
@@ -2681,6 +2919,7 @@ def attach_node_saved_asset(
         pad_ids.append(str(pad_shot["id"]))
 
     shot_title = str(target.get("title") or "").strip() or f"Clip {target.get('clip_num', 1)}"
+    shot_desc = str(target.get("description") or "").strip()
     created = create_shot(
         project_id,
         episode_id,
@@ -2688,6 +2927,7 @@ def attach_node_saved_asset(
             "act": target.get("act_label") or "第一幕",
             "scene": target.get("scene_label") or "SCN 1",
             "title": shot_title,
+            "prompt": shot_desc,
             "asset_id": asset_id,
         },
     )

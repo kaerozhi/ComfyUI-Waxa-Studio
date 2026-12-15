@@ -272,6 +272,7 @@ class WaxaSaveImageToProject(io.ComfyNode):
                     clip=clip,
                     clip_mode=clip_mode,
                     title=title,
+                    description=description,
                 )
                 if target.get("linked"):
                     project_name = str(target.get("project_title") or "")
@@ -304,8 +305,14 @@ class WaxaSaveImageToProject(io.ComfyNode):
             pil_img.save(file_path, pnginfo=metadata, compress_level=4)
 
             asset_id = _register_asset(file_path, file_name, "image/png", extra_tags=extra_tags)
-            if asset_id and (title.strip() or description.strip()):
-                db.set_asset_title_description(asset_id, title=title, description=description)
+            if asset_id and (title.strip() or description.strip() or extra_tags):
+                db.sync_asset_attrs(
+                    asset_id,
+                    title=title.strip() or None,
+                    description=description.strip() or None,
+                    tags=extra_tags or None,
+                    merge_tags=True,
+                )
             if link_to_project and target and target.get("linked") and asset_id:
                 try:
                     refs = db.extract_project_asset_refs_from_prompt(
@@ -418,6 +425,7 @@ class WaxaSaveVideoToProject(io.ComfyNode):
                 clip=clip,
                 clip_mode=clip_mode,
                 title=title,
+                description=description,
             )
             if target.get("linked"):
                 project_name = str(target.get("project_title") or "")
@@ -454,9 +462,16 @@ class WaxaSaveVideoToProject(io.ComfyNode):
         )
 
         mime = f"video/{ext}" if ext != "mov" else "video/quicktime"
-        asset_id = _register_asset(file_path, file_name, mime, extra_tags=_parse_tags(tags))
-        if asset_id and (title.strip() or description.strip()):
-            db.set_asset_title_description(asset_id, title=title, description=description)
+        extra_tags = _parse_tags(tags)
+        asset_id = _register_asset(file_path, file_name, mime, extra_tags=extra_tags)
+        if asset_id and (title.strip() or description.strip() or extra_tags):
+            db.sync_asset_attrs(
+                asset_id,
+                title=title.strip() or None,
+                description=description.strip() or None,
+                tags=extra_tags or None,
+                merge_tags=True,
+            )
         if link_to_project and target and target.get("linked") and asset_id:
             try:
                 refs = db.extract_project_asset_refs_from_prompt(
