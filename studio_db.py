@@ -619,7 +619,7 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
         if not proj:
             return None
         episodes = conn.execute(
-            "SELECT * FROM episodes WHERE project_id = ? AND lifecycle != 'archived' ORDER BY sort_order ASC, created_at ASC",
+            "SELECT * FROM episodes WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC",
             (project_id,),
         ).fetchall()
         shots = conn.execute(
@@ -744,6 +744,7 @@ def get_project_full(project_id: str) -> dict[str, Any] | None:
                 "sort_order": e["sort_order"],
                 "title": e["title"],
                 "synopsis": e["synopsis"],
+                "lifecycle": (e["lifecycle"] if "lifecycle" in e.keys() else "active") or "active",
                 "acts": _json_dict(e["acts_json"]),
                 "timeline": _json_dict(e["timeline_json"]),
                 "publish_title": (e["publish_title"] if "publish_title" in e.keys() else "") or "",
@@ -876,6 +877,11 @@ def update_episode(project_id: str, episode_id: str, payload: dict[str, Any]) ->
         title = str(payload["title"]).strip()[:120] if "title" in payload else row["title"]
         kind = str(payload["kind"]).strip()[:20] if "kind" in payload else row["kind"]
         synopsis = str(payload["synopsis"]).strip()[:1000] if "synopsis" in payload else row["synopsis"]
+        lifecycle = row["lifecycle"] or "active"
+        if "lifecycle" in payload:
+            lc = str(payload["lifecycle"] or "").strip().lower()
+            if lc in ("active", "archived"):
+                lifecycle = lc
         sort_order = row["sort_order"]
         if "sort_order" in payload and payload["sort_order"] is not None:
             try:
@@ -883,8 +889,8 @@ def update_episode(project_id: str, episode_id: str, payload: dict[str, Any]) ->
             except (TypeError, ValueError):
                 pass
         conn.execute(
-            "UPDATE episodes SET code=?, title=?, kind=?, sort_order=?, synopsis=?, updated_at=? WHERE id=?",
-            (code, title, kind, sort_order, synopsis, now, episode_id),
+            "UPDATE episodes SET code=?, title=?, kind=?, sort_order=?, synopsis=?, lifecycle=?, updated_at=? WHERE id=?",
+            (code, title, kind, sort_order, synopsis, lifecycle, now, episode_id),
         )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
     return True

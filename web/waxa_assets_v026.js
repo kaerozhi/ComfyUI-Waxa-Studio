@@ -4,6 +4,52 @@
 // thin adapter that falls back to plain fetch when ComfyUI is not around.
 const STANDALONE = window.__WAXA_STANDALONE__ === true;
 
+const WAXA_THEME_MODE_KEY = "waxa_theme_mode";
+const WAXA_ACCENT_COLOR_KEY = "waxa_accent_color";
+const WAXA_ACCENT_PRESETS = [
+    ["#007aff", "Apple 蓝"],
+    ["#f34718", "榴花红"],
+    ["#008e59", "翡翠绿"],
+    ["#e59500", "琥珀金"],
+    ["#8944ab", "极光紫"],
+];
+
+function getWaxaThemeMode() {
+    try {
+        const v = window.localStorage.getItem(WAXA_THEME_MODE_KEY);
+        if (v === "light" || v === "dark" || v === "system") return v;
+    } catch {}
+    return "dark";
+}
+
+function getWaxaAccentColor() {
+    try {
+        const v = window.localStorage.getItem(WAXA_ACCENT_COLOR_KEY);
+        if (v && /^#[0-9a-fA-F]{6}$/.test(v)) return v;
+    } catch {}
+    return "#007aff";
+}
+
+function applyWaxaTheme(mode = getWaxaThemeMode(), accent = getWaxaAccentColor()) {
+    const resolved =
+        mode === "system"
+            ? window.matchMedia?.("(prefers-color-scheme: dark)")?.matches
+                ? "dark"
+                : "light"
+            : mode;
+    document.documentElement.setAttribute("data-waxa-theme", resolved);
+    document.documentElement.style.setProperty("--waxa-accent", accent);
+    document.documentElement.style.setProperty("--waxa-prj-accent", accent);
+    document.documentElement.style.setProperty("--waxa-prj-accent-dim", accent);
+}
+
+applyWaxaTheme();
+try {
+    window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
+        if (getWaxaThemeMode() === "system") applyWaxaTheme("system", getWaxaAccentColor());
+    });
+} catch {}
+
 let app = null;
 let comfyApi = null;
 if (!STANDALONE) {
@@ -30,7 +76,7 @@ const api = {
 };
 
 const EXTENSION_NAME = "Waxa.Assets";
-const PLUGIN_VERSION = "0.7.0";
+const PLUGIN_VERSION = "0.7.2";
 const TOPBAR_ID = "waxa-assets-launch";
 const RATING_PREFIX = "waxa:rating:";
 const RATING_META = "waxa_rating";
@@ -1445,6 +1491,15 @@ function viewSay(current, kind, text) {
     if (view && view.status) {
         view.status.dataset.kind = kind;
         view.status.textContent = text;
+        clearTimeout(view.status._waxaClearTimer);
+        if (text) {
+            view.status._waxaClearTimer = setTimeout(() => {
+                if (view.status.textContent === text) {
+                    view.status.textContent = "";
+                    delete view.status.dataset.kind;
+                }
+            }, 3000);
+        }
         return;
     }
     if (kind === "error") console.warn("[waxa-assets]", text);
@@ -2114,6 +2169,89 @@ async function openSettingsDialog() {
     // ------------------------------------------------------------- general tab
     const generalPanel = element("div", "waxa-assets-settingspanel");
 
+    // Appearance: Theme Mode (light / dark / system) + Accent Color
+    const themeSelect = element("select", "waxa-assets-select");
+    themeSelect.style.maxWidth = "180px";
+    for (const [val, lbl] of [
+        ["light", "浅色 (Apple)"],
+        ["dark", "深色"],
+        ["system", "跟随系统"],
+    ]) {
+        const opt = element("option", null, lbl);
+        opt.value = val;
+        themeSelect.append(opt);
+    }
+    themeSelect.value = getWaxaThemeMode();
+
+    const swatches = element("div", "waxa-assets-theme-swatches");
+    const colorInput = document.createElement("input");
+    colorInput.type = "color";
+    colorInput.value = getWaxaAccentColor();
+    colorInput.title = "自定义主题色";
+    colorInput.style.cssText = "width:26px;height:26px;padding:0;border:0;border-radius:999px;background:transparent;cursor:pointer;";
+
+    const syncSwatchActive = (curColor) => {
+        swatches.querySelectorAll(".waxa-assets-swatch").forEach((btn) => {
+            btn.classList.toggle("is-active", btn.dataset.color?.toLowerCase() === curColor.toLowerCase());
+        });
+    };
+
+    const setAccent = (hex) => {
+        try {
+            window.localStorage.setItem(WAXA_ACCENT_COLOR_KEY, hex);
+        } catch {}
+        colorInput.value = hex;
+        syncSwatchActive(hex);
+        applyWaxaTheme(getWaxaThemeMode(), hex);
+    };
+
+    for (const [hex, label] of WAXA_ACCENT_PRESETS) {
+        const sw = element("button", "waxa-assets-swatch");
+        sw.type = "button";
+        sw.dataset.color = hex;
+        sw.title = `${label} (${hex})`;
+        sw.style.background = hex;
+        sw.addEventListener("click", () => setAccent(hex));
+        swatches.append(sw);
+    }
+    colorInput.addEventListener("input", () => setAccent(colorInput.value));
+    swatches.append(colorInput);
+    syncSwatchActive(getWaxaAccentColor());
+
+    themeSelect.addEventListener("change", () => {
+        const nextMode = themeSelect.value;
+        try {
+            window.localStorage.setItem(WAXA_THEME_MODE_KEY, nextMode);
+        } catch {}
+        applyWaxaTheme(nextMode, getWaxaAccentColor());
+    });
+
+    const pageSizeSelect = element("select", "waxa-assets-select");
+    pageSizeSelect.style.maxWidth = "180px";
+    for (const n of [50, 100, 200]) {
+        const opt = element("option", null, `${n} 条 / 页`);
+        opt.value = String(n);
+        pageSizeSelect.append(opt);
+    }
+    pageSizeSelect.value = String(getPageSize());
+    pageSizeSelect.addEventListener("change", () => {
+        try {
+            window.localStorage.setItem(WAXA_PAGE_SIZE_KEY, pageSizeSelect.value);
+        } catch {}
+        if (state.results?.fetchPage) void state.results.fetchPage(1);
+    });
+
+    const themeBox = element("div", "waxa-assets-settingsgroup");
+    themeBox.append(
+        actionsRow(element("span", "waxa-assets-hint", "界面外观"), themeSelect),
+        actionsRow(element("span", "waxa-assets-hint", "主题强调色"), swatches),
+        actionsRow(element("span", "waxa-assets-hint", "每页显示数量"), pageSizeSelect),
+    );
+    generalPanel.append(
+        element("h3", "waxa-assets-sectionhead", "外观与主题"),
+        themeBox,
+    );
+
     let hiddenFolders = [];
     let outputOnly = false;
     try {
@@ -2513,6 +2651,17 @@ async function openSettingsDialog() {
         batchBox,
     );
     void loadBatches();
+
+    // ----------------------------------------------------------- organize
+    const orgOpenBtn = element("button", "waxa-assets-button", T.organize);
+    orgOpenBtn.type = "button";
+    orgOpenBtn.addEventListener("click", () => void openOrganizeDialog());
+    const orgBox = element("div", "waxa-assets-settingsgroup");
+    orgBox.append(actionsRow(element("span", "waxa-assets-hint", T.organizeTitle), orgOpenBtn));
+    generalPanel.append(
+        element("h3", "waxa-assets-sectionhead", T.organize),
+        orgBox,
+    );
 
     // ------------------------------------------------------------- publish tab
     const publishPanel = element("div", "waxa-assets-settingspanel");
@@ -2950,7 +3099,14 @@ const TYPE_CHOICES = [
     ["audio", () => T.typeAudio],
 ];
 
-const PAGE_SIZE = 60;
+const WAXA_PAGE_SIZE_KEY = "waxa_page_size";
+function getPageSize() {
+    try {
+        const n = Number(window.localStorage.getItem(WAXA_PAGE_SIZE_KEY));
+        if (n === 50 || n === 100 || n === 200) return n;
+    } catch {}
+    return 100;
+}
 
 function formatTime(ns) {
     const ms = Number(ns) / 1e6;
@@ -5160,15 +5316,43 @@ function buildTile(asset, index, current) {
         toggleSelection(current, index, event);
     });
     media.append(check);
+
+    // Bottom-left corner of media: compact type/info tags (p / wf / vN)
+    const cornerBadges = element("div", "waxa-assets-corner-bl");
+    if (asset.has_workflow) {
+        const badge = element("span", "waxa-assets-badge", T.badgeWorkflow);
+        badge.dataset.kind = "wf";
+        cornerBadges.append(badge);
+    }
+    if (asset.has_prompt) {
+        const badge = element("span", "waxa-assets-badge", T.badgePrompt);
+        badge.dataset.kind = "p";
+        cornerBadges.append(badge);
+    }
+    if (asset.version) {
+        const badge = element(
+            "span",
+            "waxa-assets-badge",
+            T.versionBadge.replace("{n}", String(asset.version.index)),
+        );
+        badge.dataset.kind = "ver";
+        if (asset.version.main) badge.dataset.main = "1";
+        badge.title = asset.version.main ? T.versionIsMain : "";
+        cornerBadges.append(badge);
+    }
+    if (cornerBadges.childElementCount) media.append(cornerBadges);
+
     tile.addEventListener("contextmenu", (event) => {
         stop(event);
         openCardMenu(event, current, index, tile);
     });
     tile.append(media);
 
+    // Bottom info area: strictly 3 lines (Title/Filename, Time·Size·Duration, Stars)
     const info = element("div", "waxa-assets-tile-info");
-    const name = element("div", "waxa-assets-result-name", asset.name || asset.id);
-    name.title = asset.name || "";
+    const displayTitle = (asset.title || "").trim() || asset.name || asset.id;
+    const name = element("div", "waxa-assets-result-name", displayTitle);
+    name.title = asset.title && asset.name ? `${asset.title} (${asset.name})` : displayTitle;
     info.append(name);
     const metaParts = [formatTime(asset.mtime), formatSize(asset.size)];
     const genDurText = formatGenDuration(asset.gen_duration);
@@ -5179,30 +5363,6 @@ function buildTile(asset, index, current) {
         metaParts.filter(Boolean).join(" · "),
     );
     info.append(metaLine);
-
-    const badges = element("div", "waxa-assets-badges");
-    if (asset.has_workflow) {
-        const badge = element("span", "waxa-assets-badge", T.badgeWorkflow);
-        badge.dataset.kind = "wf";
-        badges.append(badge);
-    }
-    if (asset.has_prompt) {
-        const badge = element("span", "waxa-assets-badge", T.badgePrompt);
-        badge.dataset.kind = "p";
-        badges.append(badge);
-    }
-    if (asset.version) {
-        const badge = element(
-            "span",
-            "waxa-assets-badge",
-            `${T.versionMany} ${T.versionBadge.replace("{n}", String(asset.version.index))}`,
-        );
-        badge.dataset.kind = "ver";
-        if (asset.version.main) badge.dataset.main = "1";
-        badge.title = asset.version.main ? T.versionIsMain : "";
-        badges.append(badge);
-    }
-    if (badges.childElementCount) info.append(badges);
 
     info.append(
         buildStars(asset.id, ratingOf(asset), (next) => {
@@ -5451,10 +5611,6 @@ async function openResults(options = {}) {
     popoverActions.append(clearFilters, applyFilters);
     popover.append(popoverActions);
 
-    const organizeButton = element("button", "waxa-assets-chip", T.organize);
-    organizeButton.type = "button";
-    organizeButton.title = T.organizeTitle;
-    organizeButton.addEventListener("click", () => void openOrganizeDialog());
     const toolbarDivider = element("span", "waxa-assets-divider");
     const folderButton = element("button", "waxa-assets-chip", T.folderToggle);
     folderButton.type = "button";
@@ -5468,7 +5624,6 @@ async function openResults(options = {}) {
         typeSelect,
         filterWrap,
         toolbarDivider,
-        organizeButton,
         folderButton,
     );
     toolbar.append(searchGroup, filterGroup);
@@ -5495,7 +5650,6 @@ async function openResults(options = {}) {
         typeSelect,
         filterWrap,
         toolbarDivider,
-        organizeButton,
         folderButton,
     ];
     const COMPACT_ROWS = [
@@ -5518,7 +5672,7 @@ async function openResults(options = {}) {
         if (compact) {
             // Chips first so the panel's DOM order matches the visual order.
             compactWrap.replaceChildren(compactButton);
-            compactWrap.append(toolbarDivider, organizeButton, folderButton);
+            compactWrap.append(toolbarDivider, folderButton);
             compactPanel.replaceChildren();
             for (const [label, node] of COMPACT_ROWS) {
                 const row = element("div", "waxa-assets-compact-row");
@@ -6005,7 +6159,7 @@ async function openResults(options = {}) {
     };
 
     const updatePager = () => {
-        const pages = Math.max(1, Math.ceil((current.total || 0) / PAGE_SIZE));
+        const pages = Math.max(1, Math.ceil((current.total || 0) / getPageSize()));
         pageInput.value = String(current.page);
         pageInput.max = String(pages);
         pageTotal.textContent = `/ ${pages}`;
@@ -6017,7 +6171,7 @@ async function openResults(options = {}) {
     };
 
     const goToPage = (value) => {
-        const pages = Math.max(1, Math.ceil((current.total || 0) / PAGE_SIZE));
+        const pages = Math.max(1, Math.ceil((current.total || 0) / getPageSize()));
         const page = Math.min(pages, Math.max(1, Number(value) || 1));
         if (page === current.page && current.items.length) return;
         void current.fetchPage(page);
@@ -6406,9 +6560,10 @@ async function openResults(options = {}) {
         // and only then does the row cost a layout shift.
         status.textContent = current.items.length ? "" : T.loading;
         try {
+            const pageSize = getPageSize();
             const params = new URLSearchParams();
-            params.set("limit", String(PAGE_SIZE));
-            params.set("offset", String((page - 1) * PAGE_SIZE));
+            params.set("limit", String(pageSize));
+            params.set("offset", String((page - 1) * pageSize));
             const [sortKey, order] = current.sort.split(":");
             params.set("sort", sortKey);
             params.set("order", order);
@@ -6453,7 +6608,7 @@ async function openResults(options = {}) {
             if (payload?.total != null) current.total = Number(payload.total);
             // A restored page can point past the end after deletions; step back
             // to the last real page instead of showing an empty grid.
-            const pages = Math.max(1, Math.ceil((current.total || 0) / PAGE_SIZE));
+            const pages = Math.max(1, Math.ceil((current.total || 0) / getPageSize()));
             if (!current.items.length && page > pages) {
                 return void current.fetchPage(pages);
             }

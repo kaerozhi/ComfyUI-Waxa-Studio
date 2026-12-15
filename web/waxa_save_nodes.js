@@ -121,7 +121,7 @@ function ensureStyles() {
       pointer-events: auto;
     }
     .waxa-inp:focus, .waxa-sel:focus {
-      border-color: #008e59;
+      border-color: #007aff;
     }
     .waxa-tri {
       display: grid;
@@ -171,7 +171,7 @@ function ensureStyles() {
       background: rgba(255, 255, 255, 0.06);
     }
     .waxa-seg-btn.active {
-      background: #008e59;
+      background: #007aff;
       color: #ffffff;
     }
     .waxa-hr {
@@ -195,7 +195,7 @@ function ensureStyles() {
       pointer-events: auto;
     }
     .waxa-proj-bar:hover {
-      border-color: rgba(0, 142, 89, 0.6);
+      border-color: rgba(0, 122, 255, 0.6);
     }
     .waxa-proj-bar-lbl {
       font-weight: 600;
@@ -216,7 +216,7 @@ function ensureStyles() {
       flex-shrink: 0;
     }
     .waxa-switch.on {
-      background: #008e59;
+      background: #007aff;
     }
     .waxa-switch::after {
       content: "";
