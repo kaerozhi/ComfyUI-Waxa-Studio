@@ -5728,6 +5728,26 @@ async function openResults(options = {}) {
     const emptyEl = element("div", "waxa-assets-empty", T.empty);
     emptyEl.hidden = true;
     scroll.append(grid, emptyEl);
+    if (STANDALONE) {
+        let lastTop = 0;
+        let lastToggleAt = 0;
+        scroll.addEventListener("scroll", () => {
+            const cur = scroll.scrollTop || 0;
+            const now = performance.now();
+            if (now - lastToggleAt < 180) {
+                lastTop = cur;
+                return;
+            }
+            if (cur > lastTop + 10 && cur > 28 && !modal.classList.contains("is-header-hidden")) {
+                modal.classList.add("is-header-hidden");
+                lastToggleAt = now;
+            } else if ((cur < lastTop - 10 || cur <= 8) && modal.classList.contains("is-header-hidden")) {
+                modal.classList.remove("is-header-hidden");
+                lastToggleAt = now;
+            }
+            lastTop = cur;
+        }, { passive: true });
+    }
     const browse = element("div", "waxa-assets-browse");
     const folderPanel = element("aside", "waxa-assets-folders");
     folderPanel.hidden = true;
