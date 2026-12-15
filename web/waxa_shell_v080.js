@@ -344,7 +344,7 @@ export function mountWaxaSidebar(options = {}) {
     };
 
     top.append(
-        makeLink("home", "Waxa · 首页与灵感创作", "/waxa", FROG_ICONS.logo, "is-logo"),
+        makeLink("home", "Waxa Studio · 首页", "/waxa", FROG_ICONS.logo, "is-logo"),
         makeBtn("create", "Create · AI 创作对话", FROG_ICONS.create, () => openCreateDialog()),
         makeLink("assets", "Assets · 资产管理", "/waxa/assets", FROG_ICONS.assets),
         makeLink("studio", "Studio · 项目工作台", "/waxa/projects", FROG_ICONS.studio),

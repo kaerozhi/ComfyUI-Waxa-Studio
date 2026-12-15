@@ -1743,7 +1743,7 @@ function paintSettingsPage(host) {
 }
 
 function paintUnifiedHome(host) {
-    paintAppleHeader(host, "Waxa", "开始创作、近期产出与项目工作台");
+    paintAppleHeader(host, "Waxa Studio", "开始创作、近期产出与项目工作台");
     const wrap = element("div", "waxa-studio-home-container");
 
     // 1. 开始创作（直通 Create 对话框）
