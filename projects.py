@@ -623,17 +623,27 @@ async def project_reconcile(request: web.Request) -> web.Response:
     episode_id = str(payload.get("episode_id") or "").strip()
     if not project_id or not episode_id:
         return web.json_response({"error": "project_and_episode_required"}, status=400)
+    action = str(payload.get("action") or "reconcile").strip().lower()
     try:
-        res = await asyncio.to_thread(
-            _db().reconcile_episode,
-            project_id,
-            episode_id,
-            dry_run=bool(payload.get("dry_run", True)),
-            import_matched=bool(payload.get("import_matched", True)),
-            migrate_shots=bool(payload.get("migrate_shots", True)),
-            copy_shared=bool(payload.get("copy_shared", False)),
-            archive_unmatched=bool(payload.get("archive_unmatched", True)),
-        )
+        if action == "normalize":
+            res = await asyncio.to_thread(
+                _db().normalize_episode_filenames,
+                project_id,
+                episode_id,
+                dry_run=bool(payload.get("dry_run", True)),
+                rename_archived=bool(payload.get("rename_archived", True)),
+            )
+        else:
+            res = await asyncio.to_thread(
+                _db().reconcile_episode,
+                project_id,
+                episode_id,
+                dry_run=bool(payload.get("dry_run", True)),
+                import_matched=bool(payload.get("import_matched", True)),
+                migrate_shots=bool(payload.get("migrate_shots", True)),
+                copy_shared=bool(payload.get("copy_shared", False)),
+                archive_unmatched=bool(payload.get("archive_unmatched", True)),
+            )
     except KeyError as err:
         return web.json_response({"error": str(err)}, status=404)
     return web.json_response(res)

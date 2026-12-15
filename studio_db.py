@@ -3557,6 +3557,54 @@ def _unique_dest_path(target_dir: str, stem: str, ext: str) -> str:
         idx += 1
 
 
+def _retarget_asset_path_in_db(old_path: str, new_path: str) -> bool:
+    """Update ComfyUI's assets/asset_contents path in-place (works in both ComfyUI and standalone)."""
+    retargeted = False
+    try:
+        try:
+            from .organize import _retarget_content
+        except ImportError:
+            from organize import _retarget_content  # type: ignore[no-redef]
+        retargeted = bool(_retarget_content(old_path, new_path))
+    except Exception:  # noqa: BLE001
+        retargeted = False
+    if retargeted:
+        return True
+    try:
+        db_path_str = _common().assets_db_path()
+        if not db_path_str or not os.path.exists(db_path_str):
+            return False
+        con = sqlite3.connect(db_path_str, timeout=30.0)
+        try:
+            old_abs = os.path.abspath(old_path)
+            new_abs = os.path.abspath(new_path)
+            new_name = os.path.basename(new_abs)
+            cids = [
+                r[0]
+                for r in con.execute(
+                    "SELECT id FROM asset_contents WHERE lower(path) = ?",
+                    (old_abs.lower(),),
+                ).fetchall()
+            ]
+            if not cids:
+                return False
+            ph = ",".join("?" * len(cids))
+            con.execute(
+                f"UPDATE asset_contents SET path = ?, is_missing = 0 WHERE id IN ({ph})",
+                [new_abs, *cids],
+            )
+            con.execute(
+                f"UPDATE assets SET name = ?, updated_at = datetime('now') WHERE content_id IN ({ph})",
+                [new_name, *cids],
+            )
+            con.commit()
+            return True
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _default_reconcile_move(old_path: str, new_path: str, copy_only: bool) -> str:
     """Move or copy ``old_path`` -> ``new_path`` and sync ComfyUI's asset DB. Returns resulting asset_id."""
     import shutil
@@ -3567,15 +3615,15 @@ def _default_reconcile_move(old_path: str, new_path: str, copy_only: bool) -> st
         return _find_or_register_asset_id(new_path)
 
     shutil.move(old_path, new_path)
-    try:
+    if not _retarget_asset_path_in_db(old_path, new_path):
         try:
-            from .organize import _reseed_output, _retarget_content
-        except ImportError:
-            from organize import _reseed_output, _retarget_content  # type: ignore[no-redef]
-        if not _retarget_content(old_path, new_path):
+            try:
+                from .organize import _reseed_output
+            except ImportError:
+                from organize import _reseed_output  # type: ignore[no-redef]
             _reseed_output()
-    except Exception:  # noqa: BLE001
-        pass
+        except Exception:  # noqa: BLE001
+            pass
     return _find_or_register_asset_id(new_path)
 
 
@@ -3896,6 +3944,284 @@ def reconcile_episode(
                 result["executed"]["archived"] += 1
             except Exception as err:  # noqa: BLE001
                 errors.append(f"archive {item['filename']}: {err}")
+
+    result["executed"]["errors"] = errors
+    return result
+
+
+def normalize_episode_filenames(
+    project_id: str,
+    episode_id: str,
+    *,
+    dry_run: bool = True,
+    rename_archived: bool = True,
+    output_root: str | None = None,
+    file_mover: Any | None = None,
+) -> dict[str, Any]:
+    """Collision-safe two-phase rename of episode shot files to match current timeline coordinates.
+
+    Active shots (and all their versions) are renamed to ``ActXX_ScnXX_ClipXXX[_Title]_vX.ext``.
+    Archived shots inside the episode directory are prefixed with ``archived_`` when ``rename_archived=True``.
+    """
+    import shutil
+
+    with connect() as conn:
+        proj = conn.execute(
+            "SELECT id, title FROM projects WHERE id = ? AND lifecycle != 'archived'",
+            (project_id,),
+        ).fetchone()
+        if not proj:
+            raise KeyError("project_not_found")
+        ep = conn.execute(
+            "SELECT id, code, title FROM episodes WHERE id = ? AND project_id = ? AND lifecycle != 'archived'",
+            (episode_id, project_id),
+        ).fetchone()
+        if not ep:
+            raise KeyError("episode_not_found")
+
+        all_ep_shots = conn.execute(
+            "SELECT s.id, s.act, s.scene, s.title, s.asset_id, s.lifecycle "
+            "FROM shots s WHERE s.project_id = ? AND s.episode_id = ? "
+            "ORDER BY s.timeline_order ASC, s.created_at ASC",
+            (project_id, episode_id),
+        ).fetchall()
+        version_rows = conn.execute(
+            "SELECT sv.id, sv.shot_id, sv.version, sv.asset_id "
+            "FROM shot_versions sv JOIN shots s ON s.id = sv.shot_id "
+            "WHERE s.project_id = ? AND s.episode_id = ? "
+            "ORDER BY sv.created_at ASC",
+            (project_id, episode_id),
+        ).fetchall()
+
+    versions_by_shot: dict[str, list[dict[str, Any]]] = {}
+    all_aids: list[str] = []
+    for s in all_ep_shots:
+        if s["asset_id"]:
+            all_aids.append(str(s["asset_id"]))
+    for v in version_rows:
+        if v["asset_id"]:
+            all_aids.append(str(v["asset_id"]))
+        versions_by_shot.setdefault(str(v["shot_id"]), []).append(dict(v))
+    all_aids = list(dict.fromkeys(all_aids))
+
+    root = os.path.abspath(output_root or _common().output_dir())
+    projects_root = os.path.join(root, "Projects")
+    ep_code = str(ep["code"] or "")
+    ep_title = str(ep["title"] or "")
+    proj_title = str(proj["title"] or "")
+    ep_folder = (
+        ep_title
+        if (ep_code and ep_code in ep_title)
+        else (f"{ep_code}_{ep_title}" if ep_code and ep_title else (ep_title or ep_code))
+    )
+    canonical_dir = os.path.join(
+        projects_root,
+        _safe_path_segment(proj_title, "Project"),
+        _safe_path_segment(ep_folder, "EP01"),
+    )
+    dirs = _candidate_episode_dirs(projects_root, proj_title, ep_code, ep_title)
+    target_dir = dirs[0] if dirs else canonical_dir
+    ep_dir_norms = {os.path.normcase(os.path.abspath(d)) for d in [target_dir, *dirs]}
+    root_prefix = os.path.normcase(root.rstrip("\\/") + os.sep)
+    target_norm = os.path.normcase(os.path.abspath(target_dir))
+
+    media_map = resolve_media_map(all_aids)
+    active_shots = [dict(s) for s in all_ep_shots if s["lifecycle"] != "archived"]
+    archived_shots = [dict(s) for s in all_ep_shots if s["lifecycle"] == "archived"]
+
+    active_aids: set[str] = set()
+    to_rename: list[dict[str, Any]] = []
+    to_archive_rename: list[dict[str, Any]] = []
+    shared_skips: list[dict[str, Any]] = []
+    already_normalized = 0
+    seen_aids: set[str] = set()
+    scene_counters: dict[tuple[str, str], int] = {}
+
+    with connect() as conn:
+        for s in active_shots:
+            act_label = str(s["act"] or "第一幕")
+            scene_label = str(s["scene"] or "SCN 1")
+            key = (act_label, scene_label)
+            scene_counters[key] = scene_counters.get(key, 0) + 1
+            clip_num = scene_counters[key]
+            act_num = _parse_act_num(act_label) or 1
+            scene_num = _parse_scene_num(scene_label) or 1
+            raw_title = str(s["title"] or "").strip()
+            safe_title = (
+                _safe_path_segment(raw_title, "")
+                if raw_title and not raw_title.startswith(("Clip ", "镜头 ", "ComfyUI", "空镜"))
+                else ""
+            )
+
+            s_versions = versions_by_shot.get(str(s["id"]), [])
+            if not s_versions and s["asset_id"]:
+                s_versions = [{"id": "", "shot_id": s["id"], "version": "v1", "asset_id": s["asset_id"]}]
+
+            for idx_v, v in enumerate(s_versions, start=1):
+                aid = str(v.get("asset_id") or "").strip()
+                if not aid:
+                    continue
+                active_aids.add(aid)
+                src_path = str((media_map.get(aid) or {}).get("path") or "")
+                if not src_path or not os.path.isfile(src_path):
+                    continue
+                src_abs = os.path.abspath(src_path)
+                if not os.path.normcase(src_abs).startswith(root_prefix):
+                    continue
+
+                ver_label = str(v.get("version") or f"v{idx_v}").strip() or f"v{idx_v}"
+                ext = os.path.splitext(src_abs)[1].lower()
+                stem = f"Act{act_num:02d}_Scn{scene_num:02d}_Clip{clip_num:03d}"
+                if safe_title:
+                    stem += f"_{safe_title}"
+                stem += f"_{ver_label}"
+                dest_path = os.path.join(target_dir, f"{stem}{ext}")
+
+                in_target_dir = os.path.normcase(os.path.dirname(src_abs)) == target_norm
+                cur_stem = os.path.splitext(os.path.basename(src_abs))[0]
+                if in_target_dir and cur_stem.lower() == stem.lower():
+                    already_normalized += 1
+                    seen_aids.add(aid)
+                    continue
+
+                ref_count = _count_asset_references(conn, aid)
+                is_shared = ref_count > 1 or aid in seen_aids
+                seen_aids.add(aid)
+                entry = {
+                    "shot_id": str(s["id"]),
+                    "asset_id": aid,
+                    "src_path": src_abs,
+                    "src_name": os.path.basename(src_abs),
+                    "target_dir": target_dir,
+                    "target_stem": stem,
+                    "target_name": f"{stem}{ext}",
+                    "target_path": dest_path,
+                    "ext": ext,
+                    "is_archived": False,
+                    "shared": is_shared,
+                    "ref_count": ref_count,
+                }
+                if is_shared:
+                    shared_skips.append(entry)
+                else:
+                    to_rename.append(entry)
+
+        if rename_archived:
+            for s in archived_shots:
+                s_versions = versions_by_shot.get(str(s["id"]), [])
+                if not s_versions and s["asset_id"]:
+                    s_versions = [{"id": "", "shot_id": s["id"], "version": "v1", "asset_id": s["asset_id"]}]
+                for v in s_versions:
+                    aid = str(v.get("asset_id") or "").strip()
+                    if not aid or aid in active_aids or aid in seen_aids:
+                        continue
+                    src_path = str((media_map.get(aid) or {}).get("path") or "")
+                    if not src_path or not os.path.isfile(src_path):
+                        continue
+                    src_abs = os.path.abspath(src_path)
+                    src_dir = os.path.dirname(src_abs)
+                    if os.path.normcase(src_dir) not in ep_dir_norms:
+                        continue
+                    base_name = os.path.basename(src_abs)
+                    if base_name.lower().startswith("archived_"):
+                        already_normalized += 1
+                        seen_aids.add(aid)
+                        continue
+                    ref_count = _count_asset_references(conn, aid)
+                    if ref_count > 1:
+                        shared_skips.append({
+                            "shot_id": str(s["id"]),
+                            "asset_id": aid,
+                            "src_path": src_abs,
+                            "src_name": base_name,
+                            "ref_count": ref_count,
+                            "shared": True,
+                        })
+                        seen_aids.add(aid)
+                        continue
+                    seen_aids.add(aid)
+                    ext = os.path.splitext(base_name)[1].lower()
+                    stem_raw = os.path.splitext(base_name)[0]
+                    new_stem = f"archived_{stem_raw}"
+                    to_archive_rename.append({
+                        "shot_id": str(s["id"]),
+                        "asset_id": aid,
+                        "src_path": src_abs,
+                        "src_name": base_name,
+                        "target_dir": src_dir,
+                        "target_stem": new_stem,
+                        "target_name": f"{new_stem}{ext}",
+                        "target_path": os.path.join(src_dir, f"{new_stem}{ext}"),
+                        "ext": ext,
+                        "is_archived": True,
+                        "shared": False,
+                        "ref_count": ref_count,
+                    })
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "action": "normalize",
+        "dry_run": dry_run,
+        "target_dir": target_dir,
+        "plan": {
+            "to_rename": to_rename,
+            "to_archive_rename": to_archive_rename,
+            "shared_skips": shared_skips,
+            "already_normalized": already_normalized,
+        },
+        "summary": {
+            "rename_count": len(to_rename),
+            "archive_rename_count": len(to_archive_rename),
+            "shared_skip_count": len(shared_skips),
+            "already_normalized": already_normalized,
+        },
+        "executed": {
+            "renamed": 0,
+            "archived_renamed": 0,
+            "errors": [],
+        },
+    }
+    if dry_run:
+        return result
+
+    ops = [*to_rename, *(to_archive_rename if rename_archived else [])]
+    if not ops:
+        return result
+
+    errors: list[str] = []
+    staged: list[tuple[dict[str, Any], str]] = []
+
+    # Phase 1: move sources to collision-free temporary paths
+    for idx, op in enumerate(ops):
+        src_abs = op["src_path"]
+        if not os.path.isfile(src_abs):
+            continue
+        os.makedirs(op["target_dir"], exist_ok=True)
+        tmp_path = os.path.join(
+            op["target_dir"],
+            f".__waxa_norm_{idx}_{uuid.uuid4().hex[:6]}{op['ext']}",
+        )
+        try:
+            shutil.move(src_abs, tmp_path)
+            staged.append((op, tmp_path))
+        except Exception as err:  # noqa: BLE001
+            errors.append(f"stage {op['src_name']}: {err}")
+
+    # Phase 2: move staged files to clean final target paths and retarget assets.db
+    for op, tmp_path in staged:
+        final_dest = _unique_dest_path(op["target_dir"], op["target_stem"], op["ext"])
+        try:
+            if file_mover is not None:
+                file_mover(tmp_path, final_dest, False)
+            else:
+                shutil.move(tmp_path, final_dest)
+                _retarget_asset_path_in_db(op["src_path"], final_dest)
+            if op["is_archived"]:
+                result["executed"]["archived_renamed"] += 1
+            else:
+                result["executed"]["renamed"] += 1
+        except Exception as err:  # noqa: BLE001
+            errors.append(f"rename {op['src_name']} -> {op['target_name']}: {err}")
 
     result["executed"]["errors"] = errors
     return result

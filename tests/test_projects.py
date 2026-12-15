@@ -908,6 +908,74 @@ class StudioDbTests(unittest.TestCase):
                 else:
                     os.environ["WAXA_ASSETS_DB"] = prev_env
 
+    def test_normalize_episode_filenames_swap_and_archived(self) -> None:
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = os.path.join(tmp, "output")
+            ep_dir = os.path.join(out_root, "Projects", "NormProj", "EP01_Pilot")
+            os.makedirs(ep_dir, exist_ok=True)
+            f1 = os.path.join(ep_dir, "Act01_Scn01_Clip001_Alpha_v1.png")
+            f2 = os.path.join(ep_dir, "Act01_Scn01_Clip002_Beta_v1.png")
+            f3 = os.path.join(ep_dir, "Act01_Scn01_Clip003_Old_v1.png")
+            for p in (f1, f2, f3):
+                with open(p, "wb") as fp:
+                    fp.write(b"png")
+
+            adb = os.path.join(tmp, "comfyui.db")
+            con = sqlite3.connect(adb)
+            con.executescript(
+                """
+                CREATE TABLE asset_contents (id TEXT PRIMARY KEY, path TEXT, size_bytes INTEGER, mtime_ns INTEGER, is_missing INTEGER DEFAULT 0);
+                CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT, mime_type TEXT, content_id TEXT, user_metadata TEXT, system_metadata TEXT, job_id TEXT, created_at TEXT, updated_at TEXT);
+                CREATE TABLE asset_tags (asset_id TEXT, tag_name TEXT, origin TEXT, added_at TEXT, PRIMARY KEY (asset_id, tag_name));
+                """
+            )
+            for idx, (aid, cid, fp) in enumerate([("a1", "c1", f1), ("a2", "c2", f2), ("a3", "c3", f3)], start=1):
+                con.execute("INSERT INTO asset_contents VALUES (?, ?, 3, ?, 0)", (cid, fp, idx))
+                con.execute("INSERT INTO assets (id, name, mime_type, content_id) VALUES (?, ?, 'image/png', ?)", (aid, os.path.basename(fp), cid))
+            con.commit()
+            con.close()
+
+            prev_env = os.environ.get("WAXA_ASSETS_DB")
+            os.environ["WAXA_ASSETS_DB"] = adb
+            try:
+                proj = studio_db.create_project({"title": "NormProj"})
+                ep = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "Pilot"})
+                s1 = studio_db.create_shot(proj["id"], ep["id"], {"act": "第一幕", "scene": "SCN 1", "title": "Alpha", "asset_id": "a1"})
+                s2 = studio_db.create_shot(proj["id"], ep["id"], {"act": "第一幕", "scene": "SCN 1", "title": "Beta", "asset_id": "a2"})
+                s3 = studio_db.create_shot(proj["id"], ep["id"], {"act": "第一幕", "scene": "SCN 1", "title": "Old", "asset_id": "a3"})
+
+                # Swap s2 before s1 and archive s3
+                studio_db.reorder_shots(proj["id"], ep["id"], [s2["id"], s1["id"], s3["id"]])
+                studio_db.archive_shots_batch(proj["id"], [s3["id"]], archived=True)
+
+                preview = studio_db.normalize_episode_filenames(proj["id"], ep["id"], dry_run=True, output_root=out_root)
+                self.assertEqual(preview["summary"]["rename_count"], 2)
+                self.assertEqual(preview["summary"]["archive_rename_count"], 1)
+
+                executed = studio_db.normalize_episode_filenames(proj["id"], ep["id"], dry_run=False, output_root=out_root)
+                self.assertEqual(executed["executed"]["renamed"], 2)
+                self.assertEqual(executed["executed"]["archived_renamed"], 1)
+                self.assertEqual(executed["executed"]["errors"], [])
+
+                exp_b = os.path.join(ep_dir, "Act01_Scn01_Clip001_Beta_v1.png")
+                exp_a = os.path.join(ep_dir, "Act01_Scn01_Clip002_Alpha_v1.png")
+                exp_arch = os.path.join(ep_dir, "archived_Act01_Scn01_Clip003_Old_v1.png")
+                self.assertTrue(os.path.isfile(exp_b))
+                self.assertTrue(os.path.isfile(exp_a))
+                self.assertTrue(os.path.isfile(exp_arch))
+
+                con = sqlite3.connect(adb)
+                p_a2 = con.execute("SELECT ac.path, a.name FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id = 'a2'").fetchone()
+                con.close()
+                self.assertEqual(os.path.abspath(p_a2[0]), os.path.abspath(exp_b))
+                self.assertEqual(p_a2[1], "Act01_Scn01_Clip001_Beta_v1.png")
+            finally:
+                if prev_env is None:
+                    os.environ.pop("WAXA_ASSETS_DB", None)
+                else:
+                    os.environ["WAXA_ASSETS_DB"] = prev_env
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

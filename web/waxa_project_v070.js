@@ -494,6 +494,161 @@ function openReconcileModal(proj, ep, mode = "all") {
     loadPreview();
 }
 
+function openNormalizeModal(proj, ep) {
+    const backdrop = element("div", "waxa-studio-modal-back");
+    const modal = element("div", "waxa-studio-modal");
+    modal.setAttribute("role", "dialog");
+    const close = () => backdrop.remove();
+
+    const head = element("div", "waxa-studio-modal-head");
+    head.append(element("h3", "", `按时间轴规范化重排 · ${ep.code ? `${ep.code} ` : ""}${ep.title || ""}`));
+    const closeBtn = element("button", "waxa-studio-iconbtn", "×");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", close);
+    head.append(closeBtn);
+
+    const body = element("div", "waxa-studio-modal-body");
+    body.style.maxHeight = "68vh";
+    body.style.overflowY = "auto";
+
+    const foot = element("div", "waxa-studio-modal-foot");
+    const cancelBtn = element("button", "waxa-studio-btn", T.cancel);
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", close);
+    const execBtn = element("button", "waxa-studio-btn is-primary", "执行重命名");
+    execBtn.type = "button";
+    execBtn.disabled = true;
+    foot.append(cancelBtn, execBtn);
+
+    modal.append(head, body, foot);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) close();
+    });
+    document.body.append(backdrop);
+
+    let renameArchived = true;
+    let latestPlan = null;
+
+    const renderListPreview = (items, formatFn) => {
+        const ul = element("div");
+        ul.style.cssText = "margin:6px 0 0 22px;font-size:12px;opacity:.85;display:flex;flex-direction:column;gap:3px;max-height:140px;overflow-y:auto;";
+        const limit = 40;
+        for (const it of items.slice(0, limit)) {
+            ul.append(element("div", "", formatFn(it)));
+        }
+        if (items.length > limit) {
+            ul.append(element("div", "", `… 其余 ${items.length - limit} 项`));
+        }
+        return ul;
+    };
+
+    const updateExecBtn = () => {
+        const s = latestPlan?.summary || {};
+        const count = (s.rename_count || 0) + (renameArchived ? (s.archive_rename_count || 0) : 0);
+        execBtn.disabled = count === 0;
+    };
+
+    const loadPreview = async () => {
+        body.replaceChildren(element("div", "waxa-studio-hint", "正在检查时间轴序号与文件名…"));
+        execBtn.disabled = true;
+        try {
+            const res = await call("/waxa/projects/reconcile", {
+                json: {
+                    action: "normalize",
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    dry_run: true,
+                    rename_archived: renameArchived,
+                },
+            });
+            latestPlan = res;
+            const p = res.plan || {};
+            const s = res.summary || {};
+            body.replaceChildren();
+
+            const dirLine = element("div", "waxa-studio-hint", `单集目录：${res.target_dir || ""}`);
+            dirLine.style.wordBreak = "break-all";
+            dirLine.style.marginBottom = "10px";
+            body.append(dirLine);
+
+            const renItems = p.to_rename || [];
+            const renBox = element("div");
+            renBox.style.cssText = "border:1px solid var(--waxa-prj-line);border-radius:8px;padding:10px 12px;margin-bottom:10px;";
+            renBox.append(element("div", "", `时间轴文件规范化重命名（${renItems.length} 个）`));
+            if (renItems.length) {
+                renBox.append(renderListPreview(renItems, (it) => `${it.src_name} → ${it.target_name}`));
+            } else {
+                renBox.append(element("div", "waxa-studio-hint", "所有激活分镜文件名已与当前时间轴序号一致"));
+            }
+            body.append(renBox);
+
+            const archItems = p.to_archive_rename || [];
+            const archBox = element("div");
+            archBox.style.cssText = "border:1px solid var(--waxa-prj-line);border-radius:8px;padding:10px 12px;margin-bottom:10px;";
+            const archLbl = element("label");
+            archLbl.style.cssText = "display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;";
+            const archCb = document.createElement("input");
+            archCb.type = "checkbox";
+            archCb.checked = renameArchived;
+            archCb.addEventListener("change", () => {
+                renameArchived = archCb.checked;
+                updateExecBtn();
+            });
+            archLbl.append(archCb, element("span", "", `已归档文件添加 archived_ 前缀（${archItems.length} 个）`));
+            archBox.append(archLbl);
+            if (archItems.length) {
+                archBox.append(renderListPreview(archItems, (it) => `${it.src_name} → ${it.target_name}`));
+            } else {
+                archBox.append(element("div", "waxa-studio-hint", "暂无需要加 archived_ 前缀的归档文件"));
+            }
+            body.append(archBox);
+
+            const sharedSkips = p.shared_skips || [];
+            if (sharedSkips.length) {
+                const warn = element("div");
+                warn.style.cssText = "padding:8px 10px;border-radius:6px;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.35);font-size:12px;margin-bottom:10px;";
+                warn.append(element("div", "", `已跳过 ${sharedSkips.length} 个跨项目/多处引用的共享资产，避免重命名造成断链。`));
+                body.append(warn);
+            }
+
+            if ((s.already_normalized || 0) > 0) {
+                body.append(element("div", "waxa-studio-hint", `另有 ${s.already_normalized} 个文件已是规范命名，无需改动。`));
+            }
+            updateExecBtn();
+        } catch (err) {
+            body.replaceChildren(element("div", "waxa-studio-hint", `预览失败：${err?.message || err}`));
+        }
+    };
+
+    execBtn.addEventListener("click", async () => {
+        execBtn.disabled = true;
+        execBtn.textContent = "重命名中…";
+        try {
+            const res = await call("/waxa/projects/reconcile", {
+                json: {
+                    action: "normalize",
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    dry_run: false,
+                    rename_archived: renameArchived,
+                },
+            });
+            const ex = res.executed || {};
+            const msg = `重排完成：规范化 ${ex.renamed || 0} 个，已归档前缀 ${ex.archived_renamed || 0} 个`;
+            flash((ex.errors && ex.errors.length) ? `${msg}（${ex.errors.length} 个失败）` : msg, ex.errors?.length ? "warning" : "success");
+            close();
+            await reloadProject();
+        } catch (err) {
+            execBtn.disabled = false;
+            execBtn.textContent = "执行重命名";
+            flash(err?.message || "重排执行失败", "error");
+        }
+    });
+
+    loadPreview();
+}
+
 const STUDIO_ASSET_TYPES = [
     ["character", "角色"],
     ["scene", "场景"],
@@ -4086,6 +4241,13 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
             onClick: () => {
                 if (!ep) return;
                 openReconcileModal(proj, ep, "organize");
+            },
+        },
+        {
+            text: "按时间轴规范化重排",
+            onClick: () => {
+                if (!ep) return;
+                openNormalizeModal(proj, ep);
             },
         },
         {
