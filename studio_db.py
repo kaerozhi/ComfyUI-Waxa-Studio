@@ -3611,7 +3611,7 @@ def _unique_dest_path(target_dir: str, stem: str, ext: str) -> str:
         idx += 1
 
 
-def _retarget_asset_path_in_db(old_path: str, new_path: str) -> bool:
+def _retarget_asset_path_in_db(old_path: str, new_path: str, asset_id: str = "") -> bool:
     """Update ComfyUI's assets/asset_contents path in-place (works in both ComfyUI and standalone)."""
     retargeted = False
     try:
@@ -3640,17 +3640,47 @@ def _retarget_asset_path_in_db(old_path: str, new_path: str) -> bool:
                     (old_abs.lower(),),
                 ).fetchall()
             ]
-            if not cids:
+            if asset_id:
+                arow = con.execute("SELECT content_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
+                if arow and arow[0] and arow[0] not in cids:
+                    cids.append(arow[0])
+            if not cids and not asset_id:
                 return False
-            ph = ",".join("?" * len(cids))
-            con.execute(
-                f"UPDATE asset_contents SET path = ?, is_missing = 0 WHERE id IN ({ph})",
-                [new_abs, *cids],
-            )
-            con.execute(
-                f"UPDATE assets SET name = ?, updated_at = datetime('now') WHERE content_id IN ({ph})",
-                [new_name, *cids],
-            )
+
+            existing = con.execute(
+                "SELECT id FROM asset_contents WHERE lower(path) = ? LIMIT 1",
+                (new_abs.lower(),),
+            ).fetchone()
+            if existing:
+                target_cid = existing[0]
+                con.execute("UPDATE asset_contents SET is_missing = 0 WHERE id = ?", (target_cid,))
+                if cids:
+                    ph = ",".join("?" * len(cids))
+                    con.execute(
+                        f"UPDATE assets SET content_id = ?, name = ?, updated_at = datetime('now') WHERE content_id IN ({ph})",
+                        [target_cid, new_name, *cids],
+                    )
+                    old_only = [c for c in cids if c != target_cid]
+                    if old_only:
+                        oph = ",".join("?" * len(old_only))
+                        con.execute(f"UPDATE asset_contents SET is_missing = 1 WHERE id IN ({oph})", old_only)
+                if asset_id:
+                    con.execute(
+                        "UPDATE assets SET content_id = ?, name = ?, updated_at = datetime('now') WHERE id = ?",
+                        (target_cid, new_name, asset_id),
+                    )
+            else:
+                if not cids:
+                    return False
+                ph = ",".join("?" * len(cids))
+                con.execute(
+                    f"UPDATE asset_contents SET path = ?, is_missing = 0 WHERE id IN ({ph})",
+                    [new_abs, *cids],
+                )
+                con.execute(
+                    f"UPDATE assets SET name = ?, updated_at = datetime('now') WHERE content_id IN ({ph})",
+                    [new_name, *cids],
+                )
             con.commit()
             return True
         finally:
@@ -4269,7 +4299,7 @@ def normalize_episode_filenames(
                 file_mover(tmp_path, final_dest, False)
             else:
                 shutil.move(tmp_path, final_dest)
-                _retarget_asset_path_in_db(op["src_path"], final_dest)
+                _retarget_asset_path_in_db(op["src_path"], final_dest, asset_id=op.get("asset_id") or "")
             if op["is_archived"]:
                 result["executed"]["archived_renamed"] += 1
             else:
