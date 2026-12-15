@@ -761,6 +761,62 @@ async def create_interpret(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **parsed}, headers={"Cache-Control": "no-store"})
 
 
+def _ai():
+    try:
+        from . import ai_client  # type: ignore
+    except ImportError:
+        import ai_client  # type: ignore
+    return ai_client
+
+
+async def ai_settings_get(_request: web.Request) -> web.Response:
+    return web.json_response(_ai().public_settings(), headers={"Cache-Control": "no-store"})
+
+
+async def ai_settings_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    saved = await asyncio.to_thread(_ai().save_settings, payload)
+    return web.json_response({"ok": True, **saved}, headers={"Cache-Control": "no-store"})
+
+
+async def ai_test_post(_request: web.Request) -> web.Response:
+    res = await _ai().test_connection()
+    return web.json_response(res, headers={"Cache-Control": "no-store"})
+
+
+async def ai_chat_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    prompt = str(payload.get("prompt") or "").strip()
+    attachments = payload.get("attachments") if isinstance(payload.get("attachments"), list) else []
+    history = payload.get("history") if isinstance(payload.get("history"), list) else []
+    project_id = str(payload.get("project_id") or "").strip()
+    if not prompt and not attachments:
+        return web.json_response({"error": "prompt_or_attachments_required"}, status=400)
+    res = await _ai().chat_complete(
+        prompt,
+        attachments=attachments,
+        history=history,
+        project_id=project_id,
+    )
+    if payload.get("save", False):
+        combined_text = prompt
+        if res.get("ok") and res.get("reply"):
+            combined_text = f"{prompt}\n\n---\nAI 回复：\n{res['reply']}" if prompt else res["reply"]
+        insp = await asyncio.to_thread(
+            _db().create_inspiration,
+            combined_text,
+            attachments,
+            project_id,
+            str(payload.get("intent") or res.get("intent") or "").strip(),
+        )
+        res["inspiration"] = insp
+    return web.json_response(res, headers={"Cache-Control": "no-store"})
+
+
 async def static_asset(request: web.Request) -> web.Response:
     name = request.match_info.get("name", "")
     if not name or "/" in name or "\\" in name or ".." in name:
@@ -791,6 +847,10 @@ def register_routes() -> None:
     routes.post("/waxa/inspirations/delete")(inspirations_delete)
     routes.post("/waxa/inspirations/promote")(inspirations_promote)
     routes.post("/waxa/create/interpret")(create_interpret)
+    routes.get("/waxa/ai/settings")(ai_settings_get)
+    routes.post("/waxa/ai/settings")(ai_settings_post)
+    routes.post("/waxa/ai/test")(ai_test_post)
+    routes.post("/waxa/ai/chat")(ai_chat_post)
     routes.get(f"{ROUTE_PREFIX}/list")(projects_list)
     routes.get(f"{ROUTE_PREFIX}/choices")(project_choices)
     routes.get(f"{ROUTE_PREFIX}/episode_choices")(episode_choices)
