@@ -4407,9 +4407,11 @@ html, body {
     color: #ffffff;
 }
 
-.waxa-studio-btn.is-primary:hover {
-    background: #d93a10;
-    border-color: #d93a10;
+.waxa-studio-btn.is-primary:hover,
+.waxa-studio-splitbtn:hover > .waxa-studio-btn.is-primary {
+    background: var(--waxa-accent, #007aff);
+    border-color: var(--waxa-accent, #007aff);
+    filter: brightness(1.08);
 }
 
 .waxa-studio-btn.is-accent-outline {
