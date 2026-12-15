@@ -1,4 +1,4 @@
-// Shared Pinterest-style left navigation rail, AI Create dialog, Tools & AI Settings (v0.8.0)
+// Shared Pinterest-style left navigation rail (pure frog-themed icons), Create dialog & Tools (v0.8.0)
 
 let shellMounted = false;
 let shellOptions = {};
@@ -28,125 +28,6 @@ async function apiPost(url, data) {
     return await res.json();
 }
 
-export async function openAiSettingsDialog() {
-    document.querySelector(".waxa-shell-backdrop[data-kind='ai-settings']")?.remove();
-    const backdrop = el("div", "waxa-shell-backdrop");
-    backdrop.dataset.kind = "ai-settings";
-
-    const dialog = el("div", "waxa-shell-dialog");
-    const head = el("div", "waxa-shell-head");
-    head.append(el("h3", "waxa-shell-title", "AI 模型与接口设置"));
-    const closeBtn = el("button", "waxa-shell-close", "×");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => backdrop.remove());
-    head.append(closeBtn);
-    dialog.append(head);
-
-    let current = {};
-    try {
-        current = await fetch("/waxa/ai/settings").then((r) => r.json());
-    } catch {}
-    const presets = current.presets || {
-        openai: { label: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
-        deepseek: { label: "DeepSeek", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-        qwen: { label: "通义千问 (DashScope)", base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-        ollama: { label: "Ollama (本地)", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
-        custom: { label: "自定义 OpenAI 兼容", base_url: "", model: "" },
-    };
-
-    const providerField = el("div", "waxa-ai-field");
-    providerField.append(el("label", "", "服务商预设（OpenAI 兼容协议）"));
-    const providerSel = document.createElement("select");
-    providerSel.className = "waxa-ai-input";
-    for (const [k, v] of Object.entries(presets)) {
-        const opt = document.createElement("option");
-        opt.value = k;
-        opt.textContent = v.label || k;
-        providerSel.append(opt);
-    }
-    providerSel.value = current.provider || "openai";
-    providerField.append(providerSel);
-
-    const baseField = el("div", "waxa-ai-field");
-    baseField.append(el("label", "", "Base URL"));
-    const baseInput = el("input", "waxa-ai-input");
-    baseInput.value = current.base_url || "";
-    baseInput.placeholder = "https://api.openai.com/v1";
-    baseField.append(baseInput);
-
-    const modelField = el("div", "waxa-ai-field");
-    modelField.append(el("label", "", "Model 名称"));
-    const modelInput = el("input", "waxa-ai-input");
-    modelInput.value = current.model || "";
-    modelInput.placeholder = "gpt-4o-mini / deepseek-chat / qwen-plus";
-    modelField.append(modelInput);
-
-    const keyField = el("div", "waxa-ai-field");
-    keyField.append(el("label", "", `API Key${current.has_key ? `（已保存：${current.key_hint}，留空则保持不变）` : "（本地 Ollama 可留空）"}`));
-    const keyInput = el("input", "waxa-ai-input");
-    keyInput.type = "password";
-    keyInput.placeholder = current.has_key ? "输入新 Key 以覆盖，或留空保持不变" : "sk-...";
-    keyField.append(keyInput);
-
-    providerSel.addEventListener("change", () => {
-        const p = presets[providerSel.value];
-        if (p && p.base_url) baseInput.value = p.base_url;
-        if (p && p.model) modelInput.value = p.model;
-    });
-
-    const status = el("div", "", "");
-    status.style.fontSize = "12px";
-    status.style.color = "var(--waxa-modal-muted)";
-
-    const foot = el("div", "waxa-create-foot");
-    const testBtn = el("button", "waxa-shell-btn", "保存并测试连通性");
-    testBtn.type = "button";
-    const saveBtn = el("button", "waxa-shell-btn is-primary", "保存设置");
-    saveBtn.type = "button";
-
-    const doSave = async () => {
-        const payload = {
-            provider: providerSel.value,
-            base_url: baseInput.value.trim(),
-            model: modelInput.value.trim(),
-        };
-        if (keyInput.value.trim()) payload.api_key = keyInput.value.trim();
-        return await apiPost("/waxa/ai/settings", payload);
-    };
-
-    saveBtn.addEventListener("click", async () => {
-        saveBtn.disabled = true;
-        try {
-            const res = await doSave();
-            status.textContent = res?.ok ? "已保存 AI 接口配置。" : "保存失败。";
-        } finally {
-            saveBtn.disabled = false;
-        }
-    });
-
-    testBtn.addEventListener("click", async () => {
-        testBtn.disabled = true;
-        status.textContent = "正在测试模型连通性…";
-        try {
-            await doSave();
-            const res = await apiPost("/waxa/ai/test", {});
-            status.textContent = res?.ok ? `连通成功（${res.model}）：${res.reply}` : (res?.message || "测试失败");
-        } catch {
-            status.textContent = "请求失败，请检查网络或接口地址。";
-        } finally {
-            testBtn.disabled = false;
-        }
-    });
-
-    foot.append(testBtn, saveBtn);
-    dialog.append(providerField, baseField, modelField, keyField, status, foot);
-    backdrop.append(dialog);
-    backdrop.addEventListener("click", (ev) => {
-        if (ev.target === backdrop) backdrop.remove();
-    });
-    document.body.append(backdrop);
-}
-
 export function openCreateDialog(initialPrompt = "") {
     document.querySelector(".waxa-shell-backdrop[data-kind='create']")?.remove();
     const backdrop = el("div", "waxa-shell-backdrop");
@@ -157,9 +38,9 @@ export function openCreateDialog(initialPrompt = "") {
     head.append(el("h3", "waxa-shell-title", "灵感创作 · AI 对话框"));
     const headRight = el("div", "");
     headRight.style.cssText = "display:flex;align-items:center;gap:8px;";
-    const aiCfgBtn = el("button", "waxa-create-pill", "⚙ AI 接口");
-    aiCfgBtn.type = "button";
-    aiCfgBtn.addEventListener("click", () => void openAiSettingsDialog());
+    const aiCfgBtn = el("a", "waxa-create-pill", "⚙ AI 接口");
+    aiCfgBtn.href = "/waxa/settings?tab=api";
+    aiCfgBtn.style.textDecoration = "none";
     const closeBtn = el("button", "waxa-shell-close", "×");
     closeBtn.type = "button";
     closeBtn.addEventListener("click", () => backdrop.remove());
@@ -328,8 +209,8 @@ export function openCreateDialog(initialPrompt = "") {
                 statusLine.textContent = `已完成并自动存入灵感库（${res.model || ""} · ${res.label || ""}）。`;
                 window.dispatchEvent(new CustomEvent("waxa:inspiration-created", { detail: res.inspiration }));
             } else {
-                chatLog.append(el("div", "waxa-ai-msg is-assistant", res?.message || "AI 暂不可用，请点击右上角「⚙ AI 接口」完成配置。"));
-                statusLine.textContent = res?.configured === false ? "尚未配置 AI 接口，可点击右上角「⚙ AI 接口」填写。" : (res?.message || "请求失败");
+                chatLog.append(el("div", "waxa-ai-msg is-assistant", res?.message || "AI 暂不可用，请前往 Settings -> API 完成配置。"));
+                statusLine.textContent = res?.configured === false ? "尚未配置 AI 接口，可点击右上角「⚙ AI 接口」。" : (res?.message || "请求失败");
             }
         } catch {
             statusLine.textContent = "网络请求失败。";
@@ -358,7 +239,7 @@ export async function openToolsDialog() {
 
     const dialog = el("div", "waxa-shell-dialog");
     const head = el("div", "waxa-shell-head");
-    head.append(el("h3", "waxa-shell-title", "Waxa Tools · 工具与 AI 接口"));
+    head.append(el("h3", "waxa-shell-title", "Tools · 工具与后端状态"));
     const closeBtn = el("button", "waxa-shell-close", "×");
     closeBtn.type = "button";
     closeBtn.addEventListener("click", () => backdrop.remove());
@@ -381,9 +262,8 @@ export async function openToolsDialog() {
         grid.append(card);
     };
 
-    addTool("AI 模型与接口配置", "配置 OpenAI / DeepSeek / 通义千问 / Ollama 等大模型 API，驱动「Create」对话创作。", "配置 AI 接口", () => {
-        backdrop.remove();
-        void openAiSettingsDialog();
+    addTool("AI 模型与 API 接口", "配置 OpenAI / DeepSeek / 通义千问 / Ollama 等大模型接入。", "前往设置", () => {
+        window.location.href = "/waxa/settings?tab=api";
     });
 
     addTool("目录扫描刷新", "立即扫描本地输出目录并同步最新生成的文件。", "立即扫描", async (ev) => {
@@ -398,7 +278,7 @@ export async function openToolsDialog() {
         }
     });
 
-    addTool("生产后端与 MCP", "查看当前连接的 ComfyUI / 外部推理服务与 MCP 协议状态。", "检测连通性", async (ev) => {
+    addTool("生产后端与 MCP", "查看当前连接的 ComfyUI / 外部推理服务状态。", "检测连通性", async (ev) => {
         const btn = ev.currentTarget;
         try {
             const res = await fetch("/waxa/providers").then((r) => r.json());
@@ -409,8 +289,8 @@ export async function openToolsDialog() {
         }
     });
 
-    addTool("资产管理与重复合并", "前往 Assets 视图处理重复记录、批次归组与多版本合并。", "打开 Assets", () => {
-        window.location.href = "/waxa/assets";
+    addTool("文件夹与重复清理", "管理隐藏目录、重复资产合并与同批归组。", "前往设置", () => {
+        window.location.href = "/waxa/settings?tab=folders";
     });
 
     dialog.append(grid);
@@ -420,6 +300,22 @@ export async function openToolsDialog() {
     });
     document.body.append(backdrop);
 }
+
+// Custom rounded frog-themed minimalist SVG icons
+const FROG_ICONS = {
+    // 蛙夏 Logo: 两只圆润青蛙大眼 + 微笑唇线
+    logo: `<circle cx="8" cy="9" r="3.4"/><circle cx="16" cy="9" r="3.4"/><circle cx="8.2" cy="8.8" r="1.1" fill="currentColor" stroke="none"/><circle cx="15.8" cy="8.8" r="1.1" fill="currentColor" stroke="none"/><path d="M5.5 15.2c2.2 2.9 10.8 2.9 13 0"/>`,
+    // Create: 小蝌蚪（圆润头部 + 灵动小尾巴）
+    create: `<circle cx="9.5" cy="9.5" r="4.5" fill="currentColor" fill-opacity="0.16"/><circle cx="9.5" cy="9.5" r="4.5"/><path d="M13 12.6c2.5 1.8 2.2 4.6 4.6 5.8 1.2.6 2.3.3 2.9-.4"/>`,
+    // Assets: 若干青蛙卵粘连状态（圆润透明胶质卵群 + 卵核）
+    assets: `<circle cx="8.5" cy="9" r="4.4"/><circle cx="15.5" cy="9.5" r="4.1"/><circle cx="12" cy="15.4" r="4.3"/><circle cx="8.5" cy="9" r="1.4" fill="currentColor" stroke="none"/><circle cx="15.5" cy="9.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="15.4" r="1.4" fill="currentColor" stroke="none"/>`,
+    // Studio: 一片圆形荷叶（带经典圆润缺口 + 柔和叶脉）
+    studio: `<path d="M12 12L19.6 7.4A9 9 0 1 1 14.5 3.4L12 12Z"/><path d="M12 12c-2.2-1.8-4.4-2.8-6.4-3.1M12 12c-2.6.6-4.8 1.9-6.3 3.4M12 12c.7 2.4 1.2 4.7 1.2 6.8"/>`,
+    // Tools: 青蛙的蹼（三趾圆润扇形蹼足）
+    tools: `<path d="M12 20v-4"/><path d="M6.2 14.2c-1.8-2.6-2-6.2-.2-7.3 1.5-.9 3.4 1.3 4.2 3.6.7-2.6 1.2-5.5 2.8-5.5s2.1 2.9 2.8 5.5c.8-2.3 2.7-4.5 4.2-3.6 1.8 1.1 1.6 4.7-.2 7.3-1.4 2-3.8 2.6-7.8 2.6s-6.4-.6-7.8-2.6Z"/>`,
+    // Settings: 青蛙圆形大眼 + 弧形睫毛（极简神似齿轮）
+    settings: `<circle cx="12" cy="14" r="4.5"/><circle cx="12" cy="14" r="1.6" fill="currentColor" stroke="none"/><path d="M12 6.8v-2M7.6 8.3l-1.3-1.6M16.4 8.3l1.3-1.6M4.8 11.4l-1.8-.8M19.2 11.4l1.8-.8"/>`,
+};
 
 export function mountWaxaSidebar(options = {}) {
     shellOptions = { ...shellOptions, ...options };
@@ -431,11 +327,13 @@ export function mountWaxaSidebar(options = {}) {
     const path = window.location.pathname;
     const active =
         options.active ||
-        (path.startsWith("/waxa/assets")
-            ? "assets"
-            : path.startsWith("/waxa/projects")
-              ? "studio"
-              : "home");
+        (path.startsWith("/waxa/settings")
+            ? "settings"
+            : path.startsWith("/waxa/assets")
+              ? "assets"
+              : path.startsWith("/waxa/projects")
+                ? "studio"
+                : "home");
 
     const rail = el("aside", "waxa-rail");
     rail.setAttribute("aria-label", "Waxa 主导航");
@@ -443,46 +341,35 @@ export function mountWaxaSidebar(options = {}) {
     const top = el("div", "waxa-rail-top");
     const bottom = el("div", "waxa-rail-bottom");
 
-    const makeLink = (key, label, href, svgPath, extraClass = "") => {
+    const makeLink = (key, title, href, svgInner, extraClass = "") => {
         const a = el("a", `waxa-rail-item${active === key ? " is-active" : ""}${extraClass ? " " + extraClass : ""}`);
         a.href = href;
-        a.title = label;
-        a.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svgPath}</svg>`;
-        a.append(el("span", "waxa-rail-label", label));
+        a.title = title;
+        a.setAttribute("aria-label", title);
+        a.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svgInner}</svg>`;
         return a;
     };
 
-    const makeBtn = (key, label, svgPath, onClick, extraClass = "") => {
+    const makeBtn = (key, title, svgInner, onClick, extraClass = "") => {
         const btn = el("button", `waxa-rail-item${active === key ? " is-active" : ""}${extraClass ? " " + extraClass : ""}`);
         btn.type = "button";
-        btn.title = label;
-        btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svgPath}</svg>`;
-        btn.append(el("span", "waxa-rail-label", label));
+        btn.title = title;
+        btn.setAttribute("aria-label", title);
+        btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svgInner}</svg>`;
         btn.addEventListener("click", onClick);
         return btn;
     };
 
     top.append(
-        makeLink("home", "Waxa", "/waxa", `<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/>`),
-        makeBtn("create", "Create", `<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>`, () => openCreateDialog(), "is-create"),
-        makeLink("assets", "Assets", "/waxa/assets", `<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>`),
-        makeLink("studio", "Studio", "/waxa/projects", `<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M2.5 9h19M8 4v16M16 4v16"/>`),
-        makeBtn("tools", "Tools", `<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>`, () => void openToolsDialog()),
+        makeLink("home", "Waxa · 首页与灵感创作", "/waxa", FROG_ICONS.logo, "is-logo"),
+        makeBtn("create", "Create · AI 创作对话", FROG_ICONS.create, () => openCreateDialog()),
+        makeLink("assets", "Assets · 资产管理", "/waxa/assets", FROG_ICONS.assets),
+        makeLink("studio", "Studio · 项目工作台", "/waxa/projects", FROG_ICONS.studio),
+        makeBtn("tools", "Tools · 工具箱", FROG_ICONS.tools, () => void openToolsDialog()),
     );
 
     bottom.append(
-        makeBtn(
-            "settings",
-            "Settings",
-            `<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>`,
-            () => {
-                if (typeof shellOptions.onSettings === "function") {
-                    shellOptions.onSettings();
-                } else {
-                    void openAiSettingsDialog();
-                }
-            },
-        ),
+        makeLink("settings", "Settings · 系统设置", "/waxa/settings", FROG_ICONS.settings),
     );
 
     rail.append(top, bottom);

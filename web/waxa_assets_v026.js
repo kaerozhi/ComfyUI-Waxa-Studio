@@ -5411,55 +5411,60 @@ async function openResults(options = {}) {
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
 
-    const header = element("header", "waxa-assets-header");
-    const heading = element("div", "waxa-assets-heading");
-    // Second line does double duty: it reads as a description until the library
-    // counts arrive, then becomes the counts. No extra row is spent on numbers.
-    const subtitle = element("p", "waxa-assets-subtitle", T.resultsHint);
-    const titleBar = element("div", "waxa-assets-titlebar");
-    const title = element("h2", "", T.resultsTitle);
-    const viewSep = element("span", "waxa-view-sep", "|");
-    viewSep.setAttribute("aria-hidden", "true");
-    const viewSelect = element("select", "waxa-view-select");
-    viewSelect.setAttribute("aria-label", T.resultsTitle);
-    for (const [val, label] of [
-        ["assets", T.viewAssets],
-        ["projects", T.viewProjects],
-    ]) {
-        const opt = element("option", "", label);
-        opt.value = val;
-        viewSelect.append(opt);
-    }
-    viewSelect.value = "assets";
-    titleBar.append(title, viewSep, viewSelect);
-    heading.append(
-        element("span", "waxa-assets-kicker", `Waxa · v${PLUGIN_VERSION}`),
-        titleBar,
-        subtitle,
-    );
-    const close = element("button", "waxa-assets-close", "×");
-    close.type = "button";
-    close.setAttribute("aria-label", T.close);
-    close.addEventListener("click", closeResults);
-    const headerActions = element("div", "waxa-assets-header-actions");
-    const settingsButton = element("button", "waxa-assets-close", "⚙");
-    settingsButton.type = "button";
-    settingsButton.title = T.settings;
-    settingsButton.setAttribute("aria-label", T.settings);
-    settingsButton.addEventListener("click", () => void openSettingsDialog());
-    headerActions.append(settingsButton);
-    if (standalone) {
-        // On its own page there is nothing to close back to.
-        if (!STANDALONE) headerActions.append(close);
+    const header = element("header", STANDALONE ? "waxa-apple-head is-compact" : "waxa-assets-header");
+    let subtitle = null;
+    if (STANDALONE) {
+        const titles = element("div", "waxa-apple-titles");
+        titles.append(
+            element("h1", "waxa-apple-h1", "Assets"),
+            element("p", "waxa-apple-sub", "资产管理"),
+        );
+        subtitle = element("p", "waxa-apple-stats", T.resultsHint);
+        titles.append(subtitle);
+        header.append(titles);
     } else {
+        const heading = element("div", "waxa-assets-heading");
+        subtitle = element("p", "waxa-assets-subtitle", T.resultsHint);
+        const titleBar = element("div", "waxa-assets-titlebar");
+        const title = element("h2", "", T.resultsTitle);
+        const viewSep = element("span", "waxa-view-sep", "|");
+        viewSep.setAttribute("aria-hidden", "true");
+        const viewSelect = element("select", "waxa-view-select");
+        viewSelect.setAttribute("aria-label", T.resultsTitle);
+        for (const [val, label] of [
+            ["assets", T.viewAssets],
+            ["projects", T.viewProjects],
+        ]) {
+            const opt = element("option", "", label);
+            opt.value = val;
+            viewSelect.append(opt);
+        }
+        viewSelect.value = "assets";
+        titleBar.append(title, viewSep, viewSelect);
+        heading.append(
+            element("span", "waxa-assets-kicker", `Waxa · v${PLUGIN_VERSION}`),
+            titleBar,
+            subtitle,
+        );
+        const close = element("button", "waxa-assets-close", "×");
+        close.type = "button";
+        close.setAttribute("aria-label", T.close);
+        close.addEventListener("click", closeResults);
+        const headerActions = element("div", "waxa-assets-header-actions");
+        const settingsButton = element("button", "waxa-assets-close", "⚙");
+        settingsButton.type = "button";
+        settingsButton.title = T.settings;
+        settingsButton.setAttribute("aria-label", T.settings);
+        settingsButton.addEventListener("click", () => void openSettingsDialog());
+        headerActions.append(settingsButton);
         const popout = element("button", "waxa-assets-close", "⤢");
         popout.type = "button";
         popout.title = T.popout;
         popout.setAttribute("aria-label", T.popout);
         popout.addEventListener("click", openStandaloneWindow);
         headerActions.append(popout, close);
+        header.append(heading, headerActions);
     }
-    header.append(heading, headerActions);
     if (new URLSearchParams(window.location.search).get("settings") === "1") {
         const cleanUrl = new URL(window.location.href);
         cleanUrl.searchParams.delete("settings");

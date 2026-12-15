@@ -1365,53 +1365,19 @@ function openAssetPicker({ kind = "all", title = T.pickerTitle, multiple = false
 
 function paintShell() {
     root.replaceChildren();
-    const isEmbed = new URLSearchParams(window.location.search).get("embed") === "1";
-    if (!isEmbed) {
-        const header = element("header", "waxa-prj-top");
-        const heading = element("div", "waxa-prj-heading");
-        const kicker = element("span", "waxa-prj-kicker", `Waxa · v${PLUGIN_VERSION}`);
-        const titleBar = element("div", "waxa-prj-titlebar");
-        const homeWrap = element("h2", "waxa-prj-h2");
-        const home = element("a", "waxa-prj-brand-link", T.title);
-        home.href = "#/";
-        home.addEventListener("click", (e) => {
-            e.preventDefault();
-            go(null);
-        });
-        homeWrap.append(home);
-        const sep = element("span", "waxa-view-sep", "|");
-        const viewSelect = element("select", "waxa-view-select");
-        for (const [val, label] of [
-            ["assets", T.viewAssets],
-            ["projects", T.viewProjects],
-        ]) {
-            const opt = element("option", "", label);
-            opt.value = val;
-            viewSelect.append(opt);
-        }
-        viewSelect.value = "projects";
-        viewSelect.addEventListener("change", () => {
-            if (viewSelect.value === "assets") {
-                window.location.href = "/waxa/assets";
-                return;
-            }
-        });
-        titleBar.append(homeWrap, sep, viewSelect);
-        const subtitle = element("p", "waxa-prj-subtitle", "基于 ComfyUI 资产库的项目空间与分镜时间轴");
-        heading.append(kicker, titleBar, subtitle);
-        const headerActions = element("div", "waxa-prj-header-actions");
-        const settingsBtn = element("button", "waxa-prj-settings-btn", "⚙");
-        settingsBtn.type = "button";
-        settingsBtn.title = "设置";
-        settingsBtn.setAttribute("aria-label", "设置");
-        settingsBtn.addEventListener("click", () => {
-            window.location.href = "/waxa/assets?settings=1";
-        });
-        headerActions.append(settingsBtn);
-        header.append(heading, headerActions);
-        root.append(header);
-    }
     root.append(element("main", "waxa-studio-main"));
+}
+
+function paintAppleHeader(host, title, subtitle, rightEl = null) {
+    const head = element("header", "waxa-apple-head");
+    const titles = element("div", "waxa-apple-titles");
+    titles.append(
+        element("h1", "waxa-apple-h1", title),
+        element("p", "waxa-apple-sub", subtitle),
+    );
+    head.append(titles);
+    if (rightEl) head.append(rightEl);
+    host.append(head);
 }
 
 function paint() {
@@ -1427,6 +1393,10 @@ function paint() {
         root.classList.remove("is-chrome-collapsed");
     }
     main.replaceChildren();
+    if (window.location.pathname.startsWith("/waxa/settings")) {
+        paintSettingsPage(main);
+        return;
+    }
     if (!state.project) {
         if (/^\/waxa\/?$/.test(window.location.pathname)) {
             paintUnifiedHome(main);
@@ -1464,7 +1434,308 @@ function attachChromeScroll(scrollEl) {
     }, { passive: true });
 }
 
+function paintSettingsPage(host) {
+    paintAppleHeader(host, "Settings", "系统配置、API 接入与媒体管理");
+    const page = element("div", "waxa-settings-page");
+    const urlTab = new URLSearchParams(window.location.search).get("tab");
+    let activeTab = ["appearance", "api", "folders", "publish"].includes(urlTab) ? urlTab : "appearance";
+
+    const tabsBar = element("div", "waxa-settings-tabs");
+    const body = element("div", "");
+    body.style.cssText = "display:flex;flex-direction:column;gap:14px;";
+
+    const tabDefs = [
+        ["appearance", "外观"],
+        ["api", "API"],
+        ["folders", "文件夹管理"],
+        ["publish", "发布"],
+    ];
+
+    const renderTabs = () => {
+        tabsBar.replaceChildren();
+        for (const [key, label] of tabDefs) {
+            const b = element("button", `waxa-settings-tab${activeTab === key ? " is-active" : ""}`, label);
+            b.type = "button";
+            b.addEventListener("click", () => {
+                activeTab = key;
+                const u = new URL(window.location.href);
+                u.searchParams.set("tab", key);
+                window.history.replaceState({}, "", u.toString());
+                renderTabs();
+                void renderTabBody();
+            });
+            tabsBar.append(b);
+        }
+    };
+
+    const renderTabBody = async () => {
+        body.replaceChildren();
+        if (activeTab === "appearance") {
+            const card = element("div", "waxa-settings-card");
+            card.append(element("h3", "", "主题与配色"));
+
+            const modeRow = element("div", "waxa-create-bar");
+            const curMode = window.localStorage.getItem("waxa_theme_mode") || "dark";
+            for (const [m, label] of [["dark", "深色 Dark"], ["light", "浅色 Light"], ["system", "跟随系统"]]) {
+                const btn = element("button", `waxa-create-pill${curMode === m ? " is-accent" : ""}`, label);
+                btn.type = "button";
+                btn.addEventListener("click", () => {
+                    window.localStorage.setItem("waxa_theme_mode", m);
+                    applyWaxaTheme();
+                    void renderTabBody();
+                });
+                modeRow.append(btn);
+            }
+            card.append(modeRow);
+
+            const colorRow = element("div", "waxa-create-bar");
+            const curAccent = window.localStorage.getItem("waxa_accent_color") || "#007aff";
+            for (const [hex, name] of [
+                ["#007aff", "Apple Blue"],
+                ["#f34718", "榴花红"],
+                ["#34c759", "蛙夏绿"],
+                ["#af52de", "紫罗兰"],
+                ["#ff9500", "琥珀橙"],
+            ]) {
+                const btn = element("button", `waxa-create-pill${curAccent.toLowerCase() === hex ? " is-accent" : ""}`, name);
+                btn.type = "button";
+                const dot = document.createElement("span");
+                dot.style.cssText = `width:10px;height:10px;border-radius:50%;background:${hex};display:inline-block;`;
+                btn.prepend(dot);
+                btn.addEventListener("click", () => {
+                    window.localStorage.setItem("waxa_accent_color", hex);
+                    applyWaxaTheme();
+                    void renderTabBody();
+                });
+                colorRow.append(btn);
+            }
+            const picker = document.createElement("input");
+            picker.type = "color";
+            picker.value = curAccent;
+            picker.title = "自定义主题色";
+            picker.addEventListener("change", () => {
+                window.localStorage.setItem("waxa_accent_color", picker.value);
+                applyWaxaTheme();
+                void renderTabBody();
+            });
+            colorRow.append(picker);
+            card.append(colorRow);
+
+            const pageRow = element("div", "waxa-create-bar");
+            pageRow.append(element("span", "waxa-studio-genmeta-empty", "资产视图每页数量："));
+            const curPS = Number(window.localStorage.getItem("waxa.assets.pageSize") || 100);
+            for (const n of [50, 100, 200]) {
+                const btn = element("button", `waxa-create-pill${curPS === n ? " is-accent" : ""}`, `${n} 条`);
+                btn.type = "button";
+                btn.addEventListener("click", () => {
+                    window.localStorage.setItem("waxa.assets.pageSize", String(n));
+                    void renderTabBody();
+                });
+                pageRow.append(btn);
+            }
+            card.append(pageRow);
+            body.append(card);
+        } else if (activeTab === "api") {
+            const card = element("div", "waxa-settings-card");
+            card.append(element("h3", "", "AI 大模型接口（OpenAI 兼容）"));
+            let cur = {};
+            try { cur = await call("/waxa/ai/settings"); } catch {}
+            const presets = cur.presets || {};
+
+            const pSel = document.createElement("select");
+            pSel.className = "waxa-ai-input";
+            for (const [k, v] of Object.entries(presets)) {
+                const opt = document.createElement("option");
+                opt.value = k;
+                opt.textContent = v.label || k;
+                pSel.append(opt);
+            }
+            pSel.value = cur.provider || "openai";
+
+            const baseInp = element("input", "waxa-ai-input");
+            baseInp.value = cur.base_url || "";
+            const modelInp = element("input", "waxa-ai-input");
+            modelInp.value = cur.model || "";
+            const keyInp = element("input", "waxa-ai-input");
+            keyInp.type = "password";
+            keyInp.placeholder = cur.has_key ? `已保存（${cur.key_hint}），留空保持不变` : "sk-...";
+
+            pSel.addEventListener("change", () => {
+                const p = presets[pSel.value];
+                if (p?.base_url) baseInp.value = p.base_url;
+                if (p?.model) modelInp.value = p.model;
+            });
+
+            const f1 = element("div", "waxa-ai-field"); f1.append(element("label", "", "服务商预设"), pSel);
+            const f2 = element("div", "waxa-ai-field"); f2.append(element("label", "", "Base URL"), baseInp);
+            const f3 = element("div", "waxa-ai-field"); f3.append(element("label", "", "Model"), modelInp);
+            const f4 = element("div", "waxa-ai-field"); f4.append(element("label", "", "API Key"), keyInp);
+            const status = element("div", "waxa-studio-genmeta-empty", "");
+
+            const row = element("div", "waxa-create-bar");
+            const saveBtn = element("button", "waxa-shell-btn is-primary", "保存 AI 设置");
+            saveBtn.type = "button";
+            const testBtn = element("button", "waxa-shell-btn", "保存并测试连通性");
+            testBtn.type = "button";
+            const doSave = async () => {
+                const payload = { provider: pSel.value, base_url: baseInp.value.trim(), model: modelInp.value.trim() };
+                if (keyInp.value.trim()) payload.api_key = keyInp.value.trim();
+                return await call("/waxa/ai/settings", { json: payload });
+            };
+            saveBtn.addEventListener("click", async () => {
+                const r = await doSave();
+                status.textContent = r?.ok ? "已保存。" : "保存失败。";
+            });
+            testBtn.addEventListener("click", async () => {
+                status.textContent = "测试中…";
+                await doSave();
+                const r = await call("/waxa/ai/test", { json: {} });
+                status.textContent = r?.ok ? `连通成功（${r.model}）：${r.reply}` : (r?.message || "测试失败");
+            });
+            row.append(saveBtn, testBtn);
+            card.append(f1, f2, f3, f4, row, status);
+            body.append(card);
+
+            const provCard = element("div", "waxa-settings-card");
+            provCard.append(element("h3", "", "生产后端与 MCP"));
+            try {
+                const pr = await call("/waxa/providers");
+                for (const p of pr?.providers || []) {
+                    provCard.append(element("div", "waxa-studio-genmeta-empty", `${p.name} · ${p.url || ""} · ${p.status || "ready"}`));
+                }
+            } catch {}
+            body.append(provCard);
+        } else if (activeTab === "folders") {
+            const card = element("div", "waxa-settings-card");
+            card.append(element("h3", "", "隐藏文件夹与过滤"));
+            let gen = { hidden_folders: [], output_only: false };
+            try { gen = await call("/waxa/settings/general"); } catch {}
+            const hiddenInp = element("input", "waxa-ai-input");
+            hiddenInp.value = (gen.hidden_folders || []).join(", ");
+            hiddenInp.placeholder = "例如：Examples, Civitai";
+            const outOnlyCb = document.createElement("input");
+            outOnlyCb.type = "checkbox";
+            outOnlyCb.checked = Boolean(gen.output_only);
+            const outLabel = element("label", "waxa-create-bar");
+            outLabel.append(outOnlyCb, element("span", "", "仅显示 Output 输出目录资产"));
+            const f1 = element("div", "waxa-ai-field");
+            f1.append(element("label", "", "隐藏文件夹（英文逗号分隔）"), hiddenInp);
+            const saveBtn = element("button", "waxa-shell-btn is-primary", "保存文件夹规则");
+            saveBtn.type = "button";
+            saveBtn.style.alignSelf = "flex-start";
+            const status = element("div", "waxa-studio-genmeta-empty", "");
+            saveBtn.addEventListener("click", async () => {
+                const folders = hiddenInp.value.split(",").map((s) => s.trim()).filter(Boolean);
+                await call("/waxa/settings/general", { json: { hidden_folders: folders, output_only: outOnlyCb.checked } });
+                status.textContent = "已保存文件夹过滤设置。";
+            });
+            card.append(f1, outLabel, saveBtn, status);
+            body.append(card);
+
+            const opsCard = element("div", "waxa-settings-card");
+            opsCard.append(element("h3", "", "扫描、重复记录与整理"));
+            const opsRow = element("div", "waxa-create-bar");
+            const opsStatus = element("div", "waxa-studio-genmeta-empty", "");
+            const scanBtn = element("button", "waxa-shell-btn", "立即扫描输出目录");
+            scanBtn.type = "button";
+            scanBtn.addEventListener("click", async () => {
+                opsStatus.textContent = "正在扫描…";
+                const r = await call("/waxa/assets/scan", { json: {} });
+                opsStatus.textContent = r?.ok ? "扫描已触发完成。" : "扫描失败。";
+            });
+            const dupBtn = element("button", "waxa-shell-btn", "检查重复记录");
+            dupBtn.type = "button";
+            dupBtn.addEventListener("click", async () => {
+                const r = await call("/waxa/assets/duplicates");
+                const count = (r?.groups || []).length;
+                opsStatus.textContent = count ? `发现 ${count} 组重复资产，可前往 Assets 设置中一键合并。` : "未发现重复资产记录。";
+            });
+            const batchBtn = element("button", "waxa-shell-btn", "查看可归组批次");
+            batchBtn.type = "button";
+            batchBtn.addEventListener("click", async () => {
+                const r = await call("/waxa/assets/batches?min=2");
+                opsStatus.textContent = `当前共有 ${(r?.groups || []).length} 个可归组生成批次。`;
+            });
+            opsRow.append(scanBtn, dupBtn, batchBtn);
+            opsCard.append(opsRow, opsStatus);
+            body.append(opsCard);
+        } else if (activeTab === "publish") {
+            const civCard = element("div", "waxa-settings-card");
+            civCard.append(element("h3", "", "CivitAI 发布配置"));
+            let civ = {};
+            try { civ = await call("/waxa/civitai/settings"); } catch {}
+            const keyInp = element("input", "waxa-ai-input");
+            keyInp.type = "password";
+            keyInp.placeholder = civ.has_key ? `已保存（${civ.key_hint || "****"}），留空保持不变` : "输入 CivitAI API Token";
+            const proxyInp = element("input", "waxa-ai-input");
+            proxyInp.value = civ.proxy || "";
+            proxyInp.placeholder = "可选代理，如 http://127.0.0.1:7890";
+            const tagsInp = element("input", "waxa-ai-input");
+            tagsInp.value = (civ.default_tags || []).join(", ");
+            const f1 = element("div", "waxa-ai-field"); f1.append(element("label", "", "API Token"), keyInp);
+            const f2 = element("div", "waxa-ai-field"); f2.append(element("label", "", "代理地址"), proxyInp);
+            const f3 = element("div", "waxa-ai-field"); f3.append(element("label", "", "默认标签（逗号分隔）"), tagsInp);
+            const civStatus = element("div", "waxa-studio-genmeta-empty", "");
+            const civRow = element("div", "waxa-create-bar");
+            const civSave = element("button", "waxa-shell-btn is-primary", "保存 CivitAI");
+            civSave.type = "button";
+            const civTest = element("button", "waxa-shell-btn", "验证账号");
+            civTest.type = "button";
+            civSave.addEventListener("click", async () => {
+                const payload = { proxy: proxyInp.value.trim(), default_tags: tagsInp.value.split(",").map((s) => s.trim()).filter(Boolean) };
+                if (keyInp.value.trim()) payload.api_key = keyInp.value.trim();
+                await call("/waxa/civitai/settings", { json: payload });
+                civStatus.textContent = "CivitAI 配置已保存。";
+            });
+            civTest.addEventListener("click", async () => {
+                civStatus.textContent = "验证中…";
+                const r = await call("/waxa/civitai/whoami", { json: {} });
+                civStatus.textContent = r?.ok ? `已连接：${r.username || "OK"}` : (r?.error || "验证失败");
+            });
+            civRow.append(civSave, civTest);
+            civCard.append(f1, f2, f3, civRow, civStatus);
+            body.append(civCard);
+
+            const picCard = element("div", "waxa-settings-card");
+            picCard.append(element("h3", "", "PicList 图床配置"));
+            let pub = {};
+            try { pub = await call("/waxa/publish/settings"); } catch {}
+            const pic = pub.piclist || {};
+            const picUrl = element("input", "waxa-ai-input");
+            picUrl.value = pic.endpoint || "http://127.0.0.1:36677/upload";
+            const picEn = document.createElement("input");
+            picEn.type = "checkbox";
+            picEn.checked = Boolean(pic.enabled);
+            const picLabel = element("label", "waxa-create-bar");
+            picLabel.append(picEn, element("span", "", "启用 PicList 图床上传"));
+            const picStatus = element("div", "waxa-studio-genmeta-empty", "");
+            const picRow = element("div", "waxa-create-bar");
+            const picSave = element("button", "waxa-shell-btn is-primary", "保存 PicList");
+            picSave.type = "button";
+            const picTest = element("button", "waxa-shell-btn", "测试心跳");
+            picTest.type = "button";
+            picSave.addEventListener("click", async () => {
+                await call("/waxa/publish/settings", { json: { piclist: { enabled: picEn.checked, endpoint: picUrl.value.trim() } } });
+                picStatus.textContent = "PicList 配置已保存。";
+            });
+            picTest.addEventListener("click", async () => {
+                const r = await call("/waxa/publish/piclist/heartbeat", { json: { endpoint: picUrl.value.trim() } });
+                picStatus.textContent = r?.ok ? "PicList 心跳正常。" : "无法连接 PicList。";
+            });
+            picRow.append(picSave, picTest);
+            picCard.append(picLabel, picUrl, picRow, picStatus);
+            body.append(picCard);
+        }
+    };
+
+    renderTabs();
+    void renderTabBody();
+    page.append(tabsBar, body);
+    host.append(page);
+}
+
 function paintUnifiedHome(host) {
+    paintAppleHeader(host, "Waxa", "灵感创作与近期工作台");
     const wrap = element("div", "waxa-studio-home-container");
 
     // 1. 灵感创作（无门槛直接输入，无需先建项目）
@@ -1639,8 +1910,6 @@ function paintUnifiedHome(host) {
 }
 
 function paintProjectList(host) {
-    const bar = element("div", "waxa-studio-subbar");
-    bar.append(element("h2", "waxa-studio-h2", "项目空间"));
     const newBtn = element("button", "waxa-studio-btn is-primary", T.newProject);
     newBtn.type = "button";
     newBtn.addEventListener("click", async () => {
@@ -1649,8 +1918,7 @@ function paintProjectList(host) {
         const created = await call("/waxa/projects/create", { json: { title: title.trim() || "未命名短片" } });
         go(created.id);
     });
-    bar.append(newBtn);
-    host.append(bar);
+    paintAppleHeader(host, "Studio", "项目空间与分镜时间轴", newBtn);
 
     if (!state.projects.length) {
         const empty = element("div", "waxa-studio-empty-box");

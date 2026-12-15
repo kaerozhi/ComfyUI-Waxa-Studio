@@ -443,6 +443,7 @@ def create_standalone_app() -> web.Application:
 
     prefix = projects.ROUTE_PREFIX
     app.router.add_get("/waxa", projects.projects_page)
+    app.router.add_get("/waxa/settings", projects.projects_page)
     app.router.add_get("/waxa/inspirations", projects.inspirations_list)
     app.router.add_post("/waxa/inspirations", projects.inspirations_create)
     app.router.add_post("/waxa/inspirations/delete", projects.inspirations_delete)

@@ -841,6 +841,7 @@ def register_routes() -> None:
     if routes is None:
         return
     routes.get("/waxa")(projects_page)
+    routes.get("/waxa/settings")(projects_page)
     routes.get(ROUTE_PREFIX)(projects_page)
     routes.get("/waxa/inspirations")(inspirations_list)
     routes.post("/waxa/inspirations")(inspirations_create)

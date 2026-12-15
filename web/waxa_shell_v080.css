@@ -1,11 +1,11 @@
-/* Shared Pinterest-style left navigation rail, Create dialog, and Tools drawer (v0.8.0) */
+/* Shared Pinterest-style left navigation rail (pure frog-themed icons), Apple headers, Create & Tools (v0.8.0) */
 :root {
-    --waxa-rail-w: 68px;
+    --waxa-rail-w: 72px;
     --waxa-rail-bg: #f5f5f7;
     --waxa-rail-border: rgba(0, 0, 0, 0.08);
-    --waxa-rail-text: #6e6e73;
-    --waxa-rail-text-active: #1d1d1f;
-    --waxa-rail-hover: rgba(0, 0, 0, 0.06);
+    --waxa-rail-icon: #1d1d1f;
+    --waxa-rail-hover: rgba(0, 0, 0, 0.07);
+    --waxa-rail-active-bg: rgba(0, 0, 0, 0.1);
     --waxa-modal-bg: #ffffff;
     --waxa-modal-border: rgba(0, 0, 0, 0.1);
     --waxa-modal-surface: #f5f5f7;
@@ -16,9 +16,9 @@
 :root[data-waxa-theme="dark"] {
     --waxa-rail-bg: #141416;
     --waxa-rail-border: rgba(255, 255, 255, 0.08);
-    --waxa-rail-text: rgba(255, 255, 255, 0.56);
-    --waxa-rail-text-active: #f5f5f7;
-    --waxa-rail-hover: rgba(255, 255, 255, 0.08);
+    --waxa-rail-icon: #f5f5f7;
+    --waxa-rail-hover: rgba(255, 255, 255, 0.09);
+    --waxa-rail-active-bg: rgba(255, 255, 255, 0.14);
     --waxa-modal-bg: #1c1c1e;
     --waxa-modal-border: rgba(255, 255, 255, 0.12);
     --waxa-modal-surface: #262629;
@@ -31,19 +31,25 @@ body.waxa-has-rail {
     box-sizing: border-box;
 }
 
+/* Keep /waxa/assets standalone modal clear of the fixed left rail */
+body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
+    left: var(--waxa-rail-w) !important;
+    width: calc(100% - var(--waxa-rail-w)) !important;
+}
+
 .waxa-rail {
     position: fixed;
     top: 0;
     left: 0;
     bottom: 0;
     width: var(--waxa-rail-w);
-    z-index: 9000;
+    z-index: 100050;
     background: var(--waxa-rail-bg);
     border-right: 1px solid var(--waxa-rail-border);
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 14px 6px;
+    padding: 20px 8px;
     box-sizing: border-box;
     user-select: none;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
@@ -53,7 +59,7 @@ body.waxa-has-rail {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 16px;
     width: 100%;
 }
 
@@ -62,60 +68,97 @@ body.waxa-has-rail {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 14px;
     width: 100%;
 }
 
 .waxa-rail-item {
-    width: 54px;
-    min-height: 52px;
-    padding: 6px 2px;
-    border-radius: 12px;
+    width: 48px;
+    height: 48px;
+    border-radius: 16px;
     border: none;
     background: transparent;
-    color: var(--waxa-rail-text);
+    color: var(--waxa-rail-icon);
     display: flex;
-    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 4px;
     cursor: pointer;
     text-decoration: none;
-    transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+    opacity: 0.78;
+    transition: background 0.16s ease, opacity 0.16s ease, transform 0.12s ease;
 }
 
 .waxa-rail-item:hover {
     background: var(--waxa-rail-hover);
-    color: var(--waxa-rail-text-active);
+    opacity: 1;
+    transform: scale(1.04);
 }
 
 .waxa-rail-item.is-active {
-    background: rgba(0, 122, 255, 0.12);
-    color: var(--waxa-accent, #007aff);
+    background: var(--waxa-rail-active-bg);
+    opacity: 1;
 }
 
-.waxa-rail-item.is-create {
-    color: var(--waxa-accent, #007aff);
+.waxa-rail-item.is-logo {
+    opacity: 1;
+    color: #34c759;
 }
 
 .waxa-rail-item svg {
-    width: 20px;
-    height: 20px;
+    width: 28px;
+    height: 28px;
     flex: none;
 }
 
-.waxa-rail-label {
-    font-size: 10.5px;
+/* Apple-style page title block */
+.waxa-apple-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 26px 28px 14px;
+    box-sizing: border-box;
+}
+
+.waxa-apple-head.is-compact {
+    padding: 20px 24px 10px;
+}
+
+.waxa-apple-titles {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.waxa-apple-h1 {
+    margin: 0;
+    font-size: 32px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.12;
+    color: var(--waxa-modal-text);
+}
+
+.waxa-apple-sub {
+    margin: 0;
+    font-size: 14px;
     font-weight: 500;
-    line-height: 1.1;
-    letter-spacing: 0.01em;
+    color: var(--waxa-modal-muted);
+    line-height: 1.35;
+}
+
+.waxa-apple-stats {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--waxa-modal-muted);
+    opacity: 0.88;
 }
 
 /* Modal / Popover for Create & Tools */
 .waxa-shell-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 10000;
+    z-index: 100100;
     background: rgba(0, 0, 0, 0.56);
     backdrop-filter: blur(6px);
     display: flex;
@@ -345,8 +388,66 @@ body.waxa-has-rail {
     border-color: var(--waxa-accent, #007aff);
 }
 
+/* Dedicated /waxa/settings page layout */
+.waxa-settings-page {
+    max-width: 920px;
+    margin: 0 auto;
+    padding: 0 28px 60px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.waxa-settings-tabs {
+    display: flex;
+    gap: 8px;
+    border-bottom: 1px solid var(--waxa-modal-border);
+    padding-bottom: 10px;
+    flex-wrap: wrap;
+}
+
+.waxa-settings-tab {
+    padding: 7px 16px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--waxa-modal-muted);
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.waxa-settings-tab:hover {
+    color: var(--waxa-modal-text);
+    background: var(--waxa-rail-hover);
+}
+
+.waxa-settings-tab.is-active {
+    background: var(--waxa-accent, #007aff);
+    color: #ffffff;
+}
+
+.waxa-settings-card {
+    padding: 18px 20px;
+    border-radius: 14px;
+    border: 1px solid var(--waxa-modal-border);
+    background: var(--waxa-modal-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.waxa-settings-card h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+
 @media (max-width: 720px) {
-    :root { --waxa-rail-w: 56px; }
-    .waxa-rail-item { width: 46px; min-height: 46px; }
-    .waxa-rail-label { font-size: 9.5px; }
+    :root { --waxa-rail-w: 58px; }
+    .waxa-rail-item { width: 42px; height: 42px; }
+    .waxa-rail-item svg { width: 24px; height: 24px; }
+    .waxa-apple-head { padding: 18px 16px 10px; }
+    .waxa-apple-h1 { font-size: 26px; }
+    .waxa-settings-page { padding: 0 16px 40px; }
 }
