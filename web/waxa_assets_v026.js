@@ -5413,23 +5413,24 @@ async function openResults(options = {}) {
 
     const header = element("header", STANDALONE ? "waxa-apple-head is-compact" : "waxa-assets-header");
     let subtitle = null;
+    let viewSelect = null;
+    let title = null;
     if (STANDALONE) {
         const titles = element("div", "waxa-apple-titles");
-        titles.append(
-            element("h1", "waxa-apple-h1", "Assets"),
-            element("p", "waxa-apple-sub", "资产管理"),
-        );
+        const titleRow = element("div", "waxa-apple-title-row");
+        title = element("h1", "waxa-apple-h1", "Assets");
+        titleRow.append(title, element("span", "waxa-apple-sub", "资产管理"));
         subtitle = element("p", "waxa-apple-stats", T.resultsHint);
-        titles.append(subtitle);
+        titles.append(titleRow, subtitle);
         header.append(titles);
     } else {
         const heading = element("div", "waxa-assets-heading");
         subtitle = element("p", "waxa-assets-subtitle", T.resultsHint);
         const titleBar = element("div", "waxa-assets-titlebar");
-        const title = element("h2", "", T.resultsTitle);
+        title = element("h2", "", T.resultsTitle);
         const viewSep = element("span", "waxa-view-sep", "|");
         viewSep.setAttribute("aria-hidden", "true");
-        const viewSelect = element("select", "waxa-view-select");
+        viewSelect = element("select", "waxa-view-select");
         viewSelect.setAttribute("aria-label", T.resultsTitle);
         for (const [val, label] of [
             ["assets", T.viewAssets],
@@ -6035,7 +6036,7 @@ async function openResults(options = {}) {
                 return;
             }
             activeView = "projects";
-            viewSelect.value = "projects";
+            if (viewSelect) viewSelect.value = "projects";
             toolbar.hidden = true;
             batchBar.hidden = true;
             status.hidden = true;
@@ -6055,7 +6056,7 @@ async function openResults(options = {}) {
             return;
         }
         activeView = "assets";
-        viewSelect.value = "assets";
+        if (viewSelect) viewSelect.value = "assets";
         if (projectFrame) projectFrame.hidden = true;
         toolbar.hidden = false;
         browse.hidden = false;
@@ -6064,7 +6065,7 @@ async function openResults(options = {}) {
         if (current.selected.size > 0) batchBar.hidden = false;
         scheduleMasonry(current);
     };
-    viewSelect.addEventListener("change", () => switchView(viewSelect.value));
+    if (viewSelect) viewSelect.addEventListener("change", () => switchView(viewSelect.value));
 
     modal.append(header, toolbar, batchBar, status, browse, footer);
     backdrop.append(modal);
