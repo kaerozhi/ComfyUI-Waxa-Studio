@@ -706,7 +706,7 @@ async def inspirations_list(request: web.Request) -> web.Response:
 
 
 async def inspirations_create(request: web.Request) -> web.Response:
-    payload = await _json_body(request)
+    payload = await _common().read_json_dict(request)
     if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
     prompt = str(payload.get("prompt") or "").strip()
@@ -720,7 +720,7 @@ async def inspirations_create(request: web.Request) -> web.Response:
 
 
 async def inspirations_delete(request: web.Request) -> web.Response:
-    payload = await _json_body(request)
+    payload = await _common().read_json_dict(request)
     if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
     iid = str(payload.get("id") or "").strip()
@@ -729,7 +729,7 @@ async def inspirations_delete(request: web.Request) -> web.Response:
 
 
 async def inspirations_promote(request: web.Request) -> web.Response:
-    payload = await _json_body(request)
+    payload = await _common().read_json_dict(request)
     if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
     iid = str(payload.get("id") or "").strip()
@@ -743,7 +743,7 @@ async def inspirations_promote(request: web.Request) -> web.Response:
 
 
 async def create_interpret(request: web.Request) -> web.Response:
-    payload = await _json_body(request)
+    payload = await _common().read_json_dict(request)
     if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
     prompt = str(payload.get("prompt") or "").strip()
