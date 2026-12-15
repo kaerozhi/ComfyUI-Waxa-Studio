@@ -899,14 +899,43 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
 
   const root = document.createElement("div");
   root.style.cssText =
-    "display:flex;flex-direction:column;gap:8px;padding:6px 4px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#e5e7eb;box-sizing:border-box;width:100%;max-height:360px;overflow-y:auto;";
+    "display:flex;flex-direction:column;gap:8px;padding:8px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#e5e7eb;box-sizing:border-box;width:100%;max-height:540px;overflow-y:auto;background:#18181b;border-radius:8px;border:1px solid #2e2e36;";
 
-  const statusLine = document.createElement("div");
-  statusLine.style.cssText = "font-size:11px;color:#9ca3af;display:flex;justify-content:space-between;align-items:center;";
-  root.appendChild(statusLine);
+  let cardScale = 100;
+  const topBar = document.createElement("div");
+  topBar.style.cssText =
+    "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:#222228;border-radius:6px;border:1px solid #32323c;";
+
+  const statusLine = document.createElement("span");
+  statusLine.style.cssText = "font-size:11.5px;color:#9ca3af;";
+
+  const topBtns = document.createElement("div");
+  topBtns.style.cssText = "display:flex;align-items:center;gap:6px;";
+
+  const mkMiniBtn = (txt, title, danger = false) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = txt;
+    if (title) b.title = title;
+    b.style.cssText =
+      `border:1px solid ${danger ? "#7f1d1d" : "#3f3f46"};background:${danger ? "rgba(127,29,29,0.25)" : "#27272e"};` +
+      `color:${danger ? "#fca5a5" : "#e5e7eb"};border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer;`;
+    return b;
+  };
+  const refreshBtn = mkMiniBtn("↻ 刷新", "刷新项目资产列表");
+  const zoomOutBtn = mkMiniBtn("－", "缩小卡片");
+  const zoomLbl = document.createElement("span");
+  zoomLbl.style.cssText = "font-size:11px;color:#cbd5e1;min-width:34px;text-align:center;";
+  zoomLbl.textContent = "100%";
+  const zoomInBtn = mkMiniBtn("＋", "放大卡片");
+  const clearBtn = mkMiniBtn("全部取消", "取消全部已激活资产", true);
+
+  topBtns.append(refreshBtn, zoomOutBtn, zoomLbl, zoomInBtn, clearBtn);
+  topBar.append(statusLine, topBtns);
+  root.appendChild(topBar);
 
   const catsWrap = document.createElement("div");
-  catsWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;";
+  catsWrap.style.cssText = "display:flex;flex-direction:column;gap:8px;";
   root.appendChild(catsWrap);
 
   const effectiveProject = () => {
@@ -950,48 +979,113 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     renderPanel();
   };
 
+  const renderCard = (it, isOn, slotName, onToggle) => {
+    const minW = Math.round(126 * (cardScale / 100));
+    const thumbH = Math.round(86 * (cardScale / 100));
+    const card = document.createElement("div");
+    card.style.cssText =
+      `display:flex;flex-direction:column;border-radius:6px;overflow:hidden;cursor:pointer;transition:border-color .15s,opacity .15s;` +
+      `border:1px solid ${isOn ? "#3b82f6" : "#34343d"};` +
+      `background:${isOn ? "#1f2937" : "#202026"};` +
+      `opacity:${isOn ? "1" : "0.72"};min-width:${minW}px;`;
+
+    const thumbBox = document.createElement("div");
+    thumbBox.style.cssText =
+      `width:100%;height:${thumbH}px;background:#121216;display:flex;align-items:center;justify-content:center;overflow:hidden;position:relative;`;
+    const thumbUrl = it.media?.thumb_url || (it.media?.kind === "image" ? it.media?.url : "");
+    if (thumbUrl) {
+      const im = document.createElement("img");
+      im.src = thumbUrl;
+      im.loading = "lazy";
+      im.style.cssText = "width:100%;height:100%;object-fit:contain;";
+      thumbBox.appendChild(im);
+    } else {
+      const ph = document.createElement("span");
+      ph.style.cssText = "font-size:11px;color:#6b7280;";
+      ph.textContent = isAudio ? "AUDIO" : (isVideo ? "VIDEO" : "IMG");
+      thumbBox.appendChild(ph);
+    }
+    card.appendChild(thumbBox);
+
+    const body = document.createElement("div");
+    body.style.cssText = "padding:5px 6px;display:flex;flex-direction:column;gap:2px;";
+    const nm = document.createElement("div");
+    nm.style.cssText = "font-size:11.5px;font-weight:600;color:#f3f4f6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+    nm.textContent = it.name || it.id;
+    nm.title = it.name || it.id;
+    body.appendChild(nm);
+
+    const sub = document.createElement("div");
+    sub.style.cssText = `font-size:10.5px;color:${isOn ? "#60a5fa" : "#9ca3af"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
+    sub.textContent = isOn ? `→ ${slotName}` : "未激活 · 不占槽位";
+    body.appendChild(sub);
+    card.appendChild(body);
+
+    const actRow = document.createElement("div");
+    actRow.style.cssText = "padding:4px 6px 6px;border-top:1px solid #2e2e36;display:flex;gap:4px;";
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.textContent = isOn ? "⊘ 取消槽位" : "↩ 激活输出";
+    actBtn.style.cssText =
+      `width:100%;border:1px solid ${isOn ? "#475569" : "#3b82f6"};background:${isOn ? "#27272e" : "rgba(59,130,246,0.18)"};` +
+      `color:${isOn ? "#cbd5e1" : "#93c5fd"};border-radius:4px;padding:2px 4px;font-size:10.5px;cursor:pointer;`;
+    actBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onToggle();
+    });
+    actRow.appendChild(actBtn);
+    card.appendChild(actRow);
+
+    card.addEventListener("click", onToggle);
+    return card;
+  };
+
   const renderPanel = () => {
     catsWrap.innerHTML = "";
     const selSet = new Set(state.selected.map((s) => s.id));
     const slots = computeDesiredOutputs();
-    statusLine.textContent = `已激活 ${state.selected.length} 个资产 · ${slots.length} 个${outputType}输出槽位`;
+    statusLine.textContent = `素材 ${allItems.length} · 已激活 ${state.selected.length} · 占用 ${slots.length} 个${outputType}槽位`;
+
+    const minW = Math.round(126 * (cardScale / 100));
 
     for (const [catKey, catLabel] of CATEGORIES) {
       const items = allItems.filter((it) => (CATEGORIES.some(([k]) => k === it.type) ? it.type : CATEGORIES[CATEGORIES.length - 1][0]) === catKey);
       const box = document.createElement("div");
       box.style.cssText =
-        "border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 8px;background:rgba(255,255,255,0.03);transition:border-color .15s,background .15s;";
+        "border:1px solid #2e2e36;border-radius:8px;padding:8px;background:#1e1e24;transition:border-color .15s,background .15s;";
 
       box.addEventListener("dragover", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        box.style.borderColor = "#3b82f6";
+        box.style.borderColor = "#60a5fa";
         box.style.background = "rgba(59,130,246,0.10)";
       });
       box.addEventListener("dragleave", () => {
-        box.style.borderColor = "rgba(255,255,255,0.12)";
-        box.style.background = "rgba(255,255,255,0.03)";
+        box.style.borderColor = "#2e2e36";
+        box.style.background = "#1e1e24";
       });
       box.addEventListener("drop", (e) => {
         e.preventDefault();
         e.stopPropagation();
-        box.style.borderColor = "rgba(255,255,255,0.12)";
-        box.style.background = "rgba(255,255,255,0.03)";
+        box.style.borderColor = "#2e2e36";
+        box.style.background = "#1e1e24";
         if (e.dataTransfer?.files?.length) {
           void uploadFilesToCategory(e.dataTransfer.files, catKey);
         }
       });
 
       const head = document.createElement("div");
-      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;";
-      const activeInCat = items.filter((it) => selSet.has(it.id)).length;
+      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;";
+      const activeItems = items.filter((it) => selSet.has(it.id));
+      const inactiveItems = items.filter((it) => !selSet.has(it.id));
+
       const title = document.createElement("span");
-      title.style.cssText = "font-weight:600;color:#f3f4f6;";
-      title.textContent = `${catLabel} (${activeInCat}/${items.length})`;
+      title.style.cssText = "font-weight:600;color:#f3f4f6;font-size:12px;";
+      title.textContent = `${catLabel}  (${activeItems.length}/${items.length})`;
       head.appendChild(title);
 
       const rightCtrl = document.createElement("div");
-      rightCtrl.style.cssText = "display:flex;align-items:center;gap:6px;";
+      rightCtrl.style.cssText = "display:flex;align-items:center;gap:8px;";
       if (!isAudio && !isVideo) {
         const mergeLbl = document.createElement("label");
         mergeLbl.style.cssText = "display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;cursor:pointer;";
@@ -1009,9 +1103,9 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
 
       const upBtn = document.createElement("button");
       upBtn.type = "button";
-      upBtn.textContent = "+ 拖入/上传";
+      upBtn.textContent = "+ 添加/拖入参考";
       upBtn.style.cssText =
-        "border:1px solid rgba(255,255,255,0.18);background:transparent;color:#d1d5db;border-radius:6px;padding:1px 6px;font-size:11px;cursor:pointer;";
+        "border:1px solid #3b82f6;background:rgba(29,78,216,0.35);color:#ffffff;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer;";
       const fileInp = document.createElement("input");
       fileInp.type = "file";
       fileInp.multiple = true;
@@ -1026,47 +1120,52 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
       head.appendChild(rightCtrl);
       box.appendChild(head);
 
-      const listEl = document.createElement("div");
-      listEl.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;";
       if (!items.length) {
         const empty = document.createElement("div");
-        empty.style.cssText = "font-size:11px;color:#6b7280;padding:2px 0;";
-        empty.textContent = "暂无资产（可直接拖入文件上传到项目）";
-        listEl.appendChild(empty);
+        empty.style.cssText = "font-size:11px;color:#6b7280;padding:8px;text-align:center;border:1px dashed #34343d;border-radius:6px;";
+        empty.textContent = "暂无资产 · 可直接拖放文件到此处同步上传至项目";
+        box.appendChild(empty);
       } else {
-        for (const it of items) {
+        const grid = document.createElement("div");
+        grid.style.cssText = `display:grid;grid-template-columns:repeat(auto-fill,minmax(${minW}px,1fr));gap:8px;`;
+        const isMergedCat = !isAudio && !isVideo && Boolean(state.merge_categories[catKey]);
+        for (const it of [...activeItems, ...inactiveItems]) {
           const isOn = selSet.has(it.id);
-          const chip = document.createElement("button");
-          chip.type = "button";
-          chip.style.cssText =
-            `display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border-radius:6px;font-size:11px;cursor:pointer;` +
-            `border:1px solid ${isOn ? "#3b82f6" : "rgba(255,255,255,0.15)"};` +
-            `background:${isOn ? "rgba(59,130,246,0.22)" : "rgba(255,255,255,0.04)"};` +
-            `color:${isOn ? "#ffffff" : "#d1d5db"};`;
-          const thumbUrl = it.media?.thumb_url || (it.media?.kind === "image" ? it.media?.url : "");
-          if (thumbUrl) {
-            const im = document.createElement("img");
-            im.src = thumbUrl;
-            im.style.cssText = "width:18px;height:18px;object-fit:cover;border-radius:3px;";
-            chip.appendChild(im);
-          }
-          chip.appendChild(document.createTextNode(it.name || it.id));
-          chip.addEventListener("click", () => {
-            if (selSet.has(it.id)) {
-              state.selected = state.selected.filter((s) => s.id !== it.id);
-            } else {
-              state.selected.push({ id: it.id, type: it.type, name: it.name });
-            }
-            saveState();
-            renderPanel();
-          });
-          listEl.appendChild(chip);
+          const slotLabel = isMergedCat ? `${catLabel}(拼合)` : `${catLabel}·${it.name || it.id}`;
+          grid.appendChild(
+            renderCard(it, isOn, slotLabel, () => {
+              if (selSet.has(it.id)) {
+                state.selected = state.selected.filter((s) => s.id !== it.id);
+              } else {
+                state.selected.push({ id: it.id, type: it.type, name: it.name });
+              }
+              saveState();
+              renderPanel();
+            })
+          );
         }
+        box.appendChild(grid);
       }
-      box.appendChild(listEl);
       catsWrap.appendChild(box);
     }
   };
+
+  refreshBtn.addEventListener("click", () => void refreshProjects());
+  zoomOutBtn.addEventListener("click", () => {
+    cardScale = Math.max(70, cardScale - 15);
+    zoomLbl.textContent = `${cardScale}%`;
+    renderPanel();
+  });
+  zoomInBtn.addEventListener("click", () => {
+    cardScale = Math.min(160, cardScale + 15);
+    zoomLbl.textContent = `${cardScale}%`;
+    renderPanel();
+  });
+  clearBtn.addEventListener("click", () => {
+    state.selected = [];
+    saveState();
+    renderPanel();
+  });
 
   node.addDOMWidget("waxa_ref_picker", "waxa_ref_picker", root, {
     getValue: () => selW.value,
