@@ -3165,7 +3165,7 @@ html, body {
 .waxa-studio-genmeta-chip {
     font-size: 11px;
     padding: 3px 8px;
-    border-radius: 999px;
+    border-radius: var(--waxa-radius-sm, 8px);
     background: rgba(255, 255, 255, 0.06);
     color: #d0d5dd;
     font-variant-numeric: tabular-nums;
@@ -4682,6 +4682,16 @@ html, body {
     color: #86868b;
 }
 
+.waxa-studio-genmeta-line {
+    color: #3a3a3c;
+}
+
+.waxa-studio-genmeta-prompt {
+    background: #ffffff;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    color: #1d1d1f;
+}
+
 .waxa-ep-card-foot {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -4808,6 +4818,16 @@ html, body {
 
 :root[data-waxa-theme="dark"] .waxa-studio-genmeta-empty {
     color: var(--waxa-text-muted);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-genmeta-line {
+    color: var(--waxa-text-soft);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-genmeta-prompt {
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--waxa-border);
+    color: var(--waxa-text);
 }
 
 :root[data-waxa-theme="dark"] .waxa-studio-empty-box {
