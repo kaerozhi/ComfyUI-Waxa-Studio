@@ -89,6 +89,22 @@ def output_dir() -> str:
         return out
 
 
+def user_dir() -> str:
+    override = os.environ.get("WAXA_USER_DIR")
+    if override:
+        path = os.path.abspath(override)
+        os.makedirs(path, exist_ok=True)
+        return path
+    try:
+        import folder_paths
+
+        return os.path.abspath(folder_paths.get_user_directory())
+    except Exception:  # noqa: BLE001
+        path = os.path.abspath(os.path.join(os.path.expanduser("~"), "WaxaStudio", "user"))
+        os.makedirs(path, exist_ok=True)
+        return path
+
+
 def unique_output_path(subdir: str, prefix: str, ext: str) -> tuple[str, str]:
     """Reserve a unique output file atomically via O_CREAT | O_EXCL."""
     out_dir = os.path.join(output_dir(), subdir)

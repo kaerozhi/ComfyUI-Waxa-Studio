@@ -62,15 +62,31 @@ _DUPE_TABLE = "waxa_dupe_ids"
 
 
 def _assets_db_path() -> str:
+    override = os.environ.get("WAXA_ASSETS_DB")
+    if override:
+        return os.path.abspath(override)
+    if os.environ.get("WAXA_USER_DIR"):
+        candidate = os.path.join(os.path.abspath(os.environ["WAXA_USER_DIR"]), "comfyui.db")
+        if os.path.exists(candidate):
+            return candidate
     from app.database.db import get_db_path
 
     return get_db_path()
 
 
 def _user_directory() -> str:
-    import folder_paths
+    if os.environ.get("WAXA_USER_DIR"):
+        return os.path.abspath(os.environ["WAXA_USER_DIR"])
+    try:
+        import folder_paths
 
-    return folder_paths.get_user_directory()
+        return folder_paths.get_user_directory()
+    except Exception:  # noqa: BLE001
+        try:
+            from . import waxa_common  # type: ignore
+        except ImportError:
+            import waxa_common  # type: ignore
+        return waxa_common.user_dir()
 
 
 def _index_path() -> str:
@@ -96,13 +112,20 @@ def _index_ready() -> bool:
 
 def _root_prefixes() -> dict[str, str]:
     """Absolute prefixes for the three media roots, each with a trailing separator."""
-    import folder_paths
-
     def norm(value: str | None) -> str:
         if not value:
             return ""
         value = os.path.abspath(value)
         return value if value.endswith(os.sep) else value + os.sep
+
+    if os.environ.get("WAXA_OUTPUT_DIR"):
+        return {
+            "output": norm(os.environ["WAXA_OUTPUT_DIR"]),
+            "input": norm(os.environ.get("WAXA_INPUT_DIR")),
+            "temp": "",
+        }
+
+    import folder_paths
 
     return {
         "output": norm(folder_paths.get_output_directory()),
@@ -1282,6 +1305,12 @@ def _preview_url(asset_id: str, path: str, mime: str) -> str | None:
             return url
     except Exception:  # noqa: BLE001 - preview is optional
         pass
+    source, relative = _split_root(path)
+    if source in {"output", "input", "temp"} and relative:
+        from urllib.parse import quote
+
+        sub, _, fn = relative.rpartition("/")
+        return f"/view?filename={quote(fn)}&subfolder={quote(sub)}&type={source}"
     if mime.startswith(("image/", "video/", "audio/")) or path.lower().endswith(
         EXTENSION_GROUPS["image"] + EXTENSION_GROUPS["video"] + EXTENSION_GROUPS["audio"]
     ):

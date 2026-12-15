@@ -194,7 +194,20 @@ def create_standalone_app() -> web.Application:
         items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=1000)
         return web.json_response({"ok": True, "started": True, "scanned": len(items)}, headers={"Cache-Control": "no-store"})
 
+    import json
+    import sqlite3
+    import civitai_publish
+    import publish_targets
+
+    def _assets_db() -> str:
+        path = waxa_common.assets_db_path()
+        return path if path and os.path.isfile(path) else ""
+
     async def standalone_api_assets(request: web.Request) -> web.Response:
+        db_path = _assets_db()
+        if db_path:
+            payload = await asyncio.to_thread(assets_query._query_sync, {"limit": request.query.get("limit") or "50"})
+            return web.json_response(payload)
         try:
             limit = max(1, min(int(request.query.get("limit") or 50), 500))
         except ValueError:
@@ -203,9 +216,52 @@ def create_standalone_app() -> web.Application:
         assets = [_to_asset_item(it) for it in items]
         return web.json_response({"assets": assets, "total": len(assets), "has_more": False, "mode": "standalone"})
 
+    def _read_comfy_asset(db_path: str, asset_id: str) -> dict[str, Any] | None:
+        con = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=15, check_same_thread=False)
+        con.row_factory = sqlite3.Row
+        try:
+            row = con.execute(
+                "select a.id, a.name, a.mime_type, a.created_at, a.user_metadata, a.system_metadata, "
+                "ac.path, ac.size_bytes from assets a join asset_contents ac on ac.id = a.content_id where a.id = ?",
+                (asset_id,),
+            ).fetchone()
+            if not row:
+                return None
+            tags = [r[0] for r in con.execute("select tag_name from asset_tags where asset_id = ?", (asset_id,)).fetchall()]
+        finally:
+            con.close()
+        try:
+            user_meta = json.loads(row["user_metadata"] or "{}") or {}
+        except (TypeError, ValueError):
+            user_meta = {}
+        try:
+            sys_meta = json.loads(row["system_metadata"] or "{}") or {}
+        except (TypeError, ValueError):
+            sys_meta = {}
+        path = row["path"] or ""
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "mime_type": row["mime_type"],
+            "path": path,
+            "size": row["size_bytes"],
+            "created_at": row["created_at"],
+            "tags": tags,
+            "user_metadata": user_meta,
+            "system_metadata": sys_meta,
+            "preview_url": assets_query._preview_url(row["id"], path, row["mime_type"] or ""),
+        }
+
     async def standalone_api_asset_detail(request: web.Request) -> web.Response:
         asset_id = (request.match_info.get("id") or "").strip()
-        path = studio_db._resolve_asset_path(asset_id) if asset_id else ""
+        if not asset_id:
+            return web.json_response({"error": "id_required"}, status=400)
+        db_path = _assets_db()
+        if db_path:
+            item = await asyncio.to_thread(_read_comfy_asset, db_path, asset_id)
+            if item is not None:
+                return web.json_response(item)
+        path = studio_db._resolve_asset_path(asset_id)
         if not path or not os.path.isfile(path):
             return web.json_response({"error": "not_found"}, status=404)
         st = os.stat(path)
@@ -220,9 +276,97 @@ def create_standalone_app() -> web.Application:
             "preview_url": media_store.standalone_view_url(path),
         })
 
+    async def standalone_api_asset_put(request: web.Request) -> web.Response:
+        asset_id = (request.match_info.get("id") or "").strip()
+        db_path = _assets_db()
+        if not asset_id or not db_path:
+            return web.json_response({"error": "not_supported"}, status=400)
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json"}, status=400)
+        user_meta = payload.get("user_metadata")
+        if not isinstance(user_meta, dict):
+            return web.json_response({"error": "user_metadata_required"}, status=400)
+
+        def _write() -> bool:
+            con = sqlite3.connect(db_path, timeout=15)
+            try:
+                cur = con.execute(
+                    "update assets set user_metadata = ?, updated_at = datetime('now') where id = ?",
+                    (json.dumps(user_meta, ensure_ascii=False), asset_id),
+                )
+                con.commit()
+                return cur.rowcount > 0
+            finally:
+                con.close()
+
+        ok = await asyncio.to_thread(_write)
+        if not ok:
+            return web.json_response({"error": "not_found"}, status=404)
+        item = await asyncio.to_thread(_read_comfy_asset, db_path, asset_id)
+        return web.json_response(item or {"id": asset_id, "user_metadata": user_meta})
+
+    async def standalone_api_asset_tags_post(request: web.Request) -> web.Response:
+        asset_id = (request.match_info.get("id") or "").strip()
+        db_path = _assets_db()
+        if not asset_id or not db_path:
+            return web.json_response({"error": "not_supported"}, status=400)
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json"}, status=400)
+        tags = [str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]
+
+        def _add() -> None:
+            con = sqlite3.connect(db_path, timeout=15)
+            try:
+                for tag in tags:
+                    con.execute(
+                        "insert or ignore into asset_tags (asset_id, tag_name, origin, added_at) "
+                        "values (?, ?, 'manual', datetime('now'))",
+                        (asset_id, tag),
+                    )
+                con.commit()
+            finally:
+                con.close()
+
+        await asyncio.to_thread(_add)
+        return web.json_response({"ok": True, "added": tags})
+
+    async def standalone_api_asset_tags_delete(request: web.Request) -> web.Response:
+        asset_id = (request.match_info.get("id") or "").strip()
+        db_path = _assets_db()
+        if not asset_id or not db_path:
+            return web.json_response({"error": "not_supported"}, status=400)
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid_json"}, status=400)
+        tags = [str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]
+
+        def _del() -> None:
+            con = sqlite3.connect(db_path, timeout=15)
+            try:
+                for tag in tags:
+                    con.execute("delete from asset_tags where asset_id = ? and tag_name = ?", (asset_id, tag))
+                con.commit()
+            finally:
+                con.close()
+
+        await asyncio.to_thread(_del)
+        return web.json_response({"ok": True, "removed": tags, "protected": []})
+
     async def standalone_api_asset_content(request: web.Request) -> web.Response:
         asset_id = (request.match_info.get("id") or "").strip()
-        path = studio_db._resolve_asset_path(asset_id) if asset_id else ""
+        path = ""
+        db_path = _assets_db()
+        if asset_id and db_path:
+            item = await asyncio.to_thread(_read_comfy_asset, db_path, asset_id)
+            if item:
+                path = item.get("path") or ""
+        if not path and asset_id:
+            path = studio_db._resolve_asset_path(asset_id)
         if not path or not os.path.isfile(path):
             raise web.HTTPNotFound()
         return web.FileResponse(path)
@@ -246,22 +390,55 @@ def create_standalone_app() -> web.Application:
     app.router.add_get("/api/assets", standalone_api_assets)
     app.router.add_get("/api/assets/seed/status", standalone_api_seed_status)
     app.router.add_get("/api/assets/{id}", standalone_api_asset_detail)
+    app.router.add_put("/api/assets/{id}", standalone_api_asset_put)
+    app.router.add_post("/api/assets/{id}/tags", standalone_api_asset_tags_post)
+    app.router.add_delete("/api/assets/{id}/tags", standalone_api_asset_tags_delete)
     app.router.add_get("/api/assets/{id}/content", standalone_api_asset_content)
     app.router.add_get("/waxa/media/file", standalone_media_file)
     app.router.add_get("/waxa/media/thumb", thumbs.media_thumb)
     app.router.add_get("/waxa/assets", assets_query.assets_page)
     app.router.add_get("/waxa/assets/list", standalone_assets_list)
-    app.router.add_get("/waxa/assets/query", standalone_assets_query)
-    app.router.add_get("/waxa/assets/stats", standalone_assets_stats)
-    app.router.add_get("/waxa/assets/tags", standalone_assets_tags)
-    app.router.add_get("/waxa/assets/durations", standalone_assets_durations)
-    app.router.add_get("/waxa/assets/versions", standalone_assets_versions)
-    app.router.add_get("/waxa/assets/index/status", standalone_assets_index_status)
-    app.router.add_get("/waxa/assets/folders", standalone_assets_folders)
-    app.router.add_get("/waxa/assets/meta", standalone_assets_meta)
-    app.router.add_get("/waxa/assets/duplicates", standalone_assets_duplicates)
-    app.router.add_get("/waxa/assets/batches", standalone_assets_batches)
-    app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
+
+    if _assets_db():
+        app.router.add_get("/waxa/assets/query", assets_query.query_assets)
+        app.router.add_get("/waxa/assets/stats", assets_query.asset_stats)
+        app.router.add_post("/waxa/assets/index", assets_query.index_start)
+        app.router.add_get("/waxa/assets/index/status", assets_query.index_status)
+        app.router.add_get("/waxa/assets/meta", assets_query.asset_meta)
+        app.router.add_get("/waxa/assets/durations", assets_query.asset_durations)
+        app.router.add_get("/waxa/assets/tags", assets_query.asset_tags)
+        app.router.add_post("/waxa/assets/delete", assets_query.asset_delete)
+        app.router.add_post("/waxa/assets/move", assets_query.asset_move)
+        app.router.add_get("/waxa/assets/download", assets_query.asset_download)
+        app.router.add_get("/waxa/assets/versions", assets_query.asset_versions)
+        app.router.add_get("/waxa/assets/batches", assets_query.asset_batches)
+        app.router.add_get("/waxa/assets/duplicates", assets_query.asset_duplicates)
+        app.router.add_post("/waxa/assets/duplicates/merge", assets_query.asset_merge_duplicates)
+        app.router.add_get("/waxa/assets/folders", assets_query.asset_folders)
+        app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
+    else:
+        app.router.add_get("/waxa/assets/query", standalone_assets_query)
+        app.router.add_get("/waxa/assets/stats", standalone_assets_stats)
+        app.router.add_get("/waxa/assets/tags", standalone_assets_tags)
+        app.router.add_get("/waxa/assets/durations", standalone_assets_durations)
+        app.router.add_get("/waxa/assets/versions", standalone_assets_versions)
+        app.router.add_get("/waxa/assets/index/status", standalone_assets_index_status)
+        app.router.add_get("/waxa/assets/folders", standalone_assets_folders)
+        app.router.add_get("/waxa/assets/meta", standalone_assets_meta)
+        app.router.add_get("/waxa/assets/duplicates", standalone_assets_duplicates)
+        app.router.add_get("/waxa/assets/batches", standalone_assets_batches)
+        app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
+
+    app.router.add_get("/waxa/civitai/settings", civitai_publish.settings_get)
+    app.router.add_post("/waxa/civitai/settings", civitai_publish.settings_post)
+    app.router.add_post("/waxa/civitai/whoami", civitai_publish.whoami)
+    app.router.add_post("/waxa/civitai/publish", civitai_publish.publish)
+    app.router.add_get("/waxa/publish/settings", publish_targets.settings_get)
+    app.router.add_post("/waxa/publish/settings", publish_targets.settings_post)
+    app.router.add_get("/waxa/settings/general", publish_targets.general_settings_get)
+    app.router.add_post("/waxa/settings/general", publish_targets.general_settings_post)
+    app.router.add_post("/waxa/publish/piclist/heartbeat", publish_targets.piclist_heartbeat)
+    app.router.add_post("/waxa/publish/piclist/upload", publish_targets.piclist_upload)
     app.router.add_get("/waxa/providers", standalone_providers)
 
     prefix = projects.ROUTE_PREFIX
@@ -297,13 +474,28 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8199)
     parser.add_argument("--output-dir", default="", help="Root media directory to index and save outputs.")
     parser.add_argument("--db", default="", help="Path to waxa_studio.db SQLite file.")
+    parser.add_argument("--user-dir", default="", help="ComfyUI/Waxa user directory (holds comfyui.db, settings, flags).")
+    parser.add_argument("--assets-db", default="", help="Optional path to comfyui.db assets database.")
     parser.add_argument("--comfyui-url", default="http://127.0.0.1:8188", help="Optional ComfyUI backend URL.")
     args = parser.parse_args()
 
     if args.output_dir:
         os.environ["WAXA_OUTPUT_DIR"] = os.path.abspath(args.output_dir)
     if args.db:
-        os.environ["WAXA_STUDIO_DB"] = os.path.abspath(args.db)
+        db_abs = os.path.abspath(args.db)
+        os.environ["WAXA_STUDIO_DB"] = db_abs
+        if not args.user_dir:
+            p = Path(db_abs).resolve()
+            if p.parent.name == "comfyui-waxa-tools" and p.parent.parent.name == "default":
+                os.environ["WAXA_USER_DIR"] = str(p.parent.parent.parent)
+    if args.user_dir:
+        os.environ["WAXA_USER_DIR"] = os.path.abspath(args.user_dir)
+    if args.assets_db:
+        os.environ["WAXA_ASSETS_DB"] = os.path.abspath(args.assets_db)
+    elif os.environ.get("WAXA_USER_DIR") and not os.environ.get("WAXA_ASSETS_DB"):
+        candidate = os.path.join(os.environ["WAXA_USER_DIR"], "comfyui.db")
+        if os.path.isfile(candidate):
+            os.environ["WAXA_ASSETS_DB"] = candidate
     if args.comfyui_url:
         os.environ["WAXA_COMFYUI_URL"] = args.comfyui_url
 

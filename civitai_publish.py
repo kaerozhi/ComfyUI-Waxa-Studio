@@ -34,7 +34,10 @@ from urllib.parse import urlparse
 import aiohttp
 from aiohttp import web
 
-import folder_paths
+try:
+    import folder_paths  # type: ignore
+except ImportError:  # standalone mode
+    folder_paths = None  # type: ignore
 
 DEFAULT_MCP_URL = "https://mcp.civitai.com/mcp"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # upload_image's documented limit
@@ -89,8 +92,8 @@ def _settings_dir() -> str:
     updates of this pack.
     """
 
-    return os.path.join(folder_paths.get_user_directory(), "default",
-                        "comfyui-waxa-tools")
+    base = os.path.abspath(os.environ["WAXA_USER_DIR"]) if os.environ.get("WAXA_USER_DIR") else folder_paths.get_user_directory()
+    return os.path.join(base, "default", "comfyui-waxa-tools")
 
 
 def _settings_path() -> str:
@@ -746,17 +749,23 @@ def _resolve_asset_path(filename: str, subfolder: str, asset_type: str) -> str:
     if asset_type not in {"output", "input", "temp"}:
         raise CivitaiError("资产类型必须是 output、input 或 temp。",
                            code="bad_request", status=400)
-    base_dir = folder_paths.get_directory_by_type(asset_type)
-    if not base_dir:
-        raise CivitaiError(f"找不到 {asset_type} 目录。",
-                           code="bad_request", status=400)
+    if os.environ.get("WAXA_OUTPUT_DIR") and asset_type == "output":
+        base_dir = os.path.abspath(os.environ["WAXA_OUTPUT_DIR"])
+        path = os.path.abspath(os.path.join(base_dir, str(subfolder or ""), filename))
+        if os.path.commonpath([base_dir, path]) != base_dir:
+            raise CivitaiError("非法文件路径", code="bad_request", status=400)
+    else:
+        base_dir = folder_paths.get_directory_by_type(asset_type)
+        if not base_dir:
+            raise CivitaiError(f"找不到 {asset_type} 目录。",
+                               code="bad_request", status=400)
 
-    relative = os.path.join(str(subfolder or ""), filename)
-    try:
-        path = folder_paths.get_annotated_filepath(relative, default_dir=base_dir)
-    except ValueError as error:
-        raise CivitaiError(f"非法文件路径：{error}",
-                           code="bad_request", status=400) from error
+        relative = os.path.join(str(subfolder or ""), filename)
+        try:
+            path = folder_paths.get_annotated_filepath(relative, default_dir=base_dir)
+        except ValueError as error:
+            raise CivitaiError(f"非法文件路径：{error}",
+                               code="bad_request", status=400) from error
     if not os.path.isfile(path):
         raise CivitaiError(f"找不到文件：{filename}",
                            code="not_found", status=404)
