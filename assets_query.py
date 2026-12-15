@@ -767,41 +767,43 @@ def _build_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
 
     text = (query.get("q") or "").strip()
     if text:
-        pattern = f"%{_escape_like(text)}%"
+        tokens = [tok for tok in re.split(r"[\s,，+]+", text) if tok]
         field = (query.get("search_field") or "").lower()
-        if field == "tag":
-            where.append(
-                "exists (select 1 from asset_tags st "
-                "where st.asset_id = a.id and st.tag_name like ? escape '\\')"
-            )
-            params.append(pattern)
-        elif field == "name":
-            where.append("a.name like ? escape '\\'")
-            params.append(pattern)
-        else:
-            # One query, every field the manager knows about. Substring, not
-            # prefix: people remember a word from the middle of a filename.
-            # json_valid guards the whole search: one malformed metadata row
-            # would otherwise make every query raise.
-            where.append(
-                "("
-                "a.name like ? escape '\\' "
-                "or coalesce(case when json_valid(a.user_metadata) "
-                "then json_extract(a.user_metadata, '$.waxa_title') end, '') "
-                "like ? escape '\\' "
-                "or coalesce(case when json_valid(a.user_metadata) "
-                "then json_extract(a.user_metadata, '$.waxa_description') end, '') "
-                "like ? escape '\\' "
-                "or exists (select 1 from asset_tags st "
-                "where st.asset_id = a.id and st.tag_name like ? escape '\\' "
-                # System and bookkeeping tags are not vocabulary: without this,
-                # "out" matches every asset in the library as an output file.
-                "and lower(st.tag_name) not in "
-                "('input', 'output', 'temp', 'models', 'missing', 'preview') "
-                "and st.tag_name not like 'waxa:%')"
-                ")"
-            )
-            params.extend([pattern, pattern, pattern, pattern])
+        for tok in tokens:
+            pattern = f"%{_escape_like(tok)}%"
+            if field == "tag":
+                where.append(
+                    "exists (select 1 from asset_tags st "
+                    "where st.asset_id = a.id and st.tag_name like ? escape '\\')"
+                )
+                params.append(pattern)
+            elif field == "name":
+                where.append("a.name like ? escape '\\'")
+                params.append(pattern)
+            else:
+                # One query, every field the manager knows about. Substring, not
+                # prefix: people remember a word from the middle of a filename.
+                # json_valid guards the whole search: one malformed metadata row
+                # would otherwise make every query raise.
+                where.append(
+                    "("
+                    "a.name like ? escape '\\' "
+                    "or coalesce(case when json_valid(a.user_metadata) "
+                    "then json_extract(a.user_metadata, '$.waxa_title') end, '') "
+                    "like ? escape '\\' "
+                    "or coalesce(case when json_valid(a.user_metadata) "
+                    "then json_extract(a.user_metadata, '$.waxa_description') end, '') "
+                    "like ? escape '\\' "
+                    "or exists (select 1 from asset_tags st "
+                    "where st.asset_id = a.id and st.tag_name like ? escape '\\' "
+                    # System and bookkeeping tags are not vocabulary: without this,
+                    # "out" matches every asset in the library as an output file.
+                    "and lower(st.tag_name) not in "
+                    "('input', 'output', 'temp', 'models', 'missing', 'preview') "
+                    "and st.tag_name not like 'waxa:%')"
+                    ")"
+                )
+                params.extend([pattern, pattern, pattern, pattern])
 
     after = _day_bounds_ns(query.get("after"), end=False)
     if after is not None:

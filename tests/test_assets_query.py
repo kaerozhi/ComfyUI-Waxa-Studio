@@ -602,6 +602,14 @@ class VersionSetTests(unittest.TestCase):
         self.assertIn("waxa_version.main", sql)
         self.assertIn("is null", sql)
 
+    def test_multi_token_search_splits_whitespace_comma_and_plus(self):
+        for q in ("小吴 四视图", "小吴，四视图", "小吴,四视图", "小吴 + 四视图"):
+            where, params = assets_query._build_where({"q": q})
+            self.assertEqual(params.count("%小吴%"), 4)
+            self.assertEqual(params.count("%四视图%"), 4)
+            where_tag, params_tag = assets_query._build_where({"q": q, "search_field": "tag"})
+            self.assertEqual(params_tag[-2:], ["%小吴%", "%四视图%"])
+
 
 class BatchGroupTests(unittest.TestCase):
     """One Run, several images: same job id, same prefix, so one set."""
