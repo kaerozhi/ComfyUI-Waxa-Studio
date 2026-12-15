@@ -691,8 +691,13 @@ def _resolve_effective_project_name(db: Any, project_choice: str, project_overri
     return eff, eff if eff and eff != "<none>" else ""
 
 
+_MAX_REF_IMAGES = 9
+_MAX_REF_AUDIOS = 4
+_MAX_REF_VIDEOS = 2
+
+
 class WaxaLoadProjectAsset(io.ComfyNode):
-    """Load categorized project reference images (character/scene/prop/style) with dynamic output slots."""
+    """Load categorized project reference images (character/scene/prop/style) into fixed schema slots."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -703,7 +708,7 @@ class WaxaLoadProjectAsset(io.ComfyNode):
             category="Waxa Tools",
             description=(
                 "Load categorized project reference images (character/scene/prop/style), "
-                "with dynamic output slots, category stitching, megapixel resize, and drag-and-drop upload."
+                "with 9 ref_image slots, category stitching, megapixel resize, and drag-and-drop upload."
             ),
             search_aliases=["Load Project Asset", "Waxa Ref", "waxa load project asset"],
             inputs=[
@@ -713,6 +718,7 @@ class WaxaLoadProjectAsset(io.ComfyNode):
                 io.String.Input("project_override", optional=True, force_input=True),
             ],
             outputs=[
+                *[io.Image.Output(display_name=f"ref_image_{i}") for i in range(_MAX_REF_IMAGES)],
                 io.String.Output(display_name="project_name"),
             ],
         )
@@ -762,11 +768,12 @@ class WaxaLoadProjectAsset(io.ComfyNode):
                 for pil_img in loaded_pils:
                     out_tensors.append(_pil_to_tensor(_resize_to_megapixels(pil_img, target_px)))
 
-        return io.NodeOutput(*out_tensors, project_title)
+        padded = (out_tensors[:_MAX_REF_IMAGES] + [None] * _MAX_REF_IMAGES)[:_MAX_REF_IMAGES]
+        return io.NodeOutput(*padded, project_title)
 
 
 class WaxaLoadProjectAudio(io.ComfyNode):
-    """Load categorized project audio assets (voice_ref/dialogue/bgm/sfx) with dynamic output slots."""
+    """Load categorized project audio assets (voice_ref/dialogue/bgm/sfx) into fixed schema slots."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -777,7 +784,7 @@ class WaxaLoadProjectAudio(io.ComfyNode):
             category="Waxa Tools",
             description=(
                 "Load categorized audio assets (voice_ref, dialogue, BGM, SFX) from a Waxa Studio project "
-                "with dynamic output slots and drag-and-drop upload."
+                "with 4 ref_audio slots and drag-and-drop upload."
             ),
             search_aliases=["Load Project Audio", "Waxa Audio", "Waxa Voice Ref", "waxa load project audio"],
             inputs=[
@@ -786,6 +793,7 @@ class WaxaLoadProjectAudio(io.ComfyNode):
                 io.String.Input("project_override", optional=True, force_input=True),
             ],
             outputs=[
+                *[io.Audio.Output(display_name=f"ref_audio_{i}") for i in range(_MAX_REF_AUDIOS)],
                 io.String.Output(display_name="project_name"),
             ],
         )
@@ -817,11 +825,12 @@ class WaxaLoadProjectAudio(io.ComfyNode):
                 out_audios.append(loaded)
             else:
                 out_audios.append({"waveform": torch.zeros((1, 2, 44100), dtype=torch.float32), "sample_rate": 44100})
-        return io.NodeOutput(*out_audios, project_title)
+        padded = (out_audios[:_MAX_REF_AUDIOS] + [None] * _MAX_REF_AUDIOS)[:_MAX_REF_AUDIOS]
+        return io.NodeOutput(*padded, project_title)
 
 
 class WaxaLoadProjectVideo(io.ComfyNode):
-    """Load project video reference assets with dynamic output slots."""
+    """Load project video reference assets into fixed schema slots."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -831,7 +840,7 @@ class WaxaLoadProjectVideo(io.ComfyNode):
             display_name="Load Waxa Project Video",
             category="Waxa Tools",
             description=(
-                "Load video reference assets from a Waxa Studio project with dynamic output slots "
+                "Load video reference assets from a Waxa Studio project with 2 ref_video slots "
                 "and drag-and-drop upload."
             ),
             search_aliases=["Load Project Video", "Waxa Video Ref", "waxa load project video"],
@@ -841,6 +850,7 @@ class WaxaLoadProjectVideo(io.ComfyNode):
                 io.String.Input("project_override", optional=True, force_input=True),
             ],
             outputs=[
+                *[io.Video.Output(display_name=f"ref_video_{i}") for i in range(_MAX_REF_VIDEOS)],
                 io.String.Output(display_name="project_name"),
             ],
         )
@@ -870,7 +880,8 @@ class WaxaLoadProjectVideo(io.ComfyNode):
                     out_videos.append(InputImpl.VideoFromFile(path))
                 except Exception:  # noqa: BLE001
                     out_videos.append(path)
-        return io.NodeOutput(*out_videos, project_title)
+        padded = (out_videos[:_MAX_REF_VIDEOS] + [None] * _MAX_REF_VIDEOS)[:_MAX_REF_VIDEOS]
+        return io.NodeOutput(*padded, project_title)
 
 
 NODES = {

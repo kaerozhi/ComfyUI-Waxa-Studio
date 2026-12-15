@@ -878,9 +878,20 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     maxW.value = maxW.options.values[0];
   }
 
+  const maxSlots = isAudio ? 4 : (isVideo ? 2 : 9);
+  const slotPrefix = isAudio ? "ref_audio" : (isVideo ? "ref_video" : "ref_image");
+
   const syncOutputs = () => {
     const desired = computeDesiredOutputs();
-    const allSlots = [...desired, { name: "project_name", type: "STRING" }];
+    const allSlots = [];
+    for (let i = 0; i < maxSlots; i++) {
+      if (i < desired.length) {
+        allSlots.push({ name: desired[i].name, type: outputType });
+      } else {
+        allSlots.push({ name: `${slotPrefix}_${i} (空)`, type: outputType });
+      }
+    }
+    allSlots.push({ name: "project_name", type: "STRING" });
     if (!node.outputs) node.outputs = [];
     while (node.outputs.length > allSlots.length) {
       node.removeOutput(node.outputs.length - 1);
