@@ -3702,9 +3702,9 @@ function closeMoveDialog() {
  * what you want the first time and never again.
  */
 async function openProjectDialog(current) {
-    const chosen = selectedAssets(current).filter((asset) => asset.kind === "video");
+    const chosen = selectedAssets(current);
     if (!chosen.length) {
-        toast("info", T.projectTitle, T.projectOnlyVideo);
+        toast("info", T.projectTitle, T.emptySelection || "请先选择至少一个资产");
         return;
     }
     let list = [];
@@ -3751,17 +3751,43 @@ async function openProjectDialog(current) {
         option.value = item.id;
         projectSelect.append(option);
     }
+    const targetSelect = element("select", "waxa-assets-select");
+    for (const [val, lbl] of [
+        ["shot", "分镜时间轴"],
+        ["character", "项目资产 · 角色"],
+        ["scene", "项目资产 · 场景"],
+        ["prop", "项目资产 · 物品"],
+        ["style", "项目资产 · 风格·其他"],
+        ["bgm", "项目资产 · 音乐·BGM"],
+        ["sfx", "项目资产 · 音效"],
+        ["dialogue", "项目资产 · 台词"],
+        ["voice_ref", "项目资产 · 音色参考"],
+    ]) {
+        const opt = element("option", null, lbl);
+        opt.value = val;
+        targetSelect.append(opt);
+    }
+    const sceneLabel = element("p", "waxa-assets-move-label", T.projectTarget);
     const sceneSelect = element("select", "waxa-assets-select");
     sceneSelect.dataset.role = "waxa-scene";
+    const syncTargetVis = () => {
+        const isShot = targetSelect.value === "shot";
+        sceneLabel.hidden = !isShot;
+        sceneSelect.hidden = !isShot;
+    };
+    targetSelect.addEventListener("change", syncTargetVis);
     const status = element("div", "waxa-assets-status");
     status.hidden = true;
     body.append(
         element("p", "waxa-assets-move-label", T.projectPick),
         projectSelect,
-        element("p", "waxa-assets-move-label", T.projectTarget),
+        element("p", "waxa-assets-move-label", "导入位置"),
+        targetSelect,
+        sceneLabel,
         sceneSelect,
         status,
     );
+    syncTargetVis();
 
     const footer = element("footer", "waxa-assets-footer");
     const cancel = element("button", "waxa-assets-button", T.cancel);
@@ -3820,15 +3846,17 @@ async function openProjectDialog(current) {
         status.hidden = true;
         const [episodeId, actId, sceneId] = String(sceneSelect.value || "").split("|");
         try {
+            const targetKind = targetSelect.value || "shot";
             const result = await apiJson("/waxa/projects/clips", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     id: projectSelect.value,
+                    target_kind: targetKind,
                     asset_ids: chosen.map((asset) => asset.id),
-                    episode_id: episodeId || undefined,
-                    act_id: actId || undefined,
-                    scene_id: sceneId || undefined,
+                    episode_id: targetKind === "shot" ? (episodeId || undefined) : undefined,
+                    act_id: targetKind === "shot" ? (actId || undefined) : undefined,
+                    scene_id: targetKind === "shot" ? (sceneId || undefined) : undefined,
                 }),
             });
             toast("ok", T.projectTitle, T.projectAdded.replace("{n}", String(result?.added || chosen.length)));

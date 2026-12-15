@@ -700,79 +700,38 @@ function openCutPlayerModal(cut) {
 }
 
 function openCreateStudioAssetModal(proj, defaultParentId = "") {
-    const backdrop = element("div", "waxa-studio-modal-back");
-    const modal = element("div", "waxa-studio-modal");
-    modal.style.maxWidth = "480px";
-    modal.setAttribute("role", "dialog");
-    const close = () => backdrop.remove();
-
-    const head = element("div", "waxa-studio-modal-head");
-    head.append(element("h3", "", defaultParentId ? "新建附属资产" : "新建项目资产"));
-    const closeBtn = element("button", "waxa-studio-iconbtn", "×");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", close);
-    head.append(closeBtn);
-
-    const body = element("div", "waxa-studio-modal-body");
-    const typeSel = element("select", "waxa-studio-select");
-    for (const [val, lbl] of STUDIO_ASSET_TYPES) {
-        const opt = element("option", "", lbl);
-        opt.value = val;
-        typeSel.append(opt);
-    }
-    if (defaultParentId) typeSel.value = "prop";
-    const nameIn = element("input", "waxa-studio-input");
-    nameIn.placeholder = "例如：小吴三视图 / 雪原场景 / 古风笛声BGM";
-    const sumIn = element("input", "waxa-studio-input");
-    sumIn.placeholder = "简短说明（可选）";
-    const mkF = (l, c) => {
-        const f = element("div", "waxa-studio-field");
-        f.append(element("label", "waxa-studio-label", l), c);
-        return f;
-    };
-    body.append(mkF("资产分类", typeSel), mkF("资产名称", nameIn), mkF("说明", sumIn));
-
-    const foot = element("div", "waxa-studio-modal-foot");
-    const cancelBtn = element("button", "waxa-studio-btn", T.cancel);
-    cancelBtn.type = "button";
-    cancelBtn.addEventListener("click", close);
-    const pickBtn = element("button", "waxa-studio-btn is-primary", "选择素材并创建");
-    pickBtn.type = "button";
-    pickBtn.addEventListener("click", () => {
-        const name = nameIn.value.trim();
-        if (!name) {
-            flash("请输入资产名称", "error");
-            nameIn.focus();
-            return;
-        }
-        const isAudio = ["bgm", "sfx", "dialogue", "voice_ref"].includes(typeSel.value);
-        close();
-        openAssetPicker({
-            kind: isAudio ? "audio" : "all",
-            title: `为「${name}」选择素材`,
-            onPick: async (asset) => {
+    const defaultCat = defaultParentId
+        ? "prop"
+        : (state.studioAssetFilter && state.studioAssetFilter !== "all" ? state.studioAssetFilter : "character");
+    openAssetPicker({
+        kind: "all",
+        multiple: true,
+        title: defaultParentId ? "选择素材新建附属资产（支持多选，导入后可改名）" : "选择素材新建项目资产（支持多选，导入后可改名）",
+        categoryOptions: STUDIO_ASSET_TYPES,
+        defaultCategory: defaultCat,
+        onPick: async (assets, pickedCat) => {
+            const list = Array.isArray(assets) ? assets : [assets];
+            if (!list.length) return;
+            const cat = pickedCat || defaultCat || "character";
+            for (const asset of list) {
+                const rawName = String(asset.waxa_title || asset.title || asset.name || asset.filename || "未命名资产").trim();
+                const cleanName = rawName.replace(/\.[^/.]+$/, "").trim() || rawName;
                 await call("/waxa/projects/assets", {
                     json: {
                         action: "create",
                         project_id: proj.id,
-                        type: typeSel.value,
-                        name,
-                        summary: sumIn.value.trim(),
+                        type: cat,
+                        name: cleanName.slice(0, 80),
+                        summary: "",
                         active_asset_id: asset.id,
                         parent_id: defaultParentId || "",
                     },
                 });
-                flash("项目资产已创建", "success");
-                await reloadProject();
-            },
-        });
+            }
+            flash(`已导入 ${list.length} 个${defaultParentId ? "附属" : "项目"}资产（点击卡片可修改名称）`, "success");
+            await reloadProject();
+        },
     });
-    foot.append(cancelBtn, pickBtn);
-    modal.append(head, body, foot);
-    backdrop.append(modal);
-    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
-    document.body.append(backdrop);
-    nameIn.focus();
 }
 
 function openStudioAssetDetailModal(proj, item) {
@@ -799,7 +758,7 @@ function openStudioAssetDetailModal(proj, item) {
     const verBar = element("div");
     verBar.style.cssText = "display:flex;align-items:center;gap:6px;overflow-x:auto;flex-wrap:nowrap;flex-shrink:0;padding-bottom:6px;";
     const previewBox = element("div");
-    previewBox.style.cssText = "background:#0e0e12;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;min-height:200px;";
+    previewBox.style.cssText = "background:#0e0e12;border-radius:10px;padding:12px;display:flex;align-items:center;justify-content:center;min-height:200px;max-height:364px;flex-shrink:0;overflow:hidden;";
     const verActionRow = element("div");
     verActionRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;";
 
@@ -861,12 +820,12 @@ function openStudioAssetDetailModal(proj, item) {
                 const vid = document.createElement("video");
                 vid.src = media.url;
                 vid.controls = true;
-                vid.style.cssText = "max-width:100%;max-height:340px;border-radius:8px;";
+                vid.style.cssText = "display:block;max-width:100%;max-height:340px;width:auto;height:auto;border-radius:8px;";
                 previewBox.append(vid);
             } else {
                 const img = document.createElement("img");
                 img.src = media.url;
-                img.style.cssText = "max-width:100%;max-height:340px;object-fit:contain;border-radius:8px;";
+                img.style.cssText = "display:block;max-width:100%;max-height:340px;width:auto;height:auto;object-fit:contain;border-radius:8px;";
                 previewBox.append(img);
             }
         } else {
@@ -1228,7 +1187,7 @@ async function reloadProject() {
 
 // ------------------------------------------------------------------ asset picker (from ComfyUI library)
 
-function openAssetPicker({ kind = "all", title = T.pickerTitle, multiple = false, excludeIds = null, onPick }) {
+function openAssetPicker({ kind = "all", title = T.pickerTitle, multiple = false, excludeIds = null, categoryOptions = null, defaultCategory = "", onPick }) {
     const backdrop = element("div", "waxa-studio-modal-back");
     const modal = element("div", "waxa-studio-modal");
     modal.setAttribute("role", "dialog");
@@ -1262,7 +1221,19 @@ function openAssetPicker({ kind = "all", title = T.pickerTitle, multiple = false
         kindSelect.append(o);
     }
     kindSelect.value = kind;
-    bar.append(search, sourceSelect, kindSelect);
+    let catSelect = null;
+    if (Array.isArray(categoryOptions) && categoryOptions.length) {
+        catSelect = element("select", "waxa-studio-select");
+        for (const [v, l] of categoryOptions) {
+            const o = element("option", "", `分类：${l}`);
+            o.value = v;
+            catSelect.append(o);
+        }
+        if (defaultCategory) catSelect.value = defaultCategory;
+        bar.append(search, sourceSelect, kindSelect, catSelect);
+    } else {
+        bar.append(search, sourceSelect, kindSelect);
+    }
 
     const grid = element("div", "waxa-studio-picker-grid");
     const foot = element("div", "waxa-studio-modal-foot");
@@ -1318,7 +1289,7 @@ function openAssetPicker({ kind = "all", title = T.pickerTitle, multiple = false
             confirmBtn.disabled = true;
             confirmBtn.textContent = "导入中…";
             try {
-                await Promise.resolve(onPick(list));
+                await Promise.resolve(onPick(list, catSelect ? catSelect.value : ""));
                 closePicker();
             } catch (err) {
                 confirmBtn.disabled = false;
