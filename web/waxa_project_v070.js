@@ -1782,7 +1782,7 @@ function paintUnifiedHome(host) {
             recentFlow.replaceChildren();
             for (const a of data?.assets || []) {
                 const tile = document.createElement("a");
-                tile.href = "/waxa/assets";
+                tile.href = `/waxa/assets?asset=${encodeURIComponent(a.id)}`;
                 tile.title = a.name || "";
                 tile.style.cssText = "text-decoration:none;display:block;height:176px;flex:1 1 176px;border-radius:12px;overflow:hidden;";
                 const img = document.createElement("img");

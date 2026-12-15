@@ -6746,9 +6746,20 @@ async function openResults(options = {}) {
     paintFolderPath();
 
     updateFilterBadge();
-    // Resume where the last session stopped; the page number is clamped by the
-    // fetch itself if the library shrank in the meantime.
-    void current.fetchPage(current.page);
+    const targetAssetId = new URLSearchParams(window.location.search).get("asset");
+    if (targetAssetId) {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("asset");
+        window.history.replaceState({}, "", cleanUrl.toString());
+        void current.fetchPage(1).then(() => {
+            const idx = current.items.findIndex((it) => it.id === targetAssetId);
+            if (idx >= 0) openLightbox(current, idx);
+        });
+    } else {
+        // Resume where the last session stopped; the page number is clamped by the
+        // fetch itself if the library shrank in the meantime.
+        void current.fetchPage(current.page);
+    }
 }
 
 function closeOrganizeDialog() {
