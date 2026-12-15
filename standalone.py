@@ -40,7 +40,7 @@ def create_standalone_app() -> web.Application:
         subfolder = (request.query.get("subfolder") or "").strip()
         if not filename or ".." in filename or ".." in subfolder:
             return web.json_response({"error": "bad_path"}, status=400)
-        root = Path(waxa_common.output_dir()).resolve()
+        root = Path(waxa_waxa_common.output_dir()).resolve()
         target = (root / subfolder / filename).resolve() if subfolder else (root / filename).resolve()
         try:
             target.relative_to(root)
@@ -75,7 +75,7 @@ def create_standalone_app() -> web.Application:
 
     def _to_asset_item(raw: dict[str, Any]) -> dict[str, Any]:
         path = raw.get("path") or ""
-        out_root = common.output_dir()
+        out_root = waxa_common.output_dir()
         rel = ""
         try:
             if os.path.commonpath([os.path.normcase(out_root), os.path.normcase(path)]) == os.path.normcase(out_root):
@@ -158,7 +158,7 @@ def create_standalone_app() -> web.Application:
 
     async def standalone_assets_folders(request: web.Request) -> web.Response:
         rel = (request.query.get("path") or "").strip().strip("/\\")
-        out_root = common.output_dir()
+        out_root = waxa_common.output_dir()
         target = os.path.abspath(os.path.join(out_root, rel)) if rel else out_root
         folders: list[dict[str, Any]] = []
         if os.path.isdir(target):
@@ -173,7 +173,7 @@ def create_standalone_app() -> web.Application:
 
     async def standalone_assets_meta(request: web.Request) -> web.Response:
         asset_id = (request.query.get("id") or "").strip()
-        path = db._resolve_asset_path(asset_id) if asset_id else ""
+        path = studio_db._resolve_asset_path(asset_id) if asset_id else ""
         if not path or not os.path.isfile(path):
             return web.json_response({"error": "not_found"}, status=404)
         st = os.stat(path)
@@ -205,7 +205,7 @@ def create_standalone_app() -> web.Application:
 
     async def standalone_api_asset_detail(request: web.Request) -> web.Response:
         asset_id = (request.match_info.get("id") or "").strip()
-        path = db._resolve_asset_path(asset_id) if asset_id else ""
+        path = studio_db._resolve_asset_path(asset_id) if asset_id else ""
         if not path or not os.path.isfile(path):
             return web.json_response({"error": "not_found"}, status=404)
         st = os.stat(path)
@@ -222,7 +222,7 @@ def create_standalone_app() -> web.Application:
 
     async def standalone_api_asset_content(request: web.Request) -> web.Response:
         asset_id = (request.match_info.get("id") or "").strip()
-        path = db._resolve_asset_path(asset_id) if asset_id else ""
+        path = studio_db._resolve_asset_path(asset_id) if asset_id else ""
         if not path or not os.path.isfile(path):
             raise web.HTTPNotFound()
         return web.FileResponse(path)
