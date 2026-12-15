@@ -610,6 +610,21 @@ class VersionSetTests(unittest.TestCase):
             where_tag, params_tag = assets_query._build_where({"q": q, "search_field": "tag"})
             self.assertEqual(params_tag[-2:], ["%小吴%", "%四视图%"])
 
+        # Exclude (-) and OR (OR / |)
+        where_or, params_or = assets_query._build_where({"q": "tag1 OR tag2"})
+        sql_or = " ".join(where_or)
+        self.assertIn(" or ", sql_or)
+        self.assertEqual(params_or.count("%tag1%"), 4)
+        self.assertEqual(params_or.count("%tag2%"), 4)
+
+        where_not, params_not = assets_query._build_where({"q": "小吴 四视图|侧视图 -草图"})
+        sql_not = " ".join(where_not)
+        self.assertIn("not (", sql_not)
+        self.assertEqual(params_not.count("%小吴%"), 4)
+        self.assertEqual(params_not.count("%四视图%"), 4)
+        self.assertEqual(params_not.count("%侧视图%"), 4)
+        self.assertEqual(params_not.count("%草图%"), 4)
+
 
 class BatchGroupTests(unittest.TestCase):
     """One Run, several images: same job id, same prefix, so one set."""

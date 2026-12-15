@@ -767,43 +767,69 @@ def _build_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
 
     text = (query.get("q") or "").strip()
     if text:
-        tokens = [tok for tok in re.split(r"[\s,，+]+", text) if tok]
         field = (query.get("search_field") or "").lower()
-        for tok in tokens:
-            pattern = f"%{_escape_like(tok)}%"
+
+        def _term_clause(tok: str) -> tuple[str, list[str]]:
+            pat = f"%{_escape_like(tok)}%"
             if field == "tag":
-                where.append(
+                return (
                     "exists (select 1 from asset_tags st "
-                    "where st.asset_id = a.id and st.tag_name like ? escape '\\')"
+                    "where st.asset_id = a.id and st.tag_name like ? escape '\\')",
+                    [pat],
                 )
-                params.append(pattern)
-            elif field == "name":
-                where.append("a.name like ? escape '\\'")
-                params.append(pattern)
-            else:
-                # One query, every field the manager knows about. Substring, not
-                # prefix: people remember a word from the middle of a filename.
-                # json_valid guards the whole search: one malformed metadata row
-                # would otherwise make every query raise.
-                where.append(
-                    "("
-                    "a.name like ? escape '\\' "
-                    "or coalesce(case when json_valid(a.user_metadata) "
-                    "then json_extract(a.user_metadata, '$.waxa_title') end, '') "
-                    "like ? escape '\\' "
-                    "or coalesce(case when json_valid(a.user_metadata) "
-                    "then json_extract(a.user_metadata, '$.waxa_description') end, '') "
-                    "like ? escape '\\' "
-                    "or exists (select 1 from asset_tags st "
-                    "where st.asset_id = a.id and st.tag_name like ? escape '\\' "
-                    # System and bookkeeping tags are not vocabulary: without this,
-                    # "out" matches every asset in the library as an output file.
-                    "and lower(st.tag_name) not in "
-                    "('input', 'output', 'temp', 'models', 'missing', 'preview') "
-                    "and st.tag_name not like 'waxa:%')"
-                    ")"
-                )
-                params.extend([pattern, pattern, pattern, pattern])
+            if field == "name":
+                return ("a.name like ? escape '\\'", [pat])
+            return (
+                "("
+                "a.name like ? escape '\\' "
+                "or coalesce(case when json_valid(a.user_metadata) "
+                "then json_extract(a.user_metadata, '$.waxa_title') end, '') "
+                "like ? escape '\\' "
+                "or coalesce(case when json_valid(a.user_metadata) "
+                "then json_extract(a.user_metadata, '$.waxa_description') end, '') "
+                "like ? escape '\\' "
+                "or exists (select 1 from asset_tags st "
+                "where st.asset_id = a.id and st.tag_name like ? escape '\\' "
+                "and lower(st.tag_name) not in "
+                "('input', 'output', 'temp', 'models', 'missing', 'preview') "
+                "and st.tag_name not like 'waxa:%')"
+                ")",
+                [pat, pat, pat, pat],
+            )
+
+        or_groups = [g.strip() for g in re.split(r"\s+(?:OR|or)\s+", text) if g.strip()]
+        group_sqls: list[str] = []
+        group_params: list[str] = []
+        for grp in or_groups:
+            tokens = [tok for tok in re.split(r"[\s,，+]+", grp) if tok]
+            and_sqls: list[str] = []
+            for tok in tokens:
+                negate = False
+                if len(tok) > 1 and tok[0] in ("-", "!"):
+                    negate = True
+                    tok = tok[1:]
+                alts = [a for a in tok.split("|") if a]
+                if not alts:
+                    continue
+                if len(alts) == 1:
+                    c_sql, c_params = _term_clause(alts[0])
+                else:
+                    sub_sqls: list[str] = []
+                    c_params = []
+                    for alt in alts:
+                        s_sql, s_params = _term_clause(alt)
+                        sub_sqls.append(s_sql)
+                        c_params.extend(s_params)
+                    c_sql = "(" + " or ".join(sub_sqls) + ")"
+                if negate:
+                    c_sql = f"not ({c_sql})"
+                and_sqls.append(c_sql)
+                group_params.extend(c_params)
+            if and_sqls:
+                group_sqls.append("(" + " and ".join(and_sqls) + ")")
+        if group_sqls:
+            where.append("(" + " or ".join(group_sqls) + ")")
+            params.extend(group_params)
 
     after = _day_bounds_ns(query.get("after"), end=False)
     if after is not None:
