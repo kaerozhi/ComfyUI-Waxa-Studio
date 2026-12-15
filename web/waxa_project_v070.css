@@ -4721,3 +4721,96 @@ html, body {
         font-size: 19px;
     }
 }
+
+/* Dark-mode overrides for timeline shot detail, genmeta, and episode hero panels */
+:root[data-waxa-theme="dark"] .waxa-studio-act-badge {
+    background: rgba(var(--waxa-accent-rgb), 0.16);
+    color: var(--waxa-accent);
+    border-color: rgba(var(--waxa-accent-rgb), 0.3);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-scene-badge {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--waxa-text);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-act-stats,
+:root[data-waxa-theme="dark"] .waxa-studio-scene-stats {
+    color: var(--waxa-text-muted);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-shot-card {
+    background: var(--waxa-surface);
+    border-color: var(--waxa-border);
+    box-shadow: none;
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-shot-card.is-selected {
+    border-color: var(--waxa-accent);
+    box-shadow: 0 0 0 2px rgba(var(--waxa-accent-rgb), 0.25);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-shot-thumb {
+    background: #141416;
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-shot-empty {
+    color: var(--waxa-text-muted);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-shot-title {
+    color: var(--waxa-text);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-shot-meta {
+    color: var(--waxa-text-muted);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-detail {
+    background: var(--waxa-surface);
+    border-left: 1px solid var(--waxa-border);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-genmeta {
+    background: rgba(255, 255, 255, 0.04);
+    border-color: var(--waxa-border);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-genmeta-title {
+    color: var(--waxa-text);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-genmeta-chip {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--waxa-border);
+    color: var(--waxa-text-soft);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-genmeta-empty {
+    color: var(--waxa-text-muted);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-empty-box {
+    background: rgba(255, 255, 255, 0.03);
+    border-color: var(--waxa-border);
+    color: var(--waxa-text-muted);
+}
+
+:root[data-waxa-theme="dark"] .waxa-ep-hero,
+:root[data-waxa-theme="dark"] .waxa-ep-pub-row,
+:root[data-waxa-theme="dark"] .waxa-ep-cover-card {
+    background: var(--waxa-surface);
+    border-color: var(--waxa-border);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-btn.is-accent-outline {
+    background: transparent;
+    border-color: var(--waxa-accent);
+    color: var(--waxa-accent);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-btn.is-subtle {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: var(--waxa-border);
+    color: var(--waxa-text-soft);
+}

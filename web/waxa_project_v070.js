@@ -1629,6 +1629,16 @@ function paintProjectWorkspace(host) {
     }
 
     top.append(crumbs);
+    if (!inTimeline && !inEpHome && !inDocEditor) {
+        const docsJumpBtn = element("button", "waxa-studio-btn is-subtle", "灵感与文档");
+        docsJumpBtn.type = "button";
+        docsJumpBtn.style.marginLeft = "auto";
+        docsJumpBtn.addEventListener("click", () => {
+            const sec = host.querySelector(".waxa-docs-section");
+            if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+        top.append(docsJumpBtn);
+    }
     host.append(top);
 
     const body = element("div", `waxa-studio-workspace${inTimeline ? "" : " is-home-scroll"}`);

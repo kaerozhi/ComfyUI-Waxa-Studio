@@ -677,11 +677,11 @@ PROJECT_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Waxa Studio · 项目视图</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23007AFF' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='3' width='13' height='10' rx='1.6'/%3E%3Cpath d='M1.5 6.2h13M5.2 3v10M10.8 3v10'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css?v=0.7.2">
+<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css?v=0.8.0-dev">
 </head>
 <body>
 <div id="waxa-project-root" class="waxa-prj-app"></div>
-<script type="module" src="/waxa/static/waxa_project_v070.js?v=0.7.2"></script>
+<script type="module" src="/waxa/static/waxa_project_v070.js?v=0.8.0-dev"></script>
 </body>
 </html>
 """

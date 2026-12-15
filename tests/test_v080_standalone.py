@@ -157,6 +157,21 @@ class V080StandaloneAndMcpTests(unittest.TestCase):
         )
         self.assertTrue(cue_res["ok"])
 
+    def test_standalone_routes_assets_html_and_media_thumb(self) -> None:
+        import standalone
+        import thumbs
+
+        app = standalone.create_standalone_app()
+        routes = {
+            (r.method, r.resource.canonical): r.handler
+            for r in app.router.routes()
+            if r.resource is not None
+        }
+        self.assertIn(("GET", "/waxa/assets"), routes)
+        self.assertIn(("GET", "/waxa/assets/query"), routes)
+        self.assertIn(("GET", "/waxa/assets/stats"), routes)
+        self.assertIs(routes[("GET", "/waxa/media/thumb")], thumbs.media_thumb)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

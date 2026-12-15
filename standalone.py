@@ -60,6 +60,9 @@ def create_standalone_app() -> web.Application:
             return web.json_response({"error": "not_found"}, status=404)
         return web.FileResponse(path)
 
+    import assets_query
+    import thumbs
+
     async def standalone_assets_list(request: web.Request) -> web.Response:
         kind = (request.query.get("kind") or "all").strip()
         q = (request.query.get("q") or request.query.get("search") or "").strip()
@@ -70,6 +73,127 @@ def create_standalone_app() -> web.Application:
         items = await asyncio.to_thread(media_store.scan_local_directory, kind=kind, query=q, limit=limit)
         return web.json_response({"items": items, "assets": items, "total": len(items), "mode": "standalone"})
 
+    def _to_asset_item(raw: dict[str, Any]) -> dict[str, Any]:
+        path = raw.get("path") or ""
+        out_root = common.output_dir()
+        rel = ""
+        try:
+            if os.path.commonpath([os.path.normcase(out_root), os.path.normcase(path)]) == os.path.normcase(out_root):
+                rel = os.path.relpath(path, out_root).replace("\\", "/")
+        except ValueError:
+            rel = ""
+        subfolder, _, filename = rel.rpartition("/")
+        aid = raw.get("id") or ""
+        kind = raw.get("kind") or "other"
+        try:
+            size_bytes = os.path.getsize(path) if path and os.path.isfile(path) else 0
+        except OSError:
+            size_bytes = 0
+        created_at = raw.get("created_at") or 0.0
+        preview_url = f"/waxa/media/thumb?id={aid}&w=320" if kind == "video" else raw.get("url")
+        return {
+            "id": aid,
+            "name": raw.get("name") or filename,
+            "kind": kind,
+            "source": "output",
+            "filename": filename or raw.get("name") or "",
+            "subfolder": subfolder,
+            "mime_type": None,
+            "path": path,
+            "size": size_bytes,
+            "mtime": int(float(created_at) * 1_000_000_000),
+            "created_at": created_at,
+            "rating": 0,
+            "tags": [],
+            "preview_url": preview_url,
+            "has_metadata": False,
+            "version": None,
+        }
+
+    async def standalone_assets_query(request: web.Request) -> web.Response:
+        kind = (request.query.get("kind") or "all").strip().lower()
+        if kind in ("", "media"):
+            kind = "all"
+        q = (request.query.get("q") or request.query.get("search") or "").strip()
+        try:
+            limit = max(1, min(int(request.query.get("limit") or 100), 500))
+        except ValueError:
+            limit = 100
+        try:
+            offset = max(0, int(request.query.get("offset") or 0))
+        except ValueError:
+            offset = 0
+        all_items = await asyncio.to_thread(media_store.scan_local_directory, kind=kind, query=q, limit=1000)
+        page_items = all_items[offset : offset + limit]
+        has_more = (offset + limit) < len(all_items)
+        assets = [_to_asset_item(it) for it in page_items]
+        return web.json_response(
+            {"assets": assets, "has_more": has_more, "has_index": False, "total": len(all_items), "mode": "standalone"},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def standalone_assets_stats(_request: web.Request) -> web.Response:
+        all_items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=1000)
+        counts = {"image": 0, "video": 0, "audio": 0}
+        for it in all_items:
+            k = it.get("kind") or ""
+            if k in counts:
+                counts[k] += 1
+        counts["total"] = counts["image"] + counts["video"] + counts["audio"]
+        return web.json_response(counts, headers={"Cache-Control": "no-store"})
+
+    async def standalone_assets_tags(_request: web.Request) -> web.Response:
+        return web.json_response({"tags": []}, headers={"Cache-Control": "no-store"})
+
+    async def standalone_assets_durations(_request: web.Request) -> web.Response:
+        return web.json_response({"durations": {}}, headers={"Cache-Control": "no-store"})
+
+    async def standalone_assets_versions(request: web.Request) -> web.Response:
+        if request.query.get("ids"):
+            return web.json_response({"versions": {}}, headers={"Cache-Control": "no-store"})
+        return web.json_response({"set": None, "versions": []}, headers={"Cache-Control": "no-store"})
+
+    async def standalone_assets_index_status(_request: web.Request) -> web.Response:
+        return web.json_response({"state": "idle", "scanned": 0, "total": 0}, headers={"Cache-Control": "no-store"})
+
+    async def standalone_assets_folders(request: web.Request) -> web.Response:
+        rel = (request.query.get("path") or "").strip().strip("/\\")
+        out_root = common.output_dir()
+        target = os.path.abspath(os.path.join(out_root, rel)) if rel else out_root
+        folders: list[dict[str, Any]] = []
+        if os.path.isdir(target):
+            try:
+                for entry in sorted(os.scandir(target), key=lambda e: e.name.lower()):
+                    if entry.is_dir() and not entry.name.startswith("."):
+                        child_rel = f"{rel}/{entry.name}" if rel else entry.name
+                        folders.append({"name": entry.name, "path": child_rel})
+            except OSError:
+                pass
+        return web.json_response({"root": "output", "path": rel, "folders": folders}, headers={"Cache-Control": "no-store"})
+
+    async def standalone_assets_meta(request: web.Request) -> web.Response:
+        asset_id = (request.query.get("id") or "").strip()
+        path = db._resolve_asset_path(asset_id) if asset_id else ""
+        if not path or not os.path.isfile(path):
+            return web.json_response({"error": "not_found"}, status=404)
+        st = os.stat(path)
+        return web.json_response(
+            {
+                "id": asset_id,
+                "name": os.path.basename(path),
+                "path": path,
+                "size": st.st_size,
+                "created_at": st.st_mtime,
+                "tags": [],
+                "rating": 0,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def standalone_assets_scan(_request: web.Request) -> web.Response:
+        items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=1000)
+        return web.json_response({"ok": True, "started": True, "scanned": len(items)}, headers={"Cache-Control": "no-store"})
+
     async def standalone_providers(_request: web.Request) -> web.Response:
         return web.json_response({"providers": media_store.list_providers(), "mode": "standalone"})
 
@@ -77,9 +201,18 @@ def create_standalone_app() -> web.Application:
     app.router.add_get("/", index_redirect)
     app.router.add_get("/view", standalone_view)
     app.router.add_get("/waxa/media/file", standalone_media_file)
-    app.router.add_get("/waxa/media/thumb", standalone_media_file)
-    app.router.add_get("/waxa/assets", standalone_assets_list)
+    app.router.add_get("/waxa/media/thumb", thumbs.media_thumb)
+    app.router.add_get("/waxa/assets", assets_query.assets_page)
     app.router.add_get("/waxa/assets/list", standalone_assets_list)
+    app.router.add_get("/waxa/assets/query", standalone_assets_query)
+    app.router.add_get("/waxa/assets/stats", standalone_assets_stats)
+    app.router.add_get("/waxa/assets/tags", standalone_assets_tags)
+    app.router.add_get("/waxa/assets/durations", standalone_assets_durations)
+    app.router.add_get("/waxa/assets/versions", standalone_assets_versions)
+    app.router.add_get("/waxa/assets/index/status", standalone_assets_index_status)
+    app.router.add_get("/waxa/assets/folders", standalone_assets_folders)
+    app.router.add_get("/waxa/assets/meta", standalone_assets_meta)
+    app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
     app.router.add_get("/waxa/providers", standalone_providers)
 
     prefix = projects.ROUTE_PREFIX
