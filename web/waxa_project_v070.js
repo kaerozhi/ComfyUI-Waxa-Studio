@@ -1764,18 +1764,17 @@ function paintUnifiedHome(host) {
     createSec.append(createBox);
     wrap.append(createSec);
 
-    // 2. 近期产出（流式原比例双行展示，打通 Assets）
+    // 2. 近期产出（流式原比例两端对齐双行展示，打通 Assets）
     const recentSec = element("section", "waxa-studio-home-section");
     const recentHead = element("div", "waxa-studio-home-head");
     recentHead.append(element("h2", "waxa-studio-home-title", "近期产出"));
-    const allAssetsLink = element("a", "waxa-studio-btn is-subtle", "查看所有资产 →");
+    const allAssetsLink = element("a", "waxa-home-more-link", "查看所有资产 →");
     allAssetsLink.href = "/waxa/assets";
-    allAssetsLink.style.textDecoration = "none";
     recentHead.append(allAssetsLink);
     recentSec.append(recentHead);
 
     const recentFlow = element("div", "");
-    recentFlow.style.cssText = "display:flex;flex-wrap:wrap;gap:12px;max-height:376px;overflow:hidden;align-items:flex-start;";
+    recentFlow.style.cssText = "display:flex;flex-wrap:wrap;gap:10px;max-height:362px;overflow:hidden;width:100%;";
     recentSec.append(recentFlow);
     fetch("/waxa/assets/query?limit=18&sort=file_time&order=desc&version_main=1")
         .then((r) => r.json())
@@ -1785,11 +1784,18 @@ function paintUnifiedHome(host) {
                 const tile = document.createElement("a");
                 tile.href = "/waxa/assets";
                 tile.title = a.name || "";
-                tile.style.cssText = "text-decoration:none;display:block;height:180px;flex:0 0 auto;border-radius:12px;overflow:hidden;";
+                tile.style.cssText = "text-decoration:none;display:block;height:176px;flex:1 1 176px;border-radius:12px;overflow:hidden;";
                 const img = document.createElement("img");
                 img.loading = "lazy";
                 img.src = a.kind === "video" ? `/waxa/media/thumb?id=${encodeURIComponent(a.id)}&w=480` : (a.preview_url || `/waxa/media/file?id=${encodeURIComponent(a.id)}`);
-                img.style.cssText = "height:180px;width:auto;max-width:100%;display:block;border-radius:12px;object-fit:contain;";
+                img.style.cssText = "width:100%;height:176px;display:block;border-radius:12px;object-fit:cover;";
+                img.addEventListener("load", () => {
+                    if (img.naturalWidth && img.naturalHeight) {
+                        const ratio = img.naturalWidth / img.naturalHeight;
+                        tile.style.flexGrow = String(ratio);
+                        tile.style.flexBasis = `${Math.round(ratio * 176)}px`;
+                    }
+                });
                 tile.append(img);
                 recentFlow.append(tile);
             }
@@ -1801,9 +1807,8 @@ function paintUnifiedHome(host) {
     const projSec = element("section", "waxa-studio-home-section");
     const projHead = element("div", "waxa-studio-home-head");
     projHead.append(element("h2", "waxa-studio-home-title", "最近项目"));
-    const allProjLink = element("a", "waxa-studio-btn is-subtle", "查看所有项目 →");
+    const allProjLink = element("a", "waxa-home-more-link", "查看所有项目 →");
     allProjLink.href = "/waxa/projects";
-    allProjLink.style.textDecoration = "none";
     projHead.append(allProjLink);
     projSec.append(projHead);
 

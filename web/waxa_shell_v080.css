@@ -471,6 +471,30 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
     font-weight: 600;
 }
 
+.waxa-home-more-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1;
+    text-decoration: none !important;
+    background: transparent !important;
+    border: 1px solid var(--waxa-modal-border);
+    color: var(--waxa-modal-muted);
+    transition: border-color 0.15s ease, color 0.15s ease;
+    box-sizing: border-box;
+}
+
+.waxa-home-more-link:hover {
+    background: transparent !important;
+    border-color: var(--waxa-accent, #007aff);
+    color: var(--waxa-accent, #007aff);
+}
+
 @media (max-width: 720px) {
     :root { --waxa-rail-w: 58px; }
     .waxa-rail-item { width: 42px; height: 42px; }
