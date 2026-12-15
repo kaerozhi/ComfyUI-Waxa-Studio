@@ -1560,13 +1560,35 @@
    Relative white/black overlays keep the effect in light and dark themes. */
 .waxa-assets-chip,
 .waxa-assets-button:not(.primary) {
-    border-color: transparent;
-    background: rgb(255 255 255 / 0.09);
+    border-color: var(--waxa-border-subtle, rgba(0, 0, 0, 0.1));
+    background: rgba(0, 0, 0, 0.04);
+    color: var(--waxa-text-primary, #1d1d1f);
 }
 
 .waxa-assets-chip:hover,
 .waxa-assets-button:not(.primary):hover {
+    background: rgba(0, 0, 0, 0.08);
+}
+
+:root[data-waxa-theme="dark"] .waxa-assets-chip,
+:root[data-waxa-theme="dark"] .waxa-assets-button:not(.primary) {
+    border-color: transparent;
+    background: rgb(255 255 255 / 0.09);
+    color: var(--waxa-text-primary, #f5f5f7);
+}
+
+:root[data-waxa-theme="dark"] .waxa-assets-chip:hover,
+:root[data-waxa-theme="dark"] .waxa-assets-button:not(.primary):hover {
     background: rgb(255 255 255 / 0.15);
+}
+
+.waxa-assets-chip.is-active,
+.waxa-assets-chip.is-active:hover,
+:root[data-waxa-theme="dark"] .waxa-assets-chip.is-active,
+:root[data-waxa-theme="dark"] .waxa-assets-chip.is-active:hover {
+    border-color: var(--waxa-accent, #007aff);
+    background: var(--waxa-accent, #007aff);
+    color: #ffffff;
 }
 
 .waxa-assets-select,
@@ -3211,6 +3233,61 @@
         left: 0;
         right: 0;
         width: auto;
+        max-height: calc(100dvh - 140px);
+        padding: 10px;
+        gap: 4px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-compact-row {
+        min-height: 30px;
+        gap: 8px;
+        padding: 1px 2px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-compact-label {
+        flex: 0 0 46px;
+        font-size: 12px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-select,
+    .waxa-assets-compactpanel .waxa-assets-input,
+    .waxa-assets-compactpanel .waxa-assets-date {
+        height: 32px;
+        font-size: 13px;
+        padding: 0 6px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-popover {
+        gap: 6px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-checkrow {
+        font-size: 12.5px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-popover-row {
+        flex-wrap: nowrap;
+        gap: 4px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-popover-label {
+        min-width: 38px;
+        flex: none;
+        font-size: 12px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-date {
+        flex: 1 1 0;
+        min-width: 0;
+        width: 0;
+        font-size: 12px;
+        padding: 0 4px;
+    }
+
+    .waxa-assets-compactpanel .waxa-assets-popover-actions .waxa-assets-chip {
+        min-height: 32px;
+        height: 32px;
+        font-size: 13px;
     }
 
     .waxa-assets-tabs {
