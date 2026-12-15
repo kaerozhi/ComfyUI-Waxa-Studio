@@ -167,10 +167,28 @@ class V080StandaloneAndMcpTests(unittest.TestCase):
             for r in app.router.routes()
             if r.resource is not None
         }
+        self.assertIn(("GET", "/waxa"), routes)
         self.assertIn(("GET", "/waxa/assets"), routes)
         self.assertIn(("GET", "/waxa/assets/query"), routes)
         self.assertIn(("GET", "/waxa/assets/stats"), routes)
+        self.assertIn(("POST", "/waxa/create/interpret"), routes)
         self.assertIs(routes[("GET", "/waxa/media/thumb")], thumbs.media_thumb)
+
+    def test_global_inspirations_and_intent_parser(self) -> None:
+        parsed_vid = studio_db.interpret_creation_intent("帮我做一个5秒的运镜视频", [{"kind": "image", "name": "ref.png"}])
+        self.assertEqual(parsed_vid["intent"], "video")
+        parsed_script = studio_db.interpret_creation_intent("写一个三幕短剧分镜脚本")
+        self.assertEqual(parsed_script["intent"], "script")
+
+        insp = studio_db.create_inspiration("雨夜古寺概念图", attachments=[{"kind": "image", "name": "temple.png"}])
+        self.assertEqual(insp["intent"], "image")
+        listed = studio_db.list_inspirations()
+        self.assertTrue(any(i["id"] == insp["id"] for i in listed))
+
+        promoted = studio_db.promote_inspiration_to_project(insp["id"], new_project_title="古寺测试")
+        self.assertTrue(promoted["ok"])
+        self.assertTrue(promoted["project_id"])
+        self.assertTrue(studio_db.delete_inspiration(insp["id"]))
 
 
 if __name__ == "__main__":

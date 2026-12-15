@@ -8661,6 +8661,15 @@ export async function bootStandalone() {
     document.head.append(stylesheet);
     installEscapeKey();
     applyStandaloneShell();
+    try {
+        const shell = await import("./waxa_shell_v080.js?v=0.8.0-dev");
+        shell.mountWaxaSidebar({
+            active: "assets",
+            onSettings: () => void openSettingsDialog(),
+        });
+    } catch (err) {
+        console.warn("[waxa-assets] shell rail unavailable:", err);
+    }
     const enabled = await checkAssets();
     if (!enabled) {
         showAssetsUnavailable();

@@ -204,6 +204,19 @@ CREATE TABLE IF NOT EXISTS document_slots (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_doc_slots_doc ON document_slots(document_id, sort_order);
+CREATE TABLE IF NOT EXISTS studio_inspirations (
+    id TEXT PRIMARY KEY,
+    prompt TEXT NOT NULL DEFAULT '',
+    intent TEXT NOT NULL DEFAULT 'note',
+    intent_label TEXT NOT NULL DEFAULT '',
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    project_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_inspirations_updated ON studio_inspirations(updated_at DESC);
 """
 
 _INIT_LOCK = threading.Lock()
@@ -2806,25 +2819,27 @@ def _sibling_asset_ids_by_path(asset_id: str) -> list[str]:
     ids = [aid]
     target_path = ""
     db_path_str = ""
+    found_in_assets_db = False
     try:
         db_path_str = _common().assets_db_path()
         if os.path.exists(db_path_str):
             con = sqlite3.connect(f"file:{db_path_str}?mode=ro", uri=True, timeout=10)
             try:
                 row = con.execute(
-                    "SELECT ac.path FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id = ?",
+                    "SELECT a.content_id, ac.path FROM assets a JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id = ?",
                     (aid,),
                 ).fetchone()
-                if row and row[0]:
-                    target_path = str(row[0])
-                    for r in con.execute(
-                        "SELECT a.id FROM assets a JOIN asset_contents ac ON ac.id = a.content_id "
-                        "WHERE ac.path = ? OR LOWER(ac.path) = LOWER(?)",
-                        (target_path, target_path),
-                    ).fetchall():
-                        sid = str(r[0] or "").strip()
-                        if sid and sid not in ids:
-                            ids.append(sid)
+                if row:
+                    found_in_assets_db = True
+                    cid, target_path = row[0], str(row[1] or "")
+                    if cid:
+                        for r in con.execute(
+                            "SELECT id FROM assets WHERE content_id = ?",
+                            (cid,),
+                        ).fetchall():
+                            sid = str(r[0] or "").strip()
+                            if sid and sid not in ids:
+                                ids.append(sid)
             finally:
                 con.close()
     except Exception:  # noqa: BLE001
@@ -2850,7 +2865,7 @@ def _sibling_asset_ids_by_path(asset_id: str) -> list[str]:
     except Exception:  # noqa: BLE001
         pass
 
-    if target_path and db_path_str and os.path.exists(db_path_str):
+    if not found_in_assets_db and target_path and db_path_str and os.path.exists(db_path_str):
         try:
             con = sqlite3.connect(f"file:{db_path_str}?mode=ro", uri=True, timeout=10)
             try:
@@ -4383,3 +4398,171 @@ def get_project_workspace_plan(project_id: str) -> dict[str, Any] | None:
         "episodes": episodes_summary,
         "project_assets": list(asset_by_id.values()),
     }
+
+
+def interpret_creation_intent(prompt: str, attachments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Classify a freeform creation prompt + media attachments into a structured intent."""
+    text = str(prompt or "").strip()
+    low = text.lower()
+    atts = [a for a in (attachments or []) if isinstance(a, dict)]
+    att_kinds = [str(a.get("kind") or "text").lower() for a in atts]
+
+    intent = "note"
+    label = "灵感记录"
+    confidence = 0.65
+
+    if any(k in low for k in ("脚本", "分镜", "剧本", "大纲", "故事", "几幕", "几场", "script", "storyboard", "outline")):
+        intent, label, confidence = "script", "策划分镜脚本", 0.9
+    elif any(k in low for k in ("视频", "动画", "运镜", "镜头", "转动态", "动起来", "video", "animate", "motion", "fps")):
+        intent, label, confidence = "video", "生成视频片段", 0.9
+    elif any(k in low for k in ("音频", "配音", "台词", "音效", "bgm", "音乐", "旁白", "歌声", "audio", "voice", "sfx", "music")):
+        intent, label, confidence = "audio", "生成音频 / 配音", 0.88
+    elif any(k in low for k in ("图", "海报", "角色", "场景", "立绘", "封面", "设定图", "插图", "image", "photo", "draw", "paint")):
+        intent, label, confidence = "image", "生成图像 / 设定", 0.88
+    elif "image" in att_kinds and any(k in low for k in ("动", "视频", "参考", "变")):
+        intent, label, confidence = "video", "图生视频", 0.82
+    elif "image" in att_kinds:
+        intent, label, confidence = "image", "参考图再创作", 0.76
+    elif "video" in att_kinds:
+        intent, label, confidence = "video", "视频二次创作", 0.78
+    elif "audio" in att_kinds:
+        intent, label, confidence = "audio", "音频配镜 / 声音处理", 0.78
+
+    att_summary: dict[str, int] = {}
+    for k in att_kinds:
+        att_summary[k] = att_summary.get(k, 0) + 1
+
+    suggested_actions = {
+        "script": ["保存为项目脚本", "拆解分镜时间轴", "发送给 Agent 扩写"],
+        "video": ["发送给 Agent 生成视频", "保存为灵感待执行", "转入项目分镜"],
+        "image": ["发送给 Agent 生成图片", "保存为灵感待执行", "加入项目资产设定"],
+        "audio": ["发送给 Agent 生成音频", "保存为灵感待执行", "挂载到时间轴"],
+        "note": ["保存为灵感记录", "扩展为分镜脚本", "转入新建项目"],
+    }.get(intent, ["保存为灵感记录"])
+
+    return {
+        "intent": intent,
+        "label": label,
+        "confidence": confidence,
+        "prompt": text,
+        "attachments": atts,
+        "attachments_summary": att_summary,
+        "suggested_actions": suggested_actions,
+    }
+
+
+def _inspiration_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        atts = json.loads(row["attachments_json"] or "[]")
+    except (TypeError, ValueError):
+        atts = []
+    try:
+        meta = json.loads(row["meta_json"] or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    return {
+        "id": row["id"],
+        "prompt": row["prompt"],
+        "intent": row["intent"],
+        "intent_label": row["intent_label"],
+        "attachments": atts if isinstance(atts, list) else [],
+        "project_id": row["project_id"],
+        "status": row["status"],
+        "meta": meta if isinstance(meta, dict) else {},
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def list_inspirations(limit: int = 50) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM studio_inspirations ORDER BY updated_at DESC LIMIT ?",
+            (max(1, min(int(limit or 50), 200)),),
+        ).fetchall()
+    return [_inspiration_row_to_dict(r) for r in rows]
+
+
+def create_inspiration(
+    prompt: str,
+    attachments: list[dict[str, Any]] | None = None,
+    project_id: str = "",
+    intent: str = "",
+) -> dict[str, Any]:
+    parsed = interpret_creation_intent(prompt, attachments)
+    final_intent = (intent or parsed["intent"]).strip() or "note"
+    label_map = {
+        "script": "策划分镜脚本",
+        "video": "生成视频片段",
+        "image": "生成图像 / 设定",
+        "audio": "生成音频 / 配音",
+        "note": "灵感记录",
+    }
+    final_label = label_map.get(final_intent, parsed["label"])
+    now = _now()
+    iid = _new_id("insp")
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO studio_inspirations "
+            "(id, prompt, intent, intent_label, attachments_json, project_id, status, meta_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+            (
+                iid,
+                parsed["prompt"],
+                final_intent,
+                final_label,
+                json.dumps(parsed["attachments"], ensure_ascii=False),
+                str(project_id or "").strip(),
+                json.dumps({"confidence": parsed["confidence"], "suggested_actions": parsed["suggested_actions"]}, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM studio_inspirations WHERE id = ?", (iid,)).fetchone()
+    return _inspiration_row_to_dict(row) if row else {"id": iid}
+
+
+def delete_inspiration(inspiration_id: str) -> bool:
+    iid = str(inspiration_id or "").strip()
+    if not iid:
+        return False
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM studio_inspirations WHERE id = ?", (iid,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def promote_inspiration_to_project(
+    inspiration_id: str,
+    project_id: str = "",
+    new_project_title: str = "",
+) -> dict[str, Any]:
+    iid = str(inspiration_id or "").strip()
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM studio_inspirations WHERE id = ?", (iid,)).fetchone()
+    if not row:
+        raise KeyError("inspiration_not_found")
+    insp = _inspiration_row_to_dict(row)
+    pid = str(project_id or "").strip()
+    if not pid:
+        title = str(new_project_title or "").strip() or (insp["prompt"][:24] or "灵感新项目")
+        proj = create_project({"title": title})
+        pid = proj["id"]
+    doc_title = (insp["prompt"].splitlines()[0][:36] if insp["prompt"] else "") or insp["intent_label"] or "灵感创作"
+    doc = create_document(
+        pid,
+        {
+            "title": doc_title,
+            "kind": "script" if insp["intent"] == "script" else "note",
+            "content": insp["prompt"],
+        },
+    )
+    now = _now()
+    with connect() as conn:
+        conn.execute(
+            "UPDATE studio_inspirations SET project_id = ?, status = 'promoted', updated_at = ? WHERE id = ?",
+            (pid, now, iid),
+        )
+        conn.commit()
+    return {"ok": True, "project_id": pid, "document": doc}

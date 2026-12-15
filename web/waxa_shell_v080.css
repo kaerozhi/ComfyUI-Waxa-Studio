@@ -1,0 +1,293 @@
+/* Shared Pinterest-style left navigation rail, Create dialog, and Tools drawer (v0.8.0) */
+:root {
+    --waxa-rail-w: 68px;
+    --waxa-rail-bg: #f5f5f7;
+    --waxa-rail-border: rgba(0, 0, 0, 0.08);
+    --waxa-rail-text: #6e6e73;
+    --waxa-rail-text-active: #1d1d1f;
+    --waxa-rail-hover: rgba(0, 0, 0, 0.06);
+    --waxa-modal-bg: #ffffff;
+    --waxa-modal-border: rgba(0, 0, 0, 0.1);
+    --waxa-modal-surface: #f5f5f7;
+    --waxa-modal-text: #1d1d1f;
+    --waxa-modal-muted: #6e6e73;
+}
+
+:root[data-waxa-theme="dark"] {
+    --waxa-rail-bg: #141416;
+    --waxa-rail-border: rgba(255, 255, 255, 0.08);
+    --waxa-rail-text: rgba(255, 255, 255, 0.56);
+    --waxa-rail-text-active: #f5f5f7;
+    --waxa-rail-hover: rgba(255, 255, 255, 0.08);
+    --waxa-modal-bg: #1c1c1e;
+    --waxa-modal-border: rgba(255, 255, 255, 0.12);
+    --waxa-modal-surface: #262629;
+    --waxa-modal-text: #f5f5f7;
+    --waxa-modal-muted: rgba(255, 255, 255, 0.56);
+}
+
+body.waxa-has-rail {
+    padding-left: var(--waxa-rail-w) !important;
+    box-sizing: border-box;
+}
+
+.waxa-rail {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: var(--waxa-rail-w);
+    z-index: 9000;
+    background: var(--waxa-rail-bg);
+    border-right: 1px solid var(--waxa-rail-border);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 6px;
+    box-sizing: border-box;
+    user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+}
+
+.waxa-rail-top {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.waxa-rail-bottom {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+}
+
+.waxa-rail-item {
+    width: 54px;
+    min-height: 52px;
+    padding: 6px 2px;
+    border-radius: 12px;
+    border: none;
+    background: transparent;
+    color: var(--waxa-rail-text);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
+}
+
+.waxa-rail-item:hover {
+    background: var(--waxa-rail-hover);
+    color: var(--waxa-rail-text-active);
+}
+
+.waxa-rail-item.is-active {
+    background: rgba(0, 122, 255, 0.12);
+    color: var(--waxa-accent, #007aff);
+}
+
+.waxa-rail-item.is-create {
+    color: var(--waxa-accent, #007aff);
+}
+
+.waxa-rail-item svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+}
+
+.waxa-rail-label {
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.1;
+    letter-spacing: 0.01em;
+}
+
+/* Modal / Popover for Create & Tools */
+.waxa-shell-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background: rgba(0, 0, 0, 0.56);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+
+.waxa-shell-dialog {
+    width: min(640px, 100%);
+    max-height: 88vh;
+    overflow: auto;
+    background: var(--waxa-modal-bg);
+    color: var(--waxa-modal-text);
+    border: 1px solid var(--waxa-modal-border);
+    border-radius: 16px;
+    padding: 20px 22px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+}
+
+.waxa-shell-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.waxa-shell-title {
+    font-size: 17px;
+    font-weight: 600;
+    margin: 0;
+}
+
+.waxa-shell-close {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    border: 1px solid var(--waxa-modal-border);
+    background: transparent;
+    color: var(--waxa-modal-muted);
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+}
+
+.waxa-shell-close:hover {
+    color: var(--waxa-modal-text);
+    background: var(--waxa-rail-hover);
+}
+
+.waxa-create-textarea {
+    width: 100%;
+    min-height: 104px;
+    resize: vertical;
+    border-radius: 12px;
+    border: 1px solid var(--waxa-modal-border);
+    background: var(--waxa-modal-surface);
+    color: var(--waxa-modal-text);
+    padding: 12px 14px;
+    font-size: 13.5px;
+    line-height: 1.55;
+    box-sizing: border-box;
+    outline: none;
+}
+
+.waxa-create-textarea:focus {
+    border-color: var(--waxa-accent, #007aff);
+}
+
+.waxa-create-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.waxa-create-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--waxa-modal-border);
+    background: var(--waxa-modal-surface);
+    color: var(--waxa-modal-text);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.waxa-create-pill.is-accent {
+    border-color: var(--waxa-accent, #007aff);
+    color: var(--waxa-accent, #007aff);
+    background: rgba(0, 122, 255, 0.1);
+}
+
+.waxa-create-atts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.waxa-create-att-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--waxa-modal-surface);
+    border: 1px solid var(--waxa-modal-border);
+    font-size: 12px;
+}
+
+.waxa-create-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.waxa-shell-btn {
+    padding: 7px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--waxa-modal-border);
+    background: var(--waxa-modal-surface);
+    color: var(--waxa-modal-text);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.waxa-shell-btn.is-primary {
+    background: var(--waxa-accent, #007aff);
+    border-color: var(--waxa-accent, #007aff);
+    color: #ffffff;
+}
+
+.waxa-tools-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 10px;
+}
+
+.waxa-tool-card {
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--waxa-modal-border);
+    background: var(--waxa-modal-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.waxa-tool-card h4 {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.waxa-tool-card p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--waxa-modal-muted);
+    line-height: 1.45;
+}
+
+@media (max-width: 720px) {
+    :root { --waxa-rail-w: 56px; }
+    .waxa-rail-item { width: 46px; min-height: 46px; }
+    .waxa-rail-label { font-size: 9.5px; }
+}

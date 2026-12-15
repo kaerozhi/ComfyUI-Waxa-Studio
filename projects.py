@@ -696,6 +696,71 @@ async def projects_page(_request: web.Request) -> web.Response:
     )
 
 
+async def inspirations_list(request: web.Request) -> web.Response:
+    try:
+        limit = int(request.query.get("limit") or 50)
+    except ValueError:
+        limit = 50
+    items = await asyncio.to_thread(_db().list_inspirations, limit)
+    return web.json_response({"inspirations": items}, headers={"Cache-Control": "no-store"})
+
+
+async def inspirations_create(request: web.Request) -> web.Response:
+    payload = await _json_body(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    prompt = str(payload.get("prompt") or "").strip()
+    attachments = payload.get("attachments") if isinstance(payload.get("attachments"), list) else []
+    project_id = str(payload.get("project_id") or "").strip()
+    intent = str(payload.get("intent") or "").strip()
+    if not prompt and not attachments:
+        return web.json_response({"error": "prompt_or_attachments_required"}, status=400)
+    item = await asyncio.to_thread(_db().create_inspiration, prompt, attachments, project_id, intent)
+    return web.json_response({"ok": True, "inspiration": item}, headers={"Cache-Control": "no-store"})
+
+
+async def inspirations_delete(request: web.Request) -> web.Response:
+    payload = await _json_body(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    iid = str(payload.get("id") or "").strip()
+    ok = await asyncio.to_thread(_db().delete_inspiration, iid)
+    return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+
+async def inspirations_promote(request: web.Request) -> web.Response:
+    payload = await _json_body(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    iid = str(payload.get("id") or "").strip()
+    pid = str(payload.get("project_id") or "").strip()
+    title = str(payload.get("new_project_title") or "").strip()
+    try:
+        res = await asyncio.to_thread(_db().promote_inspiration_to_project, iid, pid, title)
+    except KeyError as err:
+        return web.json_response({"error": str(err)}, status=404)
+    return web.json_response(res)
+
+
+async def create_interpret(request: web.Request) -> web.Response:
+    payload = await _json_body(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    prompt = str(payload.get("prompt") or "").strip()
+    attachments = payload.get("attachments") if isinstance(payload.get("attachments"), list) else []
+    parsed = _db().interpret_creation_intent(prompt, attachments)
+    if payload.get("save", False) and (prompt or attachments):
+        item = await asyncio.to_thread(
+            _db().create_inspiration,
+            prompt,
+            attachments,
+            str(payload.get("project_id") or "").strip(),
+            str(payload.get("intent") or "").strip(),
+        )
+        parsed["inspiration"] = item
+    return web.json_response({"ok": True, **parsed}, headers={"Cache-Control": "no-store"})
+
+
 async def static_asset(request: web.Request) -> web.Response:
     name = request.match_info.get("name", "")
     if not name or "/" in name or "\\" in name or ".." in name:
@@ -719,7 +784,13 @@ def register_routes() -> None:
     routes = getattr(instance, "routes", None) if instance else None
     if routes is None:
         return
+    routes.get("/waxa")(projects_page)
     routes.get(ROUTE_PREFIX)(projects_page)
+    routes.get("/waxa/inspirations")(inspirations_list)
+    routes.post("/waxa/inspirations")(inspirations_create)
+    routes.post("/waxa/inspirations/delete")(inspirations_delete)
+    routes.post("/waxa/inspirations/promote")(inspirations_promote)
+    routes.post("/waxa/create/interpret")(create_interpret)
     routes.get(f"{ROUTE_PREFIX}/list")(projects_list)
     routes.get(f"{ROUTE_PREFIX}/choices")(project_choices)
     routes.get(f"{ROUTE_PREFIX}/episode_choices")(episode_choices)

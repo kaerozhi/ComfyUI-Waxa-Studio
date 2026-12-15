@@ -33,7 +33,7 @@ def create_standalone_app() -> web.Application:
     app = web.Application(client_max_size=64 * 1024 * 1024)
 
     async def index_redirect(_request: web.Request) -> web.Response:
-        raise web.HTTPFound("/waxa/projects")
+        raise web.HTTPFound("/waxa")
 
     async def standalone_view(request: web.Request) -> web.Response:
         filename = (request.query.get("filename") or "").strip()
@@ -442,6 +442,12 @@ def create_standalone_app() -> web.Application:
     app.router.add_get("/waxa/providers", standalone_providers)
 
     prefix = projects.ROUTE_PREFIX
+    app.router.add_get("/waxa", projects.projects_page)
+    app.router.add_get("/waxa/inspirations", projects.inspirations_list)
+    app.router.add_post("/waxa/inspirations", projects.inspirations_create)
+    app.router.add_post("/waxa/inspirations/delete", projects.inspirations_delete)
+    app.router.add_post("/waxa/inspirations/promote", projects.inspirations_promote)
+    app.router.add_post("/waxa/create/interpret", projects.create_interpret)
     app.router.add_get(prefix, projects.projects_page)
     app.router.add_get(f"{prefix}/list", projects.projects_list)
     app.router.add_get(f"{prefix}/choices", projects.project_choices)

@@ -1096,20 +1096,21 @@ def _job_durations_map(job_ids: list[str]) -> dict[str, float]:
         return out
 
     found_new: dict[str, float] = {}
-    try:
-        from server import PromptServer
+    if os.environ.get("WAXA_DISABLE_ROUTES") != "1":
+        try:
+            from server import PromptServer
 
-        instance = getattr(PromptServer, "instance", None)
-        queue = getattr(instance, "prompt_queue", None) if instance else None
-        if queue is not None:
-            history = queue.get_history()
-            for jid in missing:
-                dur = _extract_history_duration(history.get(jid))
-                if dur is not None and dur >= 0:
-                    found_new[jid] = dur
-                    out[jid] = dur
-    except Exception:  # noqa: BLE001
-        pass
+            instance = getattr(PromptServer, "instance", None)
+            queue = getattr(instance, "prompt_queue", None) if instance else None
+            if queue is not None:
+                history = queue.get_history()
+                for jid in missing:
+                    dur = _extract_history_duration(history.get(jid))
+                    if dur is not None and dur >= 0:
+                        found_new[jid] = dur
+                        out[jid] = dur
+        except Exception:  # noqa: BLE001
+            pass
 
     if found_new:
         try:
@@ -1297,14 +1298,15 @@ def _media_kind(path: str, mime: str) -> str:
 
 
 def _preview_url(asset_id: str, path: str, mime: str) -> str | None:
-    try:
-        from app.assets.services.preview_rules import view_url
+    if os.environ.get("WAXA_DISABLE_ROUTES") != "1":
+        try:
+            from app.assets.services.preview_rules import view_url
 
-        url = view_url(path)
-        if url:
-            return url
-    except Exception:  # noqa: BLE001 - preview is optional
-        pass
+            url = view_url(path)
+            if url:
+                return url
+        except Exception:  # noqa: BLE001 - preview is optional
+            pass
     source, relative = _split_root(path)
     if source in {"output", "input", "temp"} and relative:
         from urllib.parse import quote

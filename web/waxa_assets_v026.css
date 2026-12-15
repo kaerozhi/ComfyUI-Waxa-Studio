@@ -2498,7 +2498,7 @@
 }
 
 .waxa-assets-toast[data-kind="success"] {
-    border-left-color: #f34718;
+    border-left-color: var(--waxa-accent, #007aff);
 }
 
 .waxa-assets-toast[data-kind="warning"] {

@@ -2,6 +2,7 @@
 // Three focused views: Project List -> Project Workspace (Storyboard Timeline / Studio Assets / Cuts).
 
 import { openAssetChoiceModal, openConfirmModal, openPromptModal } from "./studio_dialogs.js";
+import { mountWaxaSidebar, openCreateDialog } from "./waxa_shell_v080.js?v=0.8.0-dev";
 
 function applyWaxaTheme() {
     let mode = "dark";
@@ -1427,6 +1428,10 @@ function paint() {
     }
     main.replaceChildren();
     if (!state.project) {
+        if (/^\/waxa\/?$/.test(window.location.pathname)) {
+            paintUnifiedHome(main);
+            return;
+        }
         paintProjectList(main);
         return;
     }
@@ -1457,6 +1462,180 @@ function attachChromeScroll(scrollEl) {
         }
         lastTop = cur;
     }, { passive: true });
+}
+
+function paintUnifiedHome(host) {
+    const wrap = element("div", "waxa-studio-home-container");
+
+    // 1. 灵感创作（无门槛直接输入，无需先建项目）
+    const inspSec = element("section", "waxa-studio-home-section");
+    const inspHead = element("div", "waxa-studio-home-head");
+    inspHead.append(element("h2", "waxa-studio-home-title", "灵感创作"));
+    const openCreateBtn = element("button", "waxa-studio-btn is-primary", "＋ 打开 AI 创作对话框");
+    openCreateBtn.type = "button";
+    openCreateBtn.addEventListener("click", () => openCreateDialog());
+    inspHead.append(openCreateBtn);
+    inspSec.append(inspHead);
+
+    const quickBox = element("div", "waxa-studio-genmeta");
+    quickBox.style.cssText = "padding:14px 16px;border-radius:14px;display:flex;flex-direction:column;gap:10px;";
+    const quickInput = document.createElement("textarea");
+    quickInput.className = "waxa-create-textarea";
+    quickInput.style.minHeight = "74px";
+    quickInput.placeholder = "有了一点灵感？直接写下来（支持生图 / 视频 / 音频 / 脚本意图自动识别，无需先建项目）…";
+    const quickBar = element("div", "");
+    quickBar.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;";
+    const quickHint = element("span", "waxa-studio-genmeta-empty", "按意图自动归类：生图 · 视频 · 音频 · 脚本 · 笔记");
+    const quickBtns = element("div", "");
+    quickBtns.style.cssText = "display:flex;gap:8px;";
+    const detailCreateBtn = element("button", "waxa-studio-btn is-subtle", "添加参考附件…");
+    detailCreateBtn.type = "button";
+    detailCreateBtn.addEventListener("click", () => openCreateDialog(quickInput.value.trim()));
+    const quickSaveBtn = element("button", "waxa-studio-btn is-primary", "记录灵感");
+    quickSaveBtn.type = "button";
+    quickBtns.append(detailCreateBtn, quickSaveBtn);
+    quickBar.append(quickHint, quickBtns);
+    quickBox.append(quickInput, quickBar);
+    inspSec.append(quickBox);
+
+    const inspList = element("div", "");
+    inspList.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;";
+    inspSec.append(inspList);
+
+    const loadInspirations = async () => {
+        try {
+            const data = await call("/waxa/inspirations?limit=12");
+            const items = data?.inspirations || [];
+            inspList.replaceChildren();
+            if (!items.length) {
+                inspList.append(element("div", "waxa-studio-empty-box", "还没有灵感记录，写下第一条创作冲动吧。"));
+                return;
+            }
+            for (const item of items) {
+                const card = element("div", "waxa-studio-genmeta");
+                card.style.cssText = "padding:12px 14px;border-radius:12px;display:flex;flex-direction:column;gap:8px;";
+                const topRow = element("div", "");
+                topRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+                const badge = element("span", "waxa-studio-act-badge", item.intent_label || item.intent || "灵感");
+                const timeStr = element("span", "waxa-studio-genmeta-empty", String(item.updated_at || "").slice(0, 16).replace("T", " "));
+                topRow.append(badge, timeStr);
+
+                const bodyText = element("div", "");
+                bodyText.style.cssText = "font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:84px;overflow:hidden;";
+                bodyText.textContent = item.prompt || "(仅附件灵感)";
+
+                const footRow = element("div", "");
+                footRow.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:auto;";
+                if (item.project_id) {
+                    const openProj = element("button", "waxa-studio-btn is-subtle", "打开关联项目");
+                    openProj.type = "button";
+                    openProj.addEventListener("click", () => {
+                        window.location.href = `/waxa/projects#/project/${encodeURIComponent(item.project_id)}`;
+                    });
+                    footRow.append(openProj);
+                } else {
+                    const promoteBtn = element("button", "waxa-studio-btn is-accent-outline", "转为项目");
+                    promoteBtn.type = "button";
+                    promoteBtn.addEventListener("click", async () => {
+                        const res = await call("/waxa/inspirations/promote", { json: { id: item.id } });
+                        if (res?.project_id) {
+                            flash("已转为项目");
+                            window.location.href = `/waxa/projects#/project/${encodeURIComponent(res.project_id)}`;
+                        }
+                    });
+                    footRow.append(promoteBtn);
+                }
+                const delBtn = element("button", "waxa-studio-btn is-subtle", "删除");
+                delBtn.type = "button";
+                delBtn.style.marginLeft = "auto";
+                delBtn.addEventListener("click", async () => {
+                    await call("/waxa/inspirations/delete", { json: { id: item.id } });
+                    void loadInspirations();
+                });
+                footRow.append(delBtn);
+
+                card.append(topRow, bodyText, footRow);
+                inspList.append(card);
+            }
+        } catch {}
+    };
+
+    quickSaveBtn.addEventListener("click", async () => {
+        const text = quickInput.value.trim();
+        if (!text) return;
+        quickSaveBtn.disabled = true;
+        try {
+            const res = await call("/waxa/create/interpret", { json: { prompt: text, save: true } });
+            if (res?.ok) {
+                quickInput.value = "";
+                flash(`已记录：${res.label || "灵感"}`);
+                void loadInspirations();
+            }
+        } finally {
+            quickSaveBtn.disabled = false;
+        }
+    });
+    window.addEventListener("waxa:inspiration-created", () => void loadInspirations(), { once: false });
+    void loadInspirations();
+    wrap.append(inspSec);
+
+    // 2. 近期产出（打通 Assets）
+    const recentSec = element("section", "waxa-studio-home-section");
+    const recentHead = element("div", "waxa-studio-home-head");
+    recentHead.append(element("h2", "waxa-studio-home-title", "近期产出"));
+    const allAssetsLink = element("a", "waxa-studio-btn is-subtle", "查看全部资产 →");
+    allAssetsLink.href = "/waxa/assets";
+    recentHead.append(allAssetsLink);
+    recentSec.append(recentHead);
+
+    const recentGrid = element("div", "");
+    recentGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px;";
+    recentSec.append(recentGrid);
+    fetch("/waxa/assets/query?limit=8&sort=file_time&order=desc")
+        .then((r) => r.json())
+        .then((data) => {
+            recentGrid.replaceChildren();
+            for (const a of data?.assets || []) {
+                const tile = element("a", "waxa-studio-shot-card");
+                tile.href = "/waxa/assets";
+                tile.style.cssText = "text-decoration:none;overflow:hidden;border-radius:10px;display:flex;flex-direction:column;";
+                const img = document.createElement("img");
+                img.loading = "lazy";
+                img.src = a.kind === "video" ? `/waxa/media/thumb?id=${encodeURIComponent(a.id)}&w=320` : (a.preview_url || `/waxa/media/file?id=${encodeURIComponent(a.id)}`);
+                img.style.cssText = "width:100%;aspect-ratio:4/3;object-fit:cover;display:block;";
+                const cap = element("div", "waxa-studio-shot-meta", a.name || "");
+                cap.style.cssText = "padding:6px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;";
+                tile.append(img, cap);
+                recentGrid.append(tile);
+            }
+        })
+        .catch(() => {});
+    wrap.append(recentSec);
+
+    // 3. 最近项目（打通 Studio）
+    const projSec = element("section", "waxa-studio-home-section");
+    const projHead = element("div", "waxa-studio-home-head");
+    projHead.append(element("h2", "waxa-studio-home-title", "最近项目"));
+    const allProjLink = element("a", "waxa-studio-btn is-subtle", "进入项目工作台 →");
+    allProjLink.href = "/waxa/projects";
+    projHead.append(allProjLink);
+    projSec.append(projHead);
+
+    const projGrid = element("div", "waxa-studio-proj-grid");
+    for (const p of (state.projects || []).slice(0, 6)) {
+        const card = element("div", "waxa-studio-proj-card");
+        card.append(element("div", "waxa-studio-proj-title", p.title || T.untitled));
+        const meta = `${p.episode_count || 0} 集 · ${p.shot_count || 0} 镜头`;
+        card.append(element("div", "waxa-studio-proj-meta", meta));
+        card.addEventListener("click", () => {
+            window.location.href = `/waxa/projects#/project/${encodeURIComponent(p.id)}`;
+        });
+        projGrid.append(card);
+    }
+    projSec.append(projGrid);
+    wrap.append(projSec);
+
+    host.append(wrap);
 }
 
 function paintProjectList(host) {
@@ -1630,7 +1809,7 @@ function paintProjectWorkspace(host) {
 
     top.append(crumbs);
     if (!inTimeline && !inEpHome && !inDocEditor) {
-        const docsJumpBtn = element("button", "waxa-studio-btn is-subtle", "灵感与文档");
+        const docsJumpBtn = element("button", "waxa-studio-btn is-subtle", "灵感创作");
         docsJumpBtn.type = "button";
         docsJumpBtn.style.marginLeft = "auto";
         docsJumpBtn.addEventListener("click", () => {
@@ -1944,12 +2123,12 @@ function paintEpisodesTab(host) {
 
     const pageWrap = element("div", "waxa-studio-home-container");
 
-    // 0. 灵感与文档（自由文字 / 小说章节 / 脚本 + 内联媒体槽）
+    // 0. 灵感创作（自由文字 / 小说章节 / 脚本 + 内联媒体槽）
     const docSection = element("section", "waxa-studio-home-section");
     const docHead = element("div", "waxa-studio-home-head");
     const docHeadLeft = element("div", "waxa-studio-home-head-left");
     docHeadLeft.append(
-        element("h2", "waxa-studio-home-title", "灵感与文档"),
+        element("h2", "waxa-studio-home-title", "灵感创作"),
         element("span", "waxa-studio-home-sub", `共 ${docs.length} 篇`),
     );
     const newDocBtn = element("button", "waxa-studio-btn is-accent-outline", "＋ 新建灵感 / 章节");
@@ -5842,6 +6021,12 @@ function installLiveSync() {
 }
 
 paintShell();
+mountWaxaSidebar({
+    active: /^\/waxa\/?$/.test(window.location.pathname) ? "home" : "studio",
+    onSettings: () => {
+        window.location.href = "/waxa/assets?settings=1";
+    },
+});
 window.addEventListener("hashchange", () => void applyRoute());
 void applyRoute();
 installLiveSync();
