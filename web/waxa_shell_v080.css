@@ -513,9 +513,53 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
 }
 
 @media (max-width: 720px) {
-    :root { --waxa-rail-w: 58px; }
-    .waxa-rail-item { width: 42px; height: 42px; }
-    .waxa-rail-item svg { width: 24px; height: 24px; }
+    :root { --waxa-rail-w: 0px; --waxa-mobile-bar-h: 54px; }
+    body.waxa-has-rail {
+        padding-left: 0 !important;
+        padding-top: var(--waxa-mobile-bar-h) !important;
+    }
+    body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
+        left: 0 !important;
+        width: 100% !important;
+        top: var(--waxa-mobile-bar-h) !important;
+        height: calc(100% - var(--waxa-mobile-bar-h)) !important;
+        transition: top 0.22s ease, height 0.22s ease;
+    }
+    body.waxa-has-rail.waxa-rail-hidden .waxa-assets-backdrop.waxa-assets-standalone {
+        top: 0 !important;
+        height: 100% !important;
+    }
+    .waxa-rail {
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: auto;
+        width: 100%;
+        height: var(--waxa-mobile-bar-h);
+        flex-direction: row;
+        justify-content: space-between;
+        padding: 6px 12px;
+        border-right: none;
+        border-bottom: 1px solid var(--waxa-rail-border);
+        transition: transform 0.22s ease;
+    }
+    .waxa-rail.is-mobile-hidden {
+        transform: translateY(-100%);
+    }
+    .waxa-rail-top {
+        flex-direction: row;
+        width: auto;
+        gap: 6px;
+    }
+    .waxa-rail-bottom {
+        margin-top: 0;
+        margin-left: auto;
+        flex-direction: row;
+        width: auto;
+        gap: 6px;
+    }
+    .waxa-rail-item { width: 40px; height: 40px; border-radius: 12px; }
+    .waxa-rail-item svg { width: 23px; height: 23px; }
     .waxa-apple-head { padding: 18px 16px 10px; }
     .waxa-apple-h1 { font-size: 26px; }
     .waxa-settings-page { padding: 0 16px 40px; }

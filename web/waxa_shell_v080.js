@@ -357,4 +357,33 @@ export function mountWaxaSidebar(options = {}) {
 
     rail.append(top, bottom);
     document.body.prepend(rail);
+
+    // Mobile horizontal top bar: hide on scroll down, reveal on scroll up
+    const lastScrollByEl = new WeakMap();
+    const setHidden = (hide) => {
+        rail.classList.toggle("is-mobile-hidden", hide);
+        document.body.classList.toggle("waxa-rail-hidden", hide);
+    };
+    const onScrollCapture = (ev) => {
+        if (window.innerWidth > 720) {
+            if (rail.classList.contains("is-mobile-hidden")) setHidden(false);
+            return;
+        }
+        const t = ev.target === document ? (document.scrollingElement || document.documentElement) : ev.target;
+        if (!t || typeof t.scrollTop !== "number") return;
+        const cur = Math.max(0, t.scrollTop || 0);
+        const prev = lastScrollByEl.get(t);
+        lastScrollByEl.set(t, cur);
+        if (prev === undefined) return;
+        const delta = cur - prev;
+        if (cur <= 12 || delta < -6) {
+            setHidden(false);
+        } else if (delta > 8 && cur > 40) {
+            setHidden(true);
+        }
+    };
+    document.addEventListener("scroll", onScrollCapture, { passive: true, capture: true });
+    window.addEventListener("resize", () => {
+        if (window.innerWidth > 720) setHidden(false);
+    });
 }
