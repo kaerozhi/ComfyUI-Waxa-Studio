@@ -3948,17 +3948,26 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
 
     let curIdx = Math.max(0, startShotId ? playable.findIndex((s) => s.id === startShotId) : 0);
     let imgTimer = 0;
+    let playToken = 0;
 
     const backdrop = element("div", "waxa-studio-modal-back");
     const modal = element("div", "waxa-studio-modal waxa-studio-player-modal");
     modal.setAttribute("role", "dialog");
 
-    const closeModal = () => {
-        window.clearTimeout(imgTimer);
-        const v = stage.querySelector("video");
-        if (v) {
-            try { v.pause(); } catch {}
+    const stopStageMedia = () => {
+        for (const el of stage.querySelectorAll("video, audio")) {
+            try {
+                el.pause();
+                el.removeAttribute("src");
+                el.load();
+            } catch {}
         }
+    };
+
+    const closeModal = () => {
+        playToken += 1;
+        window.clearTimeout(imgTimer);
+        stopStageMedia();
         backdrop.remove();
     };
 
@@ -3992,6 +4001,8 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
     const playAt = (idx) => {
         window.clearTimeout(imgTimer);
         if (idx < 0 || idx >= playable.length) return;
+        const myToken = ++playToken;
+        let didAdvance = false;
         curIdx = idx;
         const shot = playable[curIdx];
         counterEl.textContent = `${curIdx + 1} / ${playable.length}`;
@@ -4003,6 +4014,7 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
         }
         itemEls[curIdx]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
 
+        stopStageMedia();
         stage.replaceChildren();
         const tin = Math.max(0, Number(shot.trim_in_sec || 0));
         const rawOut = Number(shot.trim_out_sec || 0);
@@ -4011,6 +4023,8 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
         infoLabel.textContent = `${shot.title || shot.code || ""} · ${Math.max(0.1, effOut - tin).toFixed(1)}s`;
 
         const advance = () => {
+            if (myToken !== playToken || didAdvance) return;
+            didAdvance = true;
             if (curIdx + 1 < playable.length) playAt(curIdx + 1);
             else playPauseBtn.textContent = "▶ 重播";
         };
@@ -4022,27 +4036,37 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
             video.playsInline = true;
             video.autoplay = true;
             let boundOut = effOut;
+            let hasExplicitTrimOut = rawOut > tin;
 
             video.addEventListener("loadedmetadata", () => {
+                if (myToken !== playToken) return;
                 if (video.duration && Number.isFinite(video.duration)) {
-                    boundOut = rawOut > tin ? Math.min(rawOut, video.duration) : video.duration;
+                    if (rawOut > tin && rawOut < video.duration - 0.08) {
+                        boundOut = rawOut;
+                        hasExplicitTrimOut = true;
+                    } else {
+                        boundOut = video.duration;
+                        hasExplicitTrimOut = false;
+                    }
+                    infoLabel.textContent = `${shot.title || shot.code || ""} · ${Math.max(0.1, boundOut - tin).toFixed(1)}s`;
                 }
                 if (tin > 0) {
                     try { video.currentTime = tin; } catch {}
                 }
             });
             video.addEventListener("timeupdate", () => {
+                if (myToken !== playToken || didAdvance || !hasExplicitTrimOut) return;
                 if ((video.currentTime || 0) >= boundOut - 0.04) {
                     video.pause();
                     advance();
                 }
             });
             video.addEventListener("ended", advance);
-            video.addEventListener("play", () => { playPauseBtn.textContent = "⏸ 暂停"; });
-            video.addEventListener("pause", () => { playPauseBtn.textContent = "▶ 继续"; });
+            video.addEventListener("play", () => { if (myToken === playToken) playPauseBtn.textContent = "⏸ 暂停"; });
+            video.addEventListener("pause", () => { if (myToken === playToken) playPauseBtn.textContent = "▶ 继续"; });
             stage.append(video);
             playPauseBtn.onclick = () => {
-                if (curIdx === playable.length - 1 && (video.ended || (video.currentTime || 0) >= boundOut - 0.06)) {
+                if (curIdx === playable.length - 1 && (video.ended || (hasExplicitTrimOut && (video.currentTime || 0) >= boundOut - 0.06))) {
                     playAt(0);
                     return;
                 }
@@ -4058,8 +4082,8 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
             audio.controls = true;
             audio.autoplay = true;
             audio.addEventListener("ended", advance);
-            audio.addEventListener("play", () => { playPauseBtn.textContent = "⏸ 暂停"; });
-            audio.addEventListener("pause", () => { playPauseBtn.textContent = "▶ 继续"; });
+            audio.addEventListener("play", () => { if (myToken === playToken) playPauseBtn.textContent = "⏸ 暂停"; });
+            audio.addEventListener("pause", () => { if (myToken === playToken) playPauseBtn.textContent = "▶ 继续"; });
             audioBox.append(audio);
             stage.append(audioBox);
             playPauseBtn.onclick = () => {
