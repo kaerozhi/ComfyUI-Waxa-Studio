@@ -12,6 +12,7 @@ import json
 import os
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -48,6 +49,49 @@ def _settings_path() -> str:
     return os.path.join(_settings_dir(), SETTINGS_FILENAME)
 
 
+def _normalize_base_url(value: Any) -> str:
+    url = str(value or "").strip().rstrip("/")
+    if not url:
+        return ""
+    parsed = urlsplit(url)
+    try:
+        _ = parsed.port
+    except ValueError as error:
+        raise ValueError("AI 接口地址包含无效端口。") from error
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("AI 接口地址必须以 http:// 或 https:// 开头。")
+    if parsed.username or parsed.password:
+        raise ValueError("AI 接口地址不能内嵌用户名或密码。")
+    if parsed.query or parsed.fragment:
+        raise ValueError("AI 接口地址不能包含查询参数或 # 片段。")
+    return url
+
+
+def _url_origin(value: Any) -> str:
+    try:
+        url = _normalize_base_url(value)
+        if not url:
+            return ""
+        parsed = urlsplit(url)
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        return f"{parsed.scheme.lower()}://{(parsed.hostname or '').lower()}:{port}"
+    except ValueError:
+        return ""
+
+
+def _atomic_write_json(path: str, payload: dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    os.replace(temporary, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
 def _mask_key(key: str) -> str:
     k = (key or "").strip()
     if not k:
@@ -64,6 +108,7 @@ def load_settings() -> dict[str, Any]:
         "api_key": os.environ.get("WAXA_AI_API_KEY", "").strip() or os.environ.get("OPENAI_API_KEY", "").strip(),
         "model": os.environ.get("WAXA_AI_MODEL", "").strip() or PROVIDER_PRESETS["openai"]["model"],
         "system_prompt": DEFAULT_SYSTEM_PROMPT,
+        "key_origin": "",
     }
     path = _settings_path()
     if os.path.isfile(path):
@@ -71,12 +116,17 @@ def load_settings() -> dict[str, Any]:
             with open(path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
             if isinstance(raw, dict):
-                for k in ("provider", "base_url", "api_key", "model", "system_prompt"):
+                for k in ("provider", "base_url", "api_key", "model", "system_prompt", "key_origin"):
                     val = raw.get(k)
                     if isinstance(val, str) and val.strip():
                         data[k] = val.strip()
         except Exception:  # noqa: BLE001
             pass
+    if data.get("api_key") and not data.get("key_origin"):
+        # Older settings files had no binding field.  Bind them to the URL that
+        # was already configured; every later URL-origin change must re-enter
+        # the key.
+        data["key_origin"] = _url_origin(data.get("base_url"))
     return data
 
 
@@ -85,8 +135,14 @@ def public_settings() -> dict[str, Any]:
     key = s.get("api_key") or ""
     provider = s.get("provider") or "openai"
     base_url = s.get("base_url") or ""
+    bound = not key or not base_url or _url_origin(base_url) == (s.get("key_origin") or "")
     # Local Ollama doesn't require an API key
-    is_configured = bool(base_url and s.get("model") and (key or provider == "ollama" or "127.0.0.1" in base_url or "localhost" in base_url))
+    is_configured = bool(
+        bound
+        and base_url
+        and s.get("model")
+        and (key or provider == "ollama" or "127.0.0.1" in base_url or "localhost" in base_url)
+    )
     return {
         "provider": provider,
         "base_url": base_url,
@@ -94,6 +150,7 @@ def public_settings() -> dict[str, Any]:
         "has_key": bool(key),
         "key_hint": _mask_key(key),
         "configured": is_configured,
+        "credential_rebind_required": bool(key and base_url and not bound),
         "system_prompt": s.get("system_prompt") or DEFAULT_SYSTEM_PROMPT,
         "presets": PROVIDER_PRESETS,
     }
@@ -102,26 +159,42 @@ def public_settings() -> dict[str, Any]:
 def save_settings(payload: dict[str, Any]) -> dict[str, Any]:
     cur = load_settings()
     provider = str(payload.get("provider") or cur.get("provider") or "custom").strip()
-    base_url = str(payload.get("base_url") if "base_url" in payload else cur.get("base_url") or "").strip().rstrip("/")
+    base_url = _normalize_base_url(
+        payload.get("base_url") if "base_url" in payload else cur.get("base_url") or ""
+    )
     model = str(payload.get("model") if "model" in payload else cur.get("model") or "").strip()
     system_prompt = str(payload.get("system_prompt") if "system_prompt" in payload else cur.get("system_prompt") or DEFAULT_SYSTEM_PROMPT).strip()
 
-    api_key = cur.get("api_key") or ""
-    if payload.get("clear_key"):
+    current_key = cur.get("api_key") or ""
+    supplied_key = (
+        payload["api_key"].strip()
+        if isinstance(payload.get("api_key"), str) and payload["api_key"].strip()
+        else ""
+    )
+    clear_key = bool(payload.get("clear_key"))
+    old_origin = cur.get("key_origin") or _url_origin(cur.get("base_url"))
+    new_origin = _url_origin(base_url)
+    if current_key and new_origin != old_origin and not supplied_key and not clear_key:
+        raise ValueError("更改 AI 接口地址后，需要重新填写 API Key（或先清除旧 Key）。")
+    if clear_key:
         api_key = ""
-    elif isinstance(payload.get("api_key"), str) and payload["api_key"].strip():
-        api_key = payload["api_key"].strip()
+        key_origin = ""
+    elif supplied_key:
+        api_key = supplied_key
+        key_origin = new_origin
+    else:
+        api_key = current_key
+        key_origin = old_origin if api_key else ""
 
     out = {
         "provider": provider,
         "base_url": base_url,
         "api_key": api_key,
+        "key_origin": key_origin,
         "model": model,
         "system_prompt": system_prompt or DEFAULT_SYSTEM_PROMPT,
     }
-    os.makedirs(_settings_dir(), exist_ok=True)
-    with open(_settings_path(), "w", encoding="utf-8") as fh:
-        json.dump(out, fh, ensure_ascii=False, indent=2)
+    _atomic_write_json(_settings_path(), out)
     return public_settings()
 
 
@@ -174,6 +247,14 @@ async def chat_complete(
     pub = public_settings()
     parsed = studio_db.interpret_creation_intent(prompt, attachments)
 
+    if pub.get("credential_rebind_required"):
+        return {
+            "ok": False,
+            "configured": False,
+            "error": "credential_rebind_required",
+            "message": "AI 接口地址已变化，请重新填写 API Key 后再试。",
+            **parsed,
+        }
     if not pub["configured"]:
         return {
             "ok": False,
@@ -183,7 +264,16 @@ async def chat_complete(
             **parsed,
         }
 
-    base_url = settings["base_url"].rstrip("/")
+    try:
+        base_url = _normalize_base_url(settings["base_url"])
+    except ValueError as err:
+        return {
+            "ok": False,
+            "configured": False,
+            "error": "ai_bad_base_url",
+            "message": str(err),
+            **parsed,
+        }
     endpoint = f"{base_url}/chat/completions" if not base_url.endswith("/chat/completions") else base_url
 
     user_parts = [prompt.strip()]
@@ -222,8 +312,21 @@ async def chat_complete(
     timeout = aiohttp.ClientTimeout(total=60)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(endpoint, headers=headers, json=body) as resp:
+            async with session.post(
+                endpoint,
+                headers=headers,
+                json=body,
+                allow_redirects=False,
+            ) as resp:
                 raw_text = await resp.text()
+                if 300 <= resp.status < 400:
+                    return {
+                        "ok": False,
+                        "configured": True,
+                        "error": "redirect_blocked",
+                        "message": "AI 接口返回了重定向。为避免 API Key 被转发到其他地址，已拒绝跟随。",
+                        **parsed,
+                    }
                 if resp.status >= 400:
                     return {
                         "ok": False,

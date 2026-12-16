@@ -1,6 +1,8 @@
 // Loaded both by ComfyUI and by the standalone manager page at /waxa/assets,
 // where the app shell is absent: imports stay conditional and ``api`` falls
 // back to plain fetch.
+import { PLUGIN_VERSION } from "./waxa/version.js";
+
 const STANDALONE = window.__WAXA_STANDALONE__ === true;
 
 let app = null;
@@ -10,13 +12,23 @@ if (!STANDALONE) {
     ({ api: comfyApi } = await import("../../scripts/api.js"));
 }
 
+function isServerRootPath(url) {
+    return (
+        url.startsWith("/api") ||
+        url.startsWith("/waxa/") ||
+        url === "/waxa" ||
+        url.startsWith("/view")
+    );
+}
+
 const api = {
     fetchApi: (path, options) => {
         if (comfyApi?.fetchApi) return comfyApi.fetchApi(path, options);
         const url = String(path ?? "");
-        // Server-provided paths sometimes arrive already prefixed with /api.
+        // Server-provided paths sometimes arrive already rooted at /waxa or
+        // /view. Only bare asset paths need the standalone /api prefix.
         return window.fetch(
-            url.startsWith("/api") ? url : `/api${url}`,
+            isServerRootPath(url) ? url : `/api${url}`,
             options,
         );
     },
@@ -24,14 +36,13 @@ const api = {
         if (comfyApi?.apiURL) return comfyApi.apiURL(path);
         const url = String(path ?? "");
         if (/^https?:\/\//i.test(url)) return url;
-        return url.startsWith("/api") ? url : `/api${url}`;
+        return isServerRootPath(url) ? url : `/api${url}`;
     },
 };
 
 const EXTENSION_NAME = "Waxa.CivitaiPublish";
 const API_BASE = "/waxa/civitai";
 const MENU_MARK = "waxaCivitai";
-const PLUGIN_VERSION = "0.7.0";
 
 const STRINGS = {
     zh: {

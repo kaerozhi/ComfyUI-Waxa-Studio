@@ -24,7 +24,10 @@ from typing import Any
 
 from aiohttp import web
 
-from .assets_query import read_generation_meta
+try:
+    from .assets_query import read_generation_meta
+except ImportError:  # standalone script / top-level test import
+    from assets_query import read_generation_meta  # type: ignore
 
 _ROUTES_REGISTERED = False
 _AUTO_TASK: asyncio.Task[None] | None = None
@@ -406,12 +409,81 @@ def _organize_file(
             "from": os.path.relpath(source, root),
             "to": os.path.relpath(target, root),
         }
+    operation_id = ""
+    log_db = ""
+    try:
+        try:
+            from . import waxa_ops
+        except ImportError:
+            import waxa_ops  # type: ignore
+
+        try:
+            from . import studio_db
+        except ImportError:
+            import studio_db  # type: ignore
+
+        operation_id = waxa_ops.new_operation_id("organize")
+        log_db = studio_db.db_path()
+        waxa_ops.try_log_event(
+            log_db,
+            operation_id,
+            "organize",
+            "planned",
+            source=source,
+            target=target,
+        )
+    except Exception:  # noqa: BLE001 - audit setup must not block a move
+        operation_id = ""
+
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    shutil.move(source, target)
+    try:
+        shutil.move(source, target)
+    except Exception as error:
+        if operation_id:
+            waxa_ops.try_log_event(
+                log_db,
+                operation_id,
+                "organize",
+                "failed",
+                source=source,
+                target=target,
+                error=str(error),
+            )
+        raise
     # Keep the asset row in step with the file. Only when that is impossible does
     # the (throttled) full rescan run.
-    if not _retarget_content(source, target):
-        _reseed_output()
+    try:
+        retargeted = bool(_retarget_content(source, target))
+        if not retargeted:
+            _reseed_output()
+    except Exception as error:
+        rollback_error = ""
+        try:
+            shutil.move(target, source)
+        except Exception as rollback_exc:  # noqa: BLE001
+            rollback_error = str(rollback_exc)
+        if operation_id:
+            waxa_ops.try_log_event(
+                log_db,
+                operation_id,
+                "organize",
+                "rolled_back",
+                source=source,
+                target=target,
+                error=str(error),
+                rollback_error=rollback_error,
+            )
+        raise OSError(f"organize retarget failed: {error}") from error
+    if operation_id:
+        waxa_ops.try_log_event(
+            log_db,
+            operation_id,
+            "organize",
+            "completed",
+            source=source,
+            target=target,
+            retargeted=retargeted,
+        )
     return {
         "moved": True,
         "from": os.path.relpath(source, root),
@@ -544,6 +616,17 @@ def _reseed_output() -> bool:
     directly. This walk is throttled because it is expensive on a large library.
     """
     global _LAST_SEED
+    # Only a running PromptServer owns a live asset seeder.  Standalone mode
+    # and unit tests can import the ComfyUI package from disk without having
+    # initialised its database, so starting a scan here would walk the user's
+    # real output directory in the background.
+    try:
+        from server import PromptServer
+
+        if getattr(PromptServer, "instance", None) is None:
+            return False
+    except Exception:  # noqa: BLE001 - no ComfyUI runtime
+        return False
     now = time.time()
     if now - _LAST_SEED < SEED_MIN_INTERVAL_SECONDS:
         return False

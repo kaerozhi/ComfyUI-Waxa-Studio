@@ -32,9 +32,13 @@ def assets_db_path() -> str:
 def open_assets_ro(db_path: str | None = None, *, timeout: float = 15.0) -> sqlite3.Connection:
     """Open ComfyUI's assets database in read-only mode safely."""
     target = db_path or assets_db_path()
-    return sqlite3.connect(
-        f"{Path(target).resolve().as_uri()}?mode=ro",
-        uri=True,
+    try:
+        from .waxa_sqlite import connect_readonly
+    except ImportError:  # standalone top-level import
+        from waxa_sqlite import connect_readonly  # type: ignore
+
+    return connect_readonly(
+        target,
         timeout=timeout,
         check_same_thread=False,
     )

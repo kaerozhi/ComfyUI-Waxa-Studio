@@ -27,9 +27,25 @@ import tempfile
 import threading
 import time
 import zipfile
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
+
+try:
+    from . import waxa_assets_mv
+except ImportError:  # standalone top-level import
+    import waxa_assets_mv  # type: ignore
+
+try:
+    from . import waxa_asset_batch
+except ImportError:  # standalone top-level import
+    import waxa_asset_batch  # type: ignore
+
+try:
+    from . import waxa_version
+except ImportError:  # standalone top-level import
+    import waxa_version  # type: ignore
 
 _ROUTES_REGISTERED = False
 
@@ -59,6 +75,17 @@ _DUPE_TABLE = "waxa_dupe_ids"
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _readonly_uri(db_path: str) -> str:
+    """Build a SQLite read-only URI that works with Windows drive letters."""
+
+    try:
+        from .waxa_sqlite import sqlite_readonly_uri
+    except ImportError:  # standalone top-level import
+        from waxa_sqlite import sqlite_readonly_uri  # type: ignore
+
+    return sqlite_readonly_uri(db_path)
 
 
 def _assets_db_path() -> str:
@@ -212,6 +239,188 @@ MEDIA_EXTENSIONS = tuple(
     for extension in group
 )
 
+SORTS_MV = {
+    "generated": "(mv.mtime_ns is null), mv.mtime_ns",
+    "created": "mv.created_at",
+    "name": "mv.name_lower",
+    "size": "(mv.size_bytes is null), mv.size_bytes",
+    "rating": "(mv.rating is null), mv.rating",
+}
+
+
+def _mv_roots() -> dict[str, str]:
+    return {name: prefix for name, prefix in _root_prefixes().items() if prefix}
+
+
+def _mv_prefixes() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name, prefix in _mv_roots().items():
+        key = prefix.replace("\\", "/").lower().rstrip("/")
+        if key:
+            out[name] = key + "/"
+    return out
+
+
+def _mv_usable() -> bool:
+    """True when the materialized projection matches the live asset DB."""
+    if os.environ.get("WAXA_DISABLE_ASSET_MV") == "1":
+        return False
+    try:
+        source = _assets_db_path()
+        index = _index_path()
+    except Exception:  # noqa: BLE001
+        return False
+    if not source or not os.path.isfile(source) or not os.path.isfile(index):
+        return False
+    try:
+        if waxa_assets_mv.is_current(source, index):
+            return True
+        waxa_assets_mv.start_background(
+            source, index, _mv_roots(), EXTENSION_GROUPS
+        )
+    except Exception:  # noqa: BLE001 - any failure keeps the canonical path
+        pass
+    return False
+
+
+def _build_mv_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
+    """Equivalent of :func:`_build_where` over the materialized projection."""
+    where: list[str] = ["mv.is_missing = 0"]
+    params: list[Any] = []
+    source = (query.get("source") or "media").lower()
+    media_type = (query.get("media_type") or "all").lower()
+    if media_type not in EXTENSION_GROUPS:
+        media_type = "all"
+    skip_media_filter = source == "all" and media_type == "all"
+    if not skip_media_filter:
+        if media_type in EXTENSION_GROUPS:
+            where.append("mv.kind = ?")
+            params.append(media_type)
+        else:
+            where.append("mv.kind in ('image', 'video', 'audio')")
+
+    prefixes = _mv_prefixes()
+    if source in prefixes:
+        where.append("mv.source = ?")
+        params.append(source)
+    elif source != "all":
+        chosen = ["output"] if _output_only() else ["output", "input", "temp"]
+        chosen = [name for name in chosen if name in prefixes]
+        if chosen:
+            where.append(
+                "mv.source in (" + ",".join("?" * len(chosen)) + ")"
+            )
+            params.extend(chosen)
+
+    for folder in _hidden_folders():
+        key = "/" + str(folder).replace("\\", "/").strip("/").lower() + "/"
+        if key != "//":
+            where.append("instr(mv.path_key, ?) = 0")
+            params.append(key)
+
+    rating = (query.get("rating") or "all").lower()
+    if rating == "none":
+        where.append("mv.rating is null")
+    elif rating in {"1", "2", "3", "4", "5"}:
+        where.append("mv.rating = ?")
+        params.append(int(rating))
+
+    for tag in _csv(query.get("tags")):
+        if tag.startswith("waxa:rating:"):
+            continue
+        where.append("instr(mv.tags_keys, ?) > 0")
+        params.append(f"\x1f{tag}\x1f")
+
+    version = (query.get("version") or "all").lower()
+    if version == "main":
+        where.append(
+            "(mv.version_set = '' or mv.version_main is null or mv.version_main != 0)"
+        )
+    elif version and version not in {"all", "any"}:
+        where.append("mv.version_set = ?")
+        params.append(version)
+
+    text = (query.get("q") or "").strip()
+    if text:
+        field = (query.get("search_field") or "").lower()
+
+        def term_clause(token: str) -> tuple[str, list[str]]:
+            pat = f"%{_escape_like(token.lower())}%"
+            if field == "tag":
+                return (
+                    "lower(mv.tags_keys) like ? escape '\\'",
+                    [pat],
+                )
+            if field == "name":
+                return ("mv.name_lower like ? escape '\\'", [pat])
+            return (
+                "(mv.name_lower like ? escape '\\' "
+                "or mv.title_lower like ? escape '\\' "
+                "or mv.description_lower like ? escape '\\' "
+                "or mv.tags_lower like ? escape '\\')",
+                [pat, pat, pat, pat],
+            )
+
+        or_groups = [
+            group.strip()
+            for group in re.split(r"\s+(?:OR|or)\s+", text)
+            if group.strip()
+        ]
+        group_sqls: list[str] = []
+        group_params: list[str] = []
+        for group in or_groups:
+            tokens = [tok for tok in re.split(r"[\s,，+]+", group) if tok]
+            and_sqls: list[str] = []
+            for token in tokens:
+                negate = False
+                if len(token) > 1 and token[0] in ("-", "!"):
+                    negate = True
+                    token = token[1:]
+                alts = [alt for alt in token.split("|") if alt]
+                if not alts:
+                    continue
+                if len(alts) == 1:
+                    clause, clause_params = term_clause(alts[0])
+                else:
+                    parts: list[str] = []
+                    clause_params = []
+                    for alt in alts:
+                        part, part_params = term_clause(alt)
+                        parts.append(part)
+                        clause_params.extend(part_params)
+                    clause = "(" + " or ".join(parts) + ")"
+                if negate:
+                    clause = f"not ({clause})"
+                and_sqls.append(clause)
+                group_params.extend(clause_params)
+            if and_sqls:
+                group_sqls.append("(" + " and ".join(and_sqls) + ")")
+        if group_sqls:
+            where.append("(" + " or ".join(group_sqls) + ")")
+            params.extend(group_params)
+
+    after = _day_bounds_ns(query.get("after"), end=False)
+    if after is not None:
+        where.append("mv.mtime_ns >= ?")
+        params.append(after)
+    before = _day_bounds_ns(query.get("before"), end=True)
+    if before is not None:
+        where.append("mv.mtime_ns <= ?")
+        params.append(before)
+    if query.get("has_meta") in {"1", "true"}:
+        where.append("mv.has_meta = 1")
+
+    folder = _relative_folder(query.get("folder"))
+    if folder and source in prefixes:
+        base = prefixes[source]
+        target = base + folder.lower().replace("\\", "/").strip("/") + "/"
+        where.append("(mv.path_key >= ? and mv.path_key < ?)")
+        params.extend([target, _upper_bound(target)])
+        if (query.get("folder_recursive") or "1").lower() not in {"1", "true"}:
+            where.append("instr(substr(mv.path_key, ?), '/') = 0")
+            params.append(len(target) + 1)
+    return where, params
+
 
 def _day_bounds_ns(value: str | None, *, end: bool) -> int | None:
     """Convert a YYYY-MM-DD local date into an epoch-nanosecond bound."""
@@ -317,7 +526,7 @@ def _compute_duplicate_groups(db_path: str, cached: dict[str, Any]) -> list[dict
 
     groups: list[dict[str, Any]] = []
     try:
-        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+        con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
         try:
             # Two shapes of the same problem: one path with several contents,
             # and one content registered by several assets.
@@ -654,7 +863,7 @@ def _batches_sync(min_size: int = 2, since: str | None = None, limit: int = 4000
         "order by a.created_at desc limit ?"
     )
     params.append(limit)
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
     con.row_factory = sqlite3.Row
     try:
         rows = con.execute(sql, params).fetchall()
@@ -882,7 +1091,7 @@ def _tags_sync(limit: int) -> dict[str, Any]:
     if not os.path.exists(db_path):
         return {"tags": []}
     con = sqlite3.connect(
-        f"file:{db_path}?mode=ro", uri=True, timeout=15, check_same_thread=False
+        _readonly_uri(db_path), uri=True, timeout=15, check_same_thread=False
     )
     try:
         dupe_sql = (
@@ -917,8 +1126,41 @@ def _stats_sync() -> dict[str, int]:
     if not os.path.exists(db_path):
         raise RuntimeError("asset database not found")
 
+    if _mv_usable():
+        con = sqlite3.connect(
+            _readonly_uri(db_path), uri=True, timeout=15, check_same_thread=False
+        )
+        try:
+            con.execute(
+                "attach database ? as waxa", (_readonly_uri(_index_path()),)
+            )
+            where = ["mv.is_missing = 0", "mv.kind in ('image', 'video', 'audio')"]
+            params: list[Any] = []
+            for folder in _hidden_folders():
+                key = "/" + str(folder).replace("\\", "/").strip("/").lower() + "/"
+                if key != "//":
+                    where.append("instr(mv.path_key, ?) = 0")
+                    params.append(key)
+            if _prepare_dupes(con):
+                where.append(
+                    "not exists (select 1 from temp."
+                    f"{_DUPE_TABLE} d where d.id = mv.asset_id)"
+                )
+            counts = {group: 0 for group in EXTENSION_GROUPS}
+            for kind, count in con.execute(
+                "select mv.kind, count(*) from waxa.waxa_asset_mv mv "
+                f"where {' and '.join(where)} group by mv.kind",
+                params,
+            ):
+                if kind in counts:
+                    counts[str(kind)] = int(count or 0)
+            counts["total"] = counts["image"] + counts["video"] + counts["audio"]
+            return counts
+        finally:
+            con.close()
+
     con = sqlite3.connect(
-        f"file:{db_path}?mode=ro", uri=True, timeout=15, check_same_thread=False
+        _readonly_uri(db_path), uri=True, timeout=15, check_same_thread=False
     )
     try:
         counts: dict[str, int] = {}
@@ -961,6 +1203,17 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     if not os.path.exists(db_path):
         raise RuntimeError("asset database not found")
 
+    exclude_project_id = str(query.get("exclude_project_id") or "").strip()[:128]
+    exclude_episode_project_id = str(
+        query.get("exclude_episode_project_id") or ""
+    ).strip()[:128]
+    exclude_episode_id = str(query.get("exclude_episode_id") or "").strip()[:128]
+    exclude_self_episode_project_id = str(
+        query.get("exclude_self_episode_project_id") or ""
+    ).strip()[:128]
+    exclude_self_episode_id = str(
+        query.get("exclude_self_episode_id") or ""
+    ).strip()[:128]
     index_path = _index_path()
     has_index = _index_ready()
     want_workflow = query.get("has_workflow") in {"1", "true"}
@@ -970,13 +1223,18 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     if (want_workflow or want_prompt or want_resource) and not has_index:
         return {"error": "index_missing", "index": dict(_INDEX_STATE)}
 
-    where, params = _build_where(query)
+    use_mv = _mv_usable()
+    alias = "mv" if use_mv else "f"
+    if use_mv:
+        where, params = _build_mv_where(query)
+    else:
+        where, params = _build_where(query)
     if want_workflow:
-        where.append("f.has_workflow = 1")
+        where.append(f"{alias}.has_workflow = 1")
     if want_prompt:
-        where.append("f.has_prompt = 1")
+        where.append(f"{alias}.has_prompt = 1")
     if want_resource:
-        where.append("waxa_match_resource(f.resources, ?, ?) = 1")
+        where.append(f"waxa_match_resource({alias}.resources, ?, ?) = 1")
         params.extend([want_resource, want_resource_type])
 
     sort = (query.get("sort") or "generated").lower()
@@ -996,47 +1254,135 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     offset = max(0, offset)
 
     con = sqlite3.connect(
-        f"file:{db_path}?mode=ro", uri=True, timeout=15, check_same_thread=False
+        _readonly_uri(db_path), uri=True, timeout=15, check_same_thread=False
     )
     con.row_factory = sqlite3.Row
     if want_resource:
         con.create_function("waxa_match_resource", 3, _match_resource)
     try:
-        if has_index:
-            con.execute("attach database ? as waxa", (index_path,))
-            if want_resource:
-                fcols = {row[1] for row in con.execute("pragma waxa.table_info(flags)").fetchall()}
-                has_res_data = (
-                    "resources" in fcols
-                    and con.execute("select 1 from waxa.flags where resources is not null limit 1").fetchone() is not None
-                )
-                if not has_res_data:
-                    _start_index()
-                    return {"error": "index_missing", "index": dict(_INDEX_STATE)}
-        if _prepare_dupes(con):
-            where.append(_dupe_clause("a.id"))
-        join = (
-            "left join waxa.flags f on f.content_id = a.content_id"
-            if has_index
-            else ""
+        if has_index or use_mv:
+            con.execute(
+                "attach database ? as waxa", (_readonly_uri(index_path),)
+            )
+        if has_index and want_resource:
+            fcols = {row[1] for row in con.execute("pragma waxa.table_info(flags)").fetchall()}
+            has_res_data = (
+                "resources" in fcols
+                and con.execute("select 1 from waxa.flags where resources is not null limit 1").fetchone() is not None
+            )
+            if not has_res_data:
+                _start_index()
+                return {"error": "index_missing", "index": dict(_INDEX_STATE)}
+        if (use_mv or has_index) and _prepare_dupes(con):
+            where.append(
+                _dupe_clause("mv.asset_id" if use_mv else "a.id")
+            )
+        # Other projects/episodes live in the separate studio SQLite file.
+        # Put their asset ids in a keyed temp table once and let SQLite
+        # exclude them while sorting/paginating instead of filtering a single
+        # page client-side.
+        excluded_ids: list[str] = []
+        needs_self = bool(
+            exclude_self_episode_project_id and exclude_self_episode_id
         )
-        # LIMIT/OFFSET are inlined, not bound: with a parameterised limit and a
-        # filter on top, SQLite stops pushing the limit into the sort and the
-        # same page goes from 40 ms to a full second.
-        sql = f"""
-            select a.id, a.name, a.mime_type, a.created_at, a.user_metadata, a.job_id,
-                   a.system_metadata is not null as has_meta,
-                   ac.path, ac.size_bytes, ac.mtime_ns,
-                   {"f.has_workflow, f.has_prompt," if has_index else ""}
-                   (select group_concat(t.tag_name, char(31))
-                      from asset_tags t where t.asset_id = a.id) as tag_list
-              from assets a
-              join asset_contents ac on ac.id = a.content_id
-              {join}
-             where {" and ".join(where)}
-             order by {SORTS[sort]} {order}, a.id asc
-             limit {limit + 1} offset {offset}
-        """
+        if (
+            exclude_project_id
+            or (exclude_episode_project_id and exclude_episode_id)
+            or needs_self
+        ):
+            try:
+                try:
+                    from . import studio_db
+                except ImportError:
+                    import studio_db  # type: ignore
+            except Exception as error:  # noqa: BLE001 - keep grid usable
+                print(f"[waxa] studio_db unavailable for asset exclusion: {error}")
+                studio_db = None
+            if studio_db is not None:
+                lookups: list[tuple[Any, tuple[str, ...]]] = []
+                if exclude_project_id:
+                    lookups.append(
+                        (studio_db.asset_ids_in_other_projects, (exclude_project_id,))
+                    )
+                if exclude_episode_project_id and exclude_episode_id:
+                    lookups.append(
+                        (
+                            studio_db.asset_ids_in_other_episodes,
+                            (exclude_episode_project_id, exclude_episode_id),
+                        )
+                    )
+                if needs_self:
+                    lookups.append(
+                        (
+                            studio_db.asset_ids_in_episode,
+                            (exclude_self_episode_project_id, exclude_self_episode_id),
+                        )
+                    )
+                for fn, args in lookups:
+                    try:
+                        excluded_ids.extend(fn(*args) or [])
+                    except Exception as error:  # noqa: BLE001
+                        print(f"[waxa] asset exclusion lookup failed: {error}")
+        if excluded_ids:
+            try:
+                con.execute(
+                    "create temp table if not exists waxa_excluded_assets "
+                    "(asset_id text primary key)"
+                )
+                con.executemany(
+                    "insert or ignore into waxa_excluded_assets (asset_id) values (?)",
+                    [(asset_id,) for asset_id in dict.fromkeys(excluded_ids)],
+                )
+                id_column = "mv.asset_id" if use_mv else "a.id"
+                where.append(
+                    "not exists (select 1 from temp.waxa_excluded_assets x "
+                    f"where x.asset_id = {id_column})"
+                )
+            except sqlite3.Error:
+                # Never let an optional picker filter break the whole grid.
+                pass
+        if use_mv:
+            # The projection already carries every column this page needs;
+            # no JSON extraction, tag subquery or join to the main DB.
+            sql = f"""
+                select mv.asset_id as id, mv.name, mv.mime_type, mv.created_at,
+                       mv.user_metadata, mv.job_id, mv.has_meta,
+                       mv.path, mv.size_bytes, mv.mtime_ns,
+                       mv.has_workflow, mv.has_prompt,
+                       mv.tags as tag_list
+                  from waxa.waxa_asset_mv mv
+                 where {" and ".join(where)}
+                 order by {SORTS_MV[sort]} {order}, mv.asset_id asc
+                 limit {limit + 1} offset {offset}
+            """
+            total_from = "from waxa.waxa_asset_mv mv"
+        else:
+            join = (
+                "left join waxa.flags f on f.content_id = a.content_id"
+                if has_index
+                else ""
+            )
+            # LIMIT/OFFSET are inlined, not bound: with a parameterised limit and a
+            # filter on top, SQLite stops pushing the limit into the sort and the
+            # same page goes from 40 ms to a full second.
+            sql = f"""
+                select a.id, a.name, a.mime_type, a.created_at, a.user_metadata, a.job_id,
+                       a.system_metadata is not null as has_meta,
+                       ac.path, ac.size_bytes, ac.mtime_ns,
+                       {"f.has_workflow, f.has_prompt," if has_index else ""}
+                       (select group_concat(t.tag_name, char(31))
+                          from asset_tags t where t.asset_id = a.id) as tag_list
+                  from assets a
+                  join asset_contents ac on ac.id = a.content_id
+                  {join}
+                 where {" and ".join(where)}
+                 order by {SORTS[sort]} {order}, a.id asc
+                 limit {limit + 1} offset {offset}
+            """
+            total_from = (
+                "from assets a join asset_contents ac on ac.id = a.content_id "
+                + join
+            )
         rows = con.execute(sql, params).fetchall()
         # One extra row answers "is there more" even when hidden duplicates
         # shorten a page.
@@ -1046,9 +1392,7 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
         if offset == 0:
             # Exact total only for the first page; "load more" reuses it.
             total = con.execute(
-                f"select count(*) from assets a "
-                f"join asset_contents ac on ac.id = a.content_id {join} "
-                f"where {' and '.join(where)}",
+                f"select count(*) {total_from} where {' and '.join(where)}",
                 params,
             ).fetchone()[0]
         # Fold metadata/tags from hidden duplicate siblings so keeper cards in the
@@ -1288,46 +1632,30 @@ def _version_info(metadata: Any) -> dict[str, Any] | None:
     return {"set": set_id, "index": index, "main": bool(raw.get("main"))}
 
 
-def _versions_sync(asset_id: str) -> dict[str, Any]:
-    """Every member of one asset's version set, oldest first.
-
-    The grid only shows the main member, so this is how a caller learns what
-    else exists: the detail page draws them as a strip, and the project editor
-    will offer them as the takes a clip can point at.
-    """
-    db_path = _assets_db_path()
-    if not os.path.exists(db_path) or not asset_id:
+def _versions_with_con(
+    con: sqlite3.Connection, asset_id: str, dupe: str
+) -> dict[str, Any]:
+    row = con.execute(
+        f"select a.user_metadata from assets a where a.id = ? {dupe}",
+        (asset_id,),
+    ).fetchone()
+    if row is None:
         return {"set": None, "versions": []}
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
-    con.row_factory = sqlite3.Row
     try:
-        # The hidden-duplicate clause needs its temp table; without duplicates
-        # there is no table and no clause to add.
-        dupe = f"and {_dupe_clause('a.id')}" if _prepare_dupes(con) else ""
-        row = con.execute(
-            f"select a.user_metadata from assets a where a.id = ? {dupe}",
-            (asset_id,),
-        ).fetchone()
-        if row is None:
-            return {"set": None, "versions": []}
-        try:
-            metadata = json.loads(row["user_metadata"] or "{}") or {}
-        except (TypeError, ValueError):
-            metadata = {}
-        version = _version_info(metadata)
-        if version is None:
-            return {"set": None, "versions": []}
-        rows = con.execute(
-            "select a.id, a.name, a.created_at, a.user_metadata, a.mime_type, "
-            "ac.path, ac.size_bytes "
-            "from assets a join asset_contents ac on ac.id = a.content_id "
-            "where json_extract(a.user_metadata, '$.waxa_version.set') = ? "
-            f"{dupe}",
-            (version["set"],),
-        ).fetchall()
-    finally:
-        con.close()
-
+        metadata = json.loads(row["user_metadata"] or "{}") or {}
+    except (TypeError, ValueError):
+        metadata = {}
+    version = _version_info(metadata)
+    if version is None:
+        return {"set": None, "versions": []}
+    rows = con.execute(
+        "select a.id, a.name, a.created_at, a.user_metadata, a.mime_type, "
+        "ac.path, ac.size_bytes "
+        "from assets a join asset_contents ac on ac.id = a.content_id "
+        "where json_extract(a.user_metadata, '$.waxa_version.set') = ? "
+        f"{dupe}",
+        (version["set"],),
+    ).fetchall()
     versions = []
     for item in rows:
         try:
@@ -1349,6 +1677,48 @@ def _versions_sync(asset_id: str) -> dict[str, Any]:
         )
     versions.sort(key=lambda row: (row["version"]["index"], row["created_at"] or ""))
     return {"set": version["set"], "versions": versions}
+
+
+def _versions_sync(asset_id: str) -> dict[str, Any]:
+    """Every member of one asset's version set, oldest first.
+
+    The grid only shows the main member, so this is how a caller learns what
+    else exists: the detail page draws them as a strip, and the project editor
+    will offer them as the takes a clip can point at.
+    """
+    db_path = _assets_db_path()
+    if not os.path.exists(db_path) or not asset_id:
+        return {"set": None, "versions": []}
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
+    con.row_factory = sqlite3.Row
+    try:
+        # The hidden-duplicate clause needs its temp table; without duplicates
+        # there is no table and no clause to add.
+        dupe = f"and {_dupe_clause('a.id')}" if _prepare_dupes(con) else ""
+        return _versions_with_con(con, asset_id, dupe)
+    finally:
+        con.close()
+
+
+def _versions_batch_sync(ids: list[str]) -> dict[str, Any]:
+    """Resolve several version strips over one connection."""
+
+    wanted = list(dict.fromkeys(str(i).strip() for i in ids if str(i or "").strip()))[:200]
+    if not wanted:
+        return {}
+    db_path = _assets_db_path()
+    if not os.path.exists(db_path):
+        return {asset_id: {"set": None, "versions": []} for asset_id in wanted}
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
+    con.row_factory = sqlite3.Row
+    try:
+        dupe = f"and {_dupe_clause('a.id')}" if _prepare_dupes(con) else ""
+        return {
+            asset_id: _versions_with_con(con, asset_id, dupe)
+            for asset_id in wanted
+        }
+    finally:
+        con.close()
 
 
 def _split_root(path: str) -> tuple[str, str]:
@@ -1751,7 +2121,7 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
     if not os.path.exists(db_path):
         return {"error": "asset_not_found"}
 
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
     try:
         row = con.execute(
             "select a.content_id, ac.path from assets a "
@@ -1827,7 +2197,7 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
         result["reason"] = "outside_media_roots"
         return result
 
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
     try:
         remaining = con.execute(
             "select count(*) from assets a join asset_contents ac "
@@ -1914,7 +2284,7 @@ def _move_sync(asset_id: str, folder: str) -> dict[str, Any]:
     db_path = _assets_db_path()
     if not os.path.exists(db_path):
         return {"error": "asset_not_found"}
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
     try:
         row = con.execute(
             "select ac.path from assets a "
@@ -1963,6 +2333,62 @@ def _move_sync(asset_id: str, folder: str) -> dict[str, Any]:
     return {"ok": True, "path": target, "from": path}
 
 
+def _move_batch_sync(ids: list[str], folder: str) -> dict[str, Any]:
+    """Move a selection in one worker thread instead of one thread per id."""
+
+    moved: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    for asset_id in ids[:500]:
+        result = _move_sync(str(asset_id), folder)
+        if result.get("ok"):
+            moved.append(result)
+        else:
+            failed.append({"id": asset_id, **result})
+    return {
+        "moved": len(moved),
+        "failed": len(failed),
+        "items": moved,
+        "errors": failed,
+    }
+
+
+def _asset_batch_sync(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """One-thread dispatcher for bulk rating/tag/delete actions."""
+
+    db_path = _assets_db_path()
+    if not db_path or not os.path.exists(db_path):
+        return {"ok": False, "error": "asset_database_unavailable"}, 409
+    action = str(payload.get("action") or "").strip().lower()
+    ids = payload.get("ids")
+    if not isinstance(ids, list) or not ids:
+        return {"ok": False, "error": "ids_required"}, 400
+    ids = [str(value) for value in ids][:500]
+    if action in {"rate", "rating"}:
+        result = waxa_asset_batch.batch_rate(
+            db_path, ids, payload.get("rating", 0)
+        )
+    elif action in {"tag_add", "tags_add", "add_tags"}:
+        result = waxa_asset_batch.batch_tags(
+            db_path, ids, payload.get("tags") or [], remove=False
+        )
+    elif action in {"tag_remove", "tags_remove", "remove_tags"}:
+        result = waxa_asset_batch.batch_tags(
+            db_path, ids, payload.get("tags") or [], remove=True
+        )
+    elif action in {"delete", "archive", "delete_file"}:
+        delete_file = bool(payload.get("delete_file")) or action == "delete_file"
+        result = waxa_asset_batch.batch_delete(
+            ids, delete_file, _delete_sync
+        )
+    else:
+        return {"ok": False, "error": "unknown_action"}, 400
+    _reset_dupe_cache()
+    if not result.get("ok"):
+        return result, 400
+    result["action"] = action
+    return result, 200
+
+
 def _zip_sync(ids: list[str]) -> dict[str, Any]:
     """Pack the files behind ``ids`` into one zip in ComfyUI's temp directory.
 
@@ -1976,7 +2402,7 @@ def _zip_sync(ids: list[str]) -> dict[str, Any]:
     db_path = _assets_db_path()
     if not os.path.exists(db_path):
         return {"error": "asset_not_found"}
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
     try:
         marks = ",".join("?" for _ in wanted)
         rows = con.execute(
@@ -2061,7 +2487,7 @@ def _meta_sync(asset_id: str, light: bool = False) -> dict[str, Any] | None:
     db_path = _assets_db_path()
     if not os.path.exists(db_path):
         return None
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
     con.row_factory = sqlite3.Row
     try:
         row = con.execute(
@@ -2235,6 +2661,16 @@ def _index_status() -> dict[str, Any]:
                 status["state"] = "done"
         except sqlite3.Error:
             pass
+    try:
+        mv_state = waxa_assets_mv.build_state(path)
+        mv_state["current"] = waxa_assets_mv.is_current(_assets_db_path(), path)
+        status["materialized"] = mv_state
+    except Exception as error:  # noqa: BLE001
+        status["materialized"] = {
+            "state": "error",
+            "error": str(error),
+            "current": False,
+        }
     return status
 
 
@@ -2266,7 +2702,7 @@ def _build_index_blocking() -> None:
         index.commit()
 
         source = sqlite3.connect(
-            f"file:{_assets_db_path()}?mode=ro", uri=True, timeout=15
+            _readonly_uri(_assets_db_path()), uri=True, timeout=15
         )
         try:
             rows = source.execute(
@@ -2353,6 +2789,15 @@ def _build_index_blocking() -> None:
         totals = index.execute(
             "select coalesce(sum(has_workflow),0), coalesce(sum(has_prompt),0) from flags"
         ).fetchone()
+        index.execute(
+            "create table if not exists waxa_meta (key text primary key, value text not null)"
+        )
+        index.execute(
+            "insert into waxa_meta (key, value) values ('flags_version', ?) "
+            "on conflict(key) do update set value=excluded.value",
+            (str(time.time_ns()),),
+        )
+        index.commit()
         _set_index_state(
             state="done",
             scanned=scanned,
@@ -2360,6 +2805,15 @@ def _build_index_blocking() -> None:
             has_prompt=int(totals[1]),
             finished_at=time.time(),
         )
+        try:
+            waxa_assets_mv.start_background(
+                _assets_db_path(),
+                index_path,
+                _mv_roots(),
+                EXTENSION_GROUPS,
+            )
+        except Exception:  # noqa: BLE001 - canonical queries remain available
+            pass
     except Exception as error:  # noqa: BLE001 - surfaced through the status route
         _set_index_state(state="error", error=str(error), finished_at=time.time())
     finally:
@@ -2448,7 +2902,7 @@ def _durations_for_asset_ids(ids: list[str]) -> dict[str, float]:
     db_path = _assets_db_path()
     if not os.path.exists(db_path):
         return {}
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10)
+    con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=10)
     try:
         ph = ",".join("?" * len(clean))
         rows = con.execute(
@@ -2541,18 +2995,10 @@ async def asset_move(request: web.Request) -> web.Response:
     if _safe_folder(folder) is None:
         return web.json_response({"error": "invalid_folder"}, status=400)
 
-    moved: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
-    for asset_id in ids[:500]:
-        result = await asyncio.to_thread(_move_sync, str(asset_id), folder)
-        if result.get("ok"):
-            moved.append(result)
-        else:
-            failed.append({"id": asset_id, **result})
-    return web.json_response(
-        {"moved": len(moved), "failed": len(failed), "items": moved, "errors": failed},
-        headers={"Cache-Control": "no-store"},
+    result = await asyncio.to_thread(
+        _move_batch_sync, [str(asset_id) for asset_id in ids], folder
     )
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
 
 
 async def asset_download(request: web.Request) -> web.Response:
@@ -2591,12 +3037,10 @@ async def asset_versions(request: web.Request) -> web.Response:
     batch = request.query.get("ids") or ""
     if batch:
         wanted = [text.strip() for text in batch.split(",") if text.strip()][:200]
-        out: dict[str, Any] = {}
-        for asset_id in wanted:
-            try:
-                out[asset_id] = await asyncio.to_thread(_versions_sync, asset_id)
-            except Exception:  # noqa: BLE001 - one bad id must not sink the strip
-                out[asset_id] = {"set": None, "versions": []}
+        try:
+            out = await asyncio.to_thread(_versions_batch_sync, wanted)
+        except Exception:  # noqa: BLE001 - one bad id must not sink the strip
+            out = {asset_id: {"set": None, "versions": []} for asset_id in wanted}
         return web.json_response({"versions": out}, headers={"Cache-Control": "no-store"})
 
     asset_id = request.query.get("id") or ""
@@ -2607,6 +3051,22 @@ async def asset_versions(request: web.Request) -> web.Response:
     except Exception as error:  # noqa: BLE001 - a strip is not worth a 500
         return web.json_response({"set": None, "versions": [], "error": str(error)})
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
+
+
+async def asset_batch(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        payload = None
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "invalid_json"}, status=400)
+    try:
+        result, status = await asyncio.to_thread(_asset_batch_sync, payload)
+    except Exception as error:  # noqa: BLE001 - report, never 500 the loop
+        return web.json_response(
+            {"ok": False, "error": str(error)}, status=500
+        )
+    return web.json_response(result, status=status, headers={"Cache-Control": "no-store"})
 
 
 async def asset_duplicates(_request: web.Request) -> web.Response:
@@ -2640,10 +3100,12 @@ async def asset_folders(request: web.Request) -> web.Response:
 
 
 STANDALONE_PAGE = """<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-waxa-auth-client="1">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="waxa-version" content="__WAXA_VERSION__">
 <title>Waxa 管理器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235b9dff' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='1.5' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3C/svg%3E">
 <style>
@@ -2659,9 +3121,10 @@ STANDALONE_PAGE = """<!doctype html>
         overflow: hidden;
     }
 </style>
+<script src="/waxa/static/waxa_auth_client_v081.js?v=__WAXA_VERSION__"></script>
 </head>
 <body>
-<script type="module" src="/waxa/static/waxa_assets_page_v026.js?v=0.8.1"></script>
+<script type="module" src="/waxa/static/waxa_assets_page_v026.js?v=__WAXA_VERSION__"></script>
 </body>
 </html>
 """
@@ -2674,7 +3137,7 @@ async def assets_page(request: web.Request) -> web.Response:
     app, which is the difference between a sub-second reload and a full boot.
     """
     return web.Response(
-        text=STANDALONE_PAGE,
+        text=waxa_version.render_page(STANDALONE_PAGE),
         content_type="text/html",
         headers={"Cache-Control": "no-store"},
     )
@@ -2692,9 +3155,9 @@ async def assets_static(request: web.Request) -> web.Response:
     reload. ``no-cache`` keeps the ETag revalidation (304s stay cheap) while
     guaranteeing the next load sees the current file.
     """
-    web_dir = os.path.normpath(_web_directory())
+    web_dir = os.path.realpath(_web_directory())
     tail = request.match_info.get("tail", "")
-    target = os.path.normpath(os.path.join(web_dir, tail))
+    target = os.path.realpath(os.path.join(web_dir, tail))
     try:
         inside = os.path.commonpath([web_dir, target]) == web_dir
     except ValueError:
@@ -2733,6 +3196,7 @@ def register_routes() -> None:
     if routes is None:
         return
     routes.get("/waxa/assets")(assets_page)
+    routes.get("/waxa/assets/")(assets_page)
     # The page pulls its module and stylesheet from here instead of the
     # /extensions mount, so it can be loaded outside ComfyUI's app shell.
     web_dir = _web_directory()
@@ -2752,6 +3216,7 @@ def register_routes() -> None:
     routes.post("/waxa/assets/move")(asset_move)
     routes.get("/waxa/assets/download")(asset_download)
     routes.get("/waxa/assets/versions")(asset_versions)
+    routes.post("/waxa/assets/batch")(asset_batch)
     routes.get("/waxa/assets/batches")(asset_batches)
     routes.get("/waxa/assets/duplicates")(asset_duplicates)
     routes.post("/waxa/assets/duplicates/merge")(asset_merge_duplicates)

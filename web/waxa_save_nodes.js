@@ -822,16 +822,23 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
   const CATEGORIES = isAudio
     ? [["voice_ref", "音色参考"], ["dialogue", "台词"], ["bgm", "音乐·BGM"], ["sfx", "音效"]]
     : isVideo
-    ? [["scene", "场景视频"], ["character", "角色动作"], ["style", "风格·其他"]]
-    : [["character", "角色"], ["scene", "场景"], ["prop", "物品"], ["style", "风格·其他"]];
+    ? [["scene", "场景视频"], ["character", "角色动作"], ["style_ref", "风格参考"]]
+    : [["character", "角色"], ["scene", "场景"], ["prop", "物品"], ["poster", "海报"], ["storyboard_ref", "分镜参考"], ["style_ref", "风格参考"]];
+  const normalizeCatType = (rawType) => (rawType === "style" ? "style_ref" : rawType);
+  const fallbackCat = CATEGORIES[CATEGORIES.length - 1][0];
 
   let allItems = [];
   const parseState = () => {
     try {
       const obj = JSON.parse(String(selW.value || "{}"));
+      const selected = Array.isArray(obj?.selected)
+        ? obj.selected.map((s) => (s && s.type === "style" ? { ...s, type: "style_ref" } : s))
+        : [];
+      const merge_categories = (obj?.merge_categories && typeof obj.merge_categories === "object") ? { ...obj.merge_categories } : {};
+      if (merge_categories.style && !merge_categories.style_ref) merge_categories.style_ref = true;
       return {
-        selected: Array.isArray(obj?.selected) ? obj.selected : [],
-        merge_categories: (obj?.merge_categories && typeof obj.merge_categories === "object") ? obj.merge_categories : {},
+        selected,
+        merge_categories,
       };
     } catch {
       return { selected: [], merge_categories: {} };
@@ -850,7 +857,8 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     if (!isAudio && !isVideo) {
       const byCat = new Map(CATEGORIES.map(([k]) => [k, []]));
       for (const it of state.selected) {
-        const cat = byCat.has(it.type) ? it.type : "style";
+        const normType = normalizeCatType(it.type);
+        const cat = byCat.has(normType) ? normType : fallbackCat;
         byCat.get(cat).push(it);
       }
       for (const [cat, label] of CATEGORIES) {
@@ -866,7 +874,7 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
       }
     } else {
       for (const it of state.selected) {
-        const catLabel = CATEGORIES.find(([k]) => k === it.type)?.[1] || "";
+        const catLabel = CATEGORIES.find(([k]) => k === normalizeCatType(it.type))?.[1] || "";
         slots.push({ name: catLabel ? `${catLabel}·${it.name || it.id}` : (it.name || it.id), type: outputType });
       }
     }
@@ -1060,7 +1068,10 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     const minW = Math.round(126 * (cardScale / 100));
 
     for (const [catKey, catLabel] of CATEGORIES) {
-      const items = allItems.filter((it) => (CATEGORIES.some(([k]) => k === it.type) ? it.type : CATEGORIES[CATEGORIES.length - 1][0]) === catKey);
+      const items = allItems.filter((it) => {
+        const normType = normalizeCatType(it.type);
+        return (CATEGORIES.some(([k]) => k === normType) ? normType : fallbackCat) === catKey;
+      });
       const box = document.createElement("div");
       box.style.cssText =
         "border:1px solid #2e2e36;border-radius:8px;padding:8px;background:#1e1e24;transition:border-color .15s,background .15s;";

@@ -28,7 +28,7 @@ import re
 import struct
 import time
 import zlib
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import aiohttp
@@ -42,10 +42,14 @@ except ImportError:  # standalone mode
 DEFAULT_MCP_URL = "https://mcp.civitai.com/mcp"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # upload_image's documented limit
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-USER_AGENT = "ComfyUI-Waxa-Studio/0.7.0"
+try:
+    from .waxa_version import VERSION as PLUGIN_VERSION
+except ImportError:  # standalone / top-level import
+    from waxa_version import VERSION as PLUGIN_VERSION  # type: ignore
+
+USER_AGENT = f"ComfyUI-Waxa-Studio/{PLUGIN_VERSION}"
 
 #: Shown in the publish dialog so a stale frontend/backend is obvious.
-PLUGIN_VERSION = "0.7.0"
 
 #: PNG text chunks this feature owns. Everything else in the file is copied
 #: through untouched, so the image bytes and any foreign metadata survive.
@@ -100,6 +104,24 @@ def _settings_path() -> str:
     return os.path.join(_settings_dir(), "civitai.json")
 
 
+def _url_origin(value: object) -> str:
+    try:
+        parsed = urlparse(str(value or "").strip())
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return ""
+        return f"{parsed.scheme.lower()}://{parsed.hostname.lower()}:{port}"
+    except ValueError:
+        return ""
+
+
+def _proxy_key(value: object) -> str:
+    text = str(value or "").strip().lower()
+    if text in {"none", "direct", "off"}:
+        return "none"
+    return text
+
+
 def _default_settings() -> dict[str, Any]:
     return {
         "api_key": "",
@@ -124,6 +146,11 @@ def _read_settings() -> dict[str, Any]:
         pass
     except (OSError, ValueError) as error:
         print(f"[waxa-tools] could not read Civitai settings: {error}")
+    if str(settings.get("api_key") or "").strip():
+        if not settings.get("key_mcp_origin"):
+            settings["key_mcp_origin"] = _url_origin(settings.get("mcp_url"))
+        if "key_proxy" not in settings:
+            settings["key_proxy"] = _proxy_key(settings.get("proxy"))
     return settings
 
 
@@ -151,15 +178,38 @@ def _mask_key(key: str) -> str:
     return f"{key[:4]}{'•' * 8}{key[-4:]}"
 
 
-def _resolve_key(explicit: str | None) -> str:
+_UNSET = object()
+_REBIND_MESSAGE = "修改 MCP 地址或代理后，需要重新输入 Civitai API Key（或先清除旧 Key）。"
+
+
+def _resolve_key(explicit: str | None, *, proxy_override: object = _UNSET) -> str:
     """Resolve the key in the order the UI expects: typed > saved > env."""
 
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
-    saved = str(_read_settings().get("api_key") or "").strip()
+    settings = _read_settings()
+    saved = str(settings.get("api_key") or "").strip()
     if saved:
+        if _url_origin(settings.get("mcp_url")) != str(settings.get("key_mcp_origin") or ""):
+            raise CivitaiError(_REBIND_MESSAGE, code="credential_rebind_required", status=400)
+        if proxy_override is not _UNSET and _proxy_key(proxy_override) != str(
+            settings.get("key_proxy") or ""
+        ):
+            raise CivitaiError(_REBIND_MESSAGE, code="credential_rebind_required", status=400)
         return saved
     return os.environ.get("CIVITAI_API_KEY", "").strip()
+
+
+def _request_proxy(settings: dict[str, Any], body: dict[str, Any]) -> tuple[str | None, bool]:
+    """Return ``(proxy, explicitly_supplied)`` while accepting the masked UI value."""
+
+    if not isinstance(body.get("proxy"), str):
+        return None, False
+    incoming = body["proxy"].strip()
+    existing = str(settings.get("proxy") or "").strip()
+    if existing and incoming == _mask_proxy(existing):
+        incoming = existing
+    return _normalize_proxy(incoming), True
 
 
 def _env_proxy() -> str:
@@ -1030,7 +1080,7 @@ def _link_target(value: Any) -> tuple[str | None, Any]:
 def _scalar(nodes: dict[str, Any], value: Any, depth: int = 0) -> Any:
     """Resolve a literal, following links through primitive-like nodes."""
 
-    if depth > 12:
+    if depth > 24:
         return None
     target, _ = _link_target(value)
     if target is None:
@@ -1039,10 +1089,57 @@ def _scalar(nodes: dict[str, Any], value: Any, depth: int = 0) -> Any:
     if not isinstance(node, dict):
         return None
     inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+    if _is_switch(inputs):
+        chosen = _choose_switch(nodes, node, inputs, depth)
+        if chosen is None:
+            return None
+        return _scalar(nodes, chosen, depth + 1)
     for key in ("value", "int", "float", "string", "seed", "noise_seed",
-                "steps", "text"):
+                "steps", "text", "source", "input", "number", "boolean"):
         if key in inputs:
             return _scalar(nodes, inputs[key], depth + 1)
+    if len(inputs) == 1:
+        return _scalar(nodes, next(iter(inputs.values())), depth + 1)
+    return None
+
+
+def _truthy(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+    return None
+
+
+def _is_switch(inputs: dict[str, Any]) -> bool:
+    return "switch" in inputs and (
+        "on_true" in inputs or "on_false" in inputs
+    )
+
+
+def _choose_switch(
+    nodes: dict[str, Any],
+    node: dict[str, Any],
+    inputs: dict[str, Any],
+    depth: int = 0,
+) -> Any:
+    enabled = _truthy(_scalar(nodes, inputs.get("switch"), depth + 1))
+    if enabled is None:
+        return None
+    chosen = "on_true" if enabled else "on_false"
+    if chosen in inputs:
+        return inputs[chosen]
+    class_type = str(node.get("class_type") or "").lower()
+    if "soft" in class_type:
+        other = "on_false" if enabled else "on_true"
+        if other in inputs:
+            return inputs[other]
     return None
 
 
@@ -1053,32 +1150,131 @@ _TEXT_KEYS = (
 
 
 def _collect_text(nodes: dict[str, Any], value: Any,
-                  seen: set[str] | None = None) -> str:
-    """Follow conditioning links back to their CLIP text encoders."""
+                  seen: set[str] | None = None, depth: int = 0) -> str:
+    """Follow conditioning and string links back to prompt text.
 
+    Modern ComfyUI graphs rarely wire ``CLIPTextEncode.text`` straight to a
+    widget: strings come from primitives, switches, preview nodes and
+    JoinStringMulti helpers.  The old resolver only understood CLIP encoders,
+    so those images reached Civitai with an empty prompt.
+    """
+
+    if depth > 80:
+        return ""
+    if isinstance(value, str):
+        return value
     seen = seen if seen is not None else set()
     target, _ = _link_target(value)
     if target is None:
-        return str(value) if isinstance(value, str) else ""
+        return ""
     if target in seen or len(seen) > 200:
         return ""
     seen.add(target)
-    node = nodes.get(target)
-    if not isinstance(node, dict):
-        return ""
-    inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
-    pieces: list[str] = []
-    text = inputs.get("text")
-    if isinstance(text, str):
-        pieces.append(text)
-    elif _link_target(text)[0] is not None:
-        pieces.append(_collect_text(nodes, text, seen))
-    for key in _TEXT_KEYS:
-        if key in inputs:
-            piece = _collect_text(nodes, inputs[key], seen)
+    try:
+        node = nodes.get(target)
+        if not isinstance(node, dict):
+            return ""
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        class_type = str(node.get("class_type") or "")
+
+        if _is_switch(inputs):
+            chosen = _choose_switch(nodes, node, inputs, depth)
+            return _collect_text(nodes, chosen, seen, depth + 1) if chosen is not None else ""
+
+        if class_type == "JoinStringMulti" or (
+            "string_1" in inputs and ("inputcount" in inputs or "delimiter" in inputs)
+        ):
+            try:
+                count = int(_scalar(nodes, inputs.get("inputcount")) or 0)
+            except (TypeError, ValueError):
+                count = 0
+            indices = [
+                int(match.group(1))
+                for key in inputs
+                if (match := re.fullmatch(r"string_(\d+)", key))
+            ]
+            limit = min(128, max([count, *indices]))
+            delimiter = _scalar(nodes, inputs.get("delimiter", ""))
+            delimiter = delimiter if isinstance(delimiter, str) else ""
+            parts: list[str] = []
+            for index in range(1, limit + 1):
+                key = f"string_{index}"
+                if key not in inputs:
+                    continue
+                piece = _collect_text(nodes, inputs[key], seen, depth + 1)
+                if piece:
+                    parts.append(piece)
+            return delimiter.join(parts)
+
+        if class_type in {"JoinStrings", "StringConcatenate"}:
+            delimiter = _scalar(nodes, inputs.get("delimiter", ""))
+            delimiter = delimiter if isinstance(delimiter, str) else ""
+            parts = []
+            for key in ("string_a", "string_b", "string1", "string2",
+                        "string_1", "string_2"):
+                if key in inputs:
+                    piece = _collect_text(nodes, inputs[key], seen, depth + 1)
+                    if piece:
+                        parts.append(piece)
+            return delimiter.join(parts)
+
+        if class_type.startswith("StringFormat") or "f_string" in inputs:
+            template = _collect_text(
+                nodes, inputs.get("f_string", inputs.get("format", "")), seen, depth + 1
+            )
+            values: dict[str, str] = {}
+            for key, item in inputs.items():
+                if key in {"f_string", "format"}:
+                    continue
+                name = key[7:] if key.startswith("values.") else key
+                if name and name not in values:
+                    values[name] = _collect_text(nodes, item, seen, depth + 1)
+
+            def replace(match: re.Match[str]) -> str:
+                key = match.group(1).strip()
+                return values.get(key, match.group(0))
+
+            return re.sub(r"\{([^{}]+)\}", replace, template)
+
+        if "source" in inputs and (
+            class_type == "PreviewAny" or len(inputs) <= 2
+        ):
+            return _collect_text(nodes, inputs["source"], seen, depth + 1)
+
+        if class_type == "MOSSImageLayoutPrompt":
+            return _collect_text(nodes, inputs.get("prompt"), seen, depth + 1)
+
+        if class_type in {"Reroute", "SetNode", "GetNode"}:
+            for key in ("source", "input", "value"):
+                if key in inputs:
+                    return _collect_text(nodes, inputs[key], seen, depth + 1)
+            if len(inputs) == 1:
+                return _collect_text(nodes, next(iter(inputs.values())), seen, depth + 1)
+            return ""
+
+        pieces: list[str] = []
+        if "text" in inputs:
+            piece = _collect_text(nodes, inputs["text"], seen, depth + 1)
             if piece:
                 pieces.append(piece)
-    return "\n".join(piece for piece in pieces if piece)
+        else:
+            for key in ("text_g", "text_l", "prompt", "positive_prompt",
+                        "negative_prompt", "value", "string"):
+                if key not in inputs:
+                    continue
+                piece = _collect_text(nodes, inputs[key], seen, depth + 1)
+                if piece and piece not in pieces:
+                    pieces.append(piece)
+        if not pieces:
+            for key in _TEXT_KEYS:
+                if key not in inputs:
+                    continue
+                piece = _collect_text(nodes, inputs[key], seen, depth + 1)
+                if piece and piece not in pieces:
+                    pieces.append(piece)
+        return "\n".join(piece for piece in pieces if piece)
+    finally:
+        seen.discard(target)
 
 
 def _find_node(nodes: dict[str, Any], value: Any) -> dict[str, Any] | None:
@@ -1116,12 +1312,178 @@ def _sampler_field(nodes: dict[str, Any], sampler: dict[str, Any],
     return None
 
 
-def _model_chain(nodes: dict[str, Any], value: Any) -> tuple[str | None, list[str]]:
+_LORA_REF_RE = re.compile(
+    r"<lora:([^:>]+):([^:>]+)(?::([^:>]+))?>", re.IGNORECASE
+)
+# Lenient variant for tags already present in a prompt. Civitai's own
+# parser only understands the canonical no-space form; anything this matches
+# can be normalised to it before publishing.
+_LORA_PROMPT_TAG_RE = re.compile(
+    r"<\s*(?:lora|lycoris?|locon|dora)\s*:\s*([^:>]+?)\s*:\s*([^:>]+?)"
+    r"(?:\s*:\s*[^:>]+?)?\s*>",
+    re.IGNORECASE,
+)
+_ANY_LORA_TAG_RE = re.compile(
+    r"<\s*(?:lora|lycoris?|locon|dora)\s*:[^<>]*?>",
+    re.IGNORECASE,
+)
+_SENSITIVE_DETAIL_FIELD_RE = re.compile(
+    r"(?:^|,\s*)(?:Lora hashes|Civitai resources)\s*:\s*"
+    r"(?:\"(?:[^\"\\]|\\.)*\"|\[[^\]]*\])",
+    re.IGNORECASE,
+)
+_HASHES_FIELD_RE = re.compile(
+    r"(?:^|,\s*)Hashes\s*:\s*(\"(?:[^\"\\]|\\.)*\"|\{[^}]*\})",
+    re.IGNORECASE,
+)
+
+
+def _strip_lora_tags(text: str) -> str:
+    """Never publish private LoRA names embedded in prompt tags."""
+
+    if not text:
+        return ""
+    if not _ANY_LORA_TAG_RE.search(text):
+        return text
+    cleaned = _ANY_LORA_TAG_RE.sub("", text)
+    cleaned = re.sub(r"\s+,", ",", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s*,\s*(?:,\s*)+", ", ", cleaned)
+    cleaned = re.sub(r"(?m)^\s*,\s*", "", cleaned)
+    cleaned = re.sub(r"\s*,\s*$", "", cleaned.strip())
+    return cleaned.strip()
+
+
+def _strip_sensitive_details(details: str) -> str:
+    """Drop LoRA hash/resource fields that Civitai would otherwise parse."""
+
+    if not details or not (
+        _SENSITIVE_DETAIL_FIELD_RE.search(details)
+        or _HASHES_FIELD_RE.search(details)
+    ):
+        return details or ""
+    cleaned = _SENSITIVE_DETAIL_FIELD_RE.sub("", details)
+
+    def clean_hashes(match: re.Match[str]) -> str:
+        raw = match.group(1)
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, str):
+                parsed = json.loads(parsed)
+        except (TypeError, ValueError):
+            return match.group(0)
+        if not isinstance(parsed, dict):
+            return match.group(0)
+        kept = {
+            str(key): value
+            for key, value in parsed.items()
+            if not str(key).lower().startswith("lora:")
+        }
+        if not kept:
+            return ""
+        encoded = json.dumps(kept, ensure_ascii=False)
+        if raw.startswith('"'):
+            encoded = json.dumps(encoded, ensure_ascii=False)
+        return f", Hashes: {encoded}"
+
+    cleaned = _HASHES_FIELD_RE.sub(clean_hashes, cleaned)
+    cleaned = re.sub(r"^\s*,\s*", "", cleaned)
+    cleaned = re.sub(r"\s*,\s*(?:,\s*)+", ", ", cleaned)
+    cleaned = re.sub(r"\s*,\s*$", "", cleaned.strip())
+    return cleaned.strip()
+
+
+def _detail_field_value(details: str, key: str) -> str:
+    """Read one comma-separated A1111 metadata field from ``details``."""
+
+    if not details:
+        return ""
+    match = re.search(
+        r"(?:^|,\s*)" + re.escape(key) + r"\s*:\s*"
+        r"(\"(?:[^\"\\]|\\.)*\"|\{[^{}]*\}|\[[^\[\]]*\]|[^,\n]*)",
+        details,
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    raw = match.group(1).strip()
+    if raw.startswith('"') and raw.endswith('"'):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, str):
+                return parsed
+        except (TypeError, ValueError):
+            pass
+        raw = raw[1:-1]
+    return raw
+
+
+def _remove_detail_fields(details: str, keys: set[str] | list[str]) -> str:
+    """Remove named fields (and their separators) from an A1111 details line."""
+
+    cleaned = details or ""
+    for key in keys:
+        pattern = re.compile(
+            r"(?:^|,\s*)" + re.escape(key) + r"\s*:\s*"
+            r"(?:\"(?:[^\"\\]|\\.)*\"|\{[^{}]*\}|\[[^\[\]]*\]|[^,\n]*)",
+            re.IGNORECASE,
+        )
+        cleaned = pattern.sub("", cleaned)
+    cleaned = re.sub(r"^\s*,\s*", "", cleaned)
+    cleaned = re.sub(r"\s*,\s*(?:,\s*)+", ", ", cleaned)
+    cleaned = re.sub(r"\s*,\s*$", "", cleaned.strip())
+    return cleaned.strip()
+
+
+def _extract_lora_tags(text: str) -> list[tuple[str, float | None]]:
+    """Read LoRA names/weights from prompt tags that were already in a PNG."""
+
+    loras: list[tuple[str, float | None]] = []
+    seen: set[str] = set()
+    for match in _LORA_PROMPT_TAG_RE.finditer(text or ""):
+        name = match.group(1).strip()
+        if not name:
+            continue
+        key = _resource_key(name)
+        if key in seen:
+            continue
+        seen.add(key)
+        loras.append((name, _as_float(match.group(2))))
+    return loras
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _resource_key(name: str) -> str:
+    base = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    for extension in (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft"):
+        if base.lower().endswith(extension):
+            return base[:-len(extension)].lower()
+    return base.lower()
+
+
+def _model_chain(
+    nodes: dict[str, Any], value: Any
+) -> tuple[str | None, list[tuple[str, float | None]]]:
+    """Walk the MODEL graph from the sampler back to the base loader.
+
+    Returns ``(checkpoint, loras)`` with LoRAs in application order.  Only
+    enabled rows in LoRA Manager nodes count: the widget ``text`` also lists
+    disabled rows, while the runtime loads only entries with ``active: true``.
+    """
+
     checkpoint = None
-    loras: list[str] = []
+    blocks: list[list[tuple[str, float | None]]] = []
     seen: set[str] = set()
     current = value
-    while True:
+    for _ in range(300):
         target, _ = _link_target(current)
         if target is None or target in seen:
             break
@@ -1130,23 +1492,107 @@ def _model_chain(nodes: dict[str, Any], value: Any) -> tuple[str | None, list[st
         if not isinstance(node, dict):
             break
         inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
-        if "lora_name" in inputs and "model" in inputs:
-            name = inputs.get("lora_name")
-            if isinstance(name, str) and name:
-                loras.append(name)
-            current = inputs.get("model")
+        class_type = str(node.get("class_type") or "")
+
+        if _is_switch(inputs):
+            chosen = _choose_switch(nodes, node, inputs)
+            if chosen is None:
+                break
+            current = chosen
             continue
+
+        block: list[tuple[str, float | None]] = []
+        loras_value = inputs.get("loras")
+        if isinstance(loras_value, dict) and "__value__" in loras_value:
+            loras_value = loras_value["__value__"]
+        if isinstance(loras_value, list):
+            for item in loras_value:
+                if not isinstance(item, dict) or item.get("active") is not True:
+                    continue
+                name = item.get("name") or item.get("lora") or item.get("path")
+                if isinstance(name, str) and name.strip():
+                    block.append((name.strip(), _as_float(item.get("strength"))))
+        elif class_type == "Lora Loader (LoraManager)" and isinstance(
+            inputs.get("text"), str
+        ):
+            # Very old LoRA Manager graphs stored only the syntax string.
+            for match in _LORA_REF_RE.finditer(inputs["text"]):
+                block.append((match.group(1).strip(), _as_float(match.group(2))))
+        if block:
+            blocks.append(block)
+        if isinstance(loras_value, list) or (
+            class_type == "Lora Loader (LoraManager)" and "model" in inputs
+        ):
+            if "model" in inputs:
+                current = inputs["model"]
+                continue
+            break
+
+        name = inputs.get("lora_name")
+        if isinstance(name, str) and name.strip():
+            strength = _scalar(
+                nodes, inputs.get("strength_model", inputs.get("strength"))
+            )
+            blocks.append([(name.strip(), _as_float(strength))])
+            if "model" in inputs:
+                current = inputs["model"]
+                continue
+            break
+
         for key in ("ckpt_name", "unet_name"):
-            if isinstance(inputs.get(key), str):
-                checkpoint = inputs[key]
+            candidate = inputs.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                checkpoint = candidate.strip()
                 break
         if checkpoint:
             break
+        if "model_name" in inputs and "load" in class_type.lower():
+            candidate = inputs.get("model_name")
+            if isinstance(candidate, str) and candidate.strip():
+                checkpoint = candidate.strip()
+                break
         if "model" in inputs:
             current = inputs["model"]
             continue
         break
+
+    loras: list[tuple[str, float | None]] = []
+    seen_loras: set[str] = set()
+    for block in reversed(blocks):
+        for name, weight in block:
+            key = _resource_key(name)
+            if not key or key in seen_loras:
+                continue
+            seen_loras.add(key)
+            loras.append((name, weight))
     return checkpoint, loras
+
+
+def _resources_from_prompt(
+    prompt_text: str | None,
+) -> tuple[str | None, list[tuple[str, float | None]]]:
+    """Return ``(checkpoint, loras)`` from a ComfyUI ``prompt`` chunk."""
+
+    if not prompt_text:
+        return None, []
+    try:
+        graph = json.loads(prompt_text)
+    except (TypeError, ValueError):
+        return None, []
+    if not isinstance(graph, dict):
+        return None, []
+    nodes = {str(key): value for key, value in graph.items()
+             if isinstance(value, dict)}
+    sampler = _find_sampler(nodes)
+    if sampler is None:
+        return None, []
+    inputs = sampler.get("inputs") if isinstance(sampler.get("inputs"), dict) else {}
+    model_link = inputs.get("model")
+    guider = _find_node(nodes, inputs.get("guider"))
+    if guider is not None:
+        guider_inputs = guider.get("inputs") if isinstance(guider.get("inputs"), dict) else {}
+        model_link = model_link if model_link is not None else guider_inputs.get("model")
+    return _model_chain(nodes, model_link)
 
 
 def _fmt_number(value: Any) -> str | None:
@@ -1167,13 +1613,437 @@ def _quote(value: str) -> str:
     return value
 
 
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SHA256_LOOSE_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
+_RESOURCE_CATEGORIES = {
+    "checkpoint": ("diffusion_models", "unet", "checkpoints"),
+    "lora": ("loras",),
+}
+
+
+def _hash_key_name(name: str) -> str:
+    # Civitai's prompt-tag regex accepts [A-Za-z0-9_.-] only. Use the same
+    # safe label for <lora:...> and "Lora hashes" so the parser can join
+    # the weight from the prompt with the hash from the details line.
+    safe = re.sub(r"[^A-Za-z0-9_.\-]", "_", name).strip("_")
+    if not safe or not re.match(r"[A-Za-z0-9_]", safe):
+        safe = "_" + safe
+    return safe
+
+
+def _display_resource_name(name: str) -> str:
+    base = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    for extension in (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft"):
+        if base.lower().endswith(extension):
+            return base[:-len(extension)]
+    return base
+
+
+def _read_small_json(path: str) -> Any:
+    try:
+        if os.path.getsize(path) > 8 * 1024 * 1024:
+            return None
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def _file_entry_digest(entry: dict[str, Any]) -> str | None:
+    hashes = entry.get("hashes")
+    if not isinstance(hashes, dict):
+        return None
+    for key in ("SHA256", "sha256", "AutoV2", "autov2", "AUTOV2"):
+        value = hashes.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{10,64}", value.strip()):
+            return value.strip().lower()
+    return None
+
+
+def _pick_file_entry(
+    files: Any, basename: str, size: int | None
+) -> tuple[str | None, int | None]:
+    """Match the local model file to a Civitai file entry by name and size."""
+
+    if not isinstance(files, list):
+        return None, None
+    candidates: list[tuple[str, float | None, str, int | None]] = []
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        digest = _file_entry_digest(entry)
+        if not digest:
+            continue
+        name = str(entry.get("name") or "").lower()
+        entry_size: float | None = None
+        size_kb = entry.get("sizeKB")
+        if isinstance(size_kb, (int, float)):
+            entry_size = float(size_kb) * 1024.0
+        elif isinstance(entry.get("size"), (int, float)):
+            entry_size = float(entry["size"])
+        version_id = _as_int(entry.get("modelVersionId"))
+        candidates.append((name, entry_size, digest, version_id))
+    if not candidates:
+        return None, None
+    named = [c for c in candidates if c[0] == basename.lower()]
+    pool = named or candidates
+    sized = [c for c in pool if c[1] is not None and size is not None]
+    if sized:
+        best = min(sized, key=lambda c: abs(c[1] - float(size)))
+        if (
+            named
+            or len({c[2] for c in candidates}) == 1
+            or abs(best[1] - float(size)) <= max(4096.0, float(size) * 0.01)
+        ):
+            return best[2], best[3]
+    if named:
+        return named[0][2], named[0][3]
+    distinct = {c[2] for c in candidates}
+    if len(distinct) == 1:
+        return candidates[0][2], candidates[0][3]
+    return None, None
+
+
+def _sidecar_model_info(full_path: str | None) -> tuple[str | None, int | None]:
+    """Read Lora Manager / Civitai Helper sidecars without hashing the model.
+
+    Hashing a multi-GB checkpoint on publish would stall the endpoint, so only
+    metadata already written next to the file is used.
+    """
+
+    if not full_path:
+        return None, None
+    try:
+        stat = os.stat(full_path)
+    except OSError:
+        return None, None
+    if not os.path.isfile(full_path):
+        return None, None
+    stem, _ = os.path.splitext(full_path)
+    digest: str | None = None
+    version_id: int | None = None
+
+    meta = _read_small_json(stem + ".metadata.json")
+    if isinstance(meta, dict):
+        expected_size = meta.get("size")
+        size_matches = True
+        if expected_size is not None:
+            try:
+                size_matches = int(expected_size) == stat.st_size
+            except (TypeError, ValueError):
+                size_matches = True
+        # Top-level sha256/size describe the original file. A quantized copy
+        # (e.g. fp8 vs bf16) can have a different size, but its ``civitai``
+        # object still lists every published file and its own hash/size.
+        if size_matches:
+            candidate = meta.get("sha256")
+            if isinstance(candidate, str) and _HEX64_RE.fullmatch(candidate.strip()):
+                digest = candidate.strip().lower()
+        civitai = meta.get("civitai")
+        if isinstance(civitai, dict):
+            version_id = _as_int(civitai.get("id")) or _as_int(
+                civitai.get("versionId")
+            ) or _as_int(civitai.get("civitai_model_version_id"))
+            if digest is None:
+                picked_digest, picked_version = _pick_file_entry(
+                    civitai.get("files"),
+                    os.path.basename(full_path).lower(),
+                    stat.st_size,
+                )
+                if picked_digest:
+                    digest = picked_digest
+                if version_id is None:
+                    version_id = picked_version
+
+    if digest is None or version_id is None:
+        info = _read_small_json(stem + ".civitai.info")
+        if isinstance(info, dict):
+            basename = os.path.basename(full_path).lower()
+            if digest is None:
+                picked_digest, picked_version = _pick_file_entry(
+                    info.get("files"), basename, stat.st_size
+                )
+                if picked_digest:
+                    digest = picked_digest
+                if version_id is None:
+                    version_id = picked_version
+            if version_id is None:
+                version_id = _as_int(info.get("id"))
+
+    if digest is None:
+        for candidate_path in (full_path + ".sha256", stem + ".sha256"):
+            try:
+                with open(candidate_path, "r", encoding="utf-8") as handle:
+                    match = _SHA256_LOOSE_RE.search(handle.read(1024))
+            except OSError:
+                continue
+            if match:
+                digest = match.group(1).lower()
+                break
+
+    return (digest[:10] if digest else None), version_id
+
+
+_MODEL_FILE_EXTENSIONS = {
+    ".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".sft",
+}
+
+
+def _comfyui_root() -> str | None:
+    plugin_dir = os.path.dirname(os.path.abspath(__file__))
+    custom_nodes = os.path.dirname(plugin_dir)
+    if os.path.basename(custom_nodes).lower() == "custom_nodes":
+        return os.path.dirname(custom_nodes)
+    return None
+
+
+def _discover_model_roots() -> dict[str, list[str]]:
+    """Find local model folders for standalone mode (no ``folder_paths``)."""
+
+    categories = ("checkpoints", "diffusion_models", "unet", "loras")
+    roots: dict[str, list[str]] = {category: [] for category in categories}
+
+    def add(category: str, path: str) -> None:
+        text = str(path or "").strip()
+        if not text:
+            return
+        normalized = os.path.normpath(os.path.abspath(os.path.expanduser(text)))
+        if os.path.isdir(normalized) and normalized not in roots[category]:
+            roots[category].append(normalized)
+
+    comfy_root = _comfyui_root()
+    if not comfy_root:
+        return roots
+    for category in categories:
+        add(category, os.path.join(comfy_root, "models", category))
+    extra = os.path.join(comfy_root, "extra_model_paths.yaml")
+    if os.path.isfile(extra):
+        data: Any = None
+        try:
+            import yaml  # type: ignore
+
+            with open(extra, "r", encoding="utf-8") as handle:
+                data = yaml.safe_load(handle)
+        except Exception:  # noqa: BLE001 - optional, default roots still work
+            data = None
+        if isinstance(data, dict):
+            for section in data.values():
+                if not isinstance(section, dict):
+                    continue
+                base = str(section.get("base_path") or "").strip()
+                for category in categories:
+                    value = section.get(category)
+                    if not value:
+                        continue
+                    entries = value if isinstance(value, list) else str(value).splitlines()
+                    for entry in entries:
+                        text = str(entry).strip()
+                        if not text:
+                            continue
+                        full = text if os.path.isabs(text) else os.path.join(base, text)
+                        add(category, full)
+    return roots
+
+
+class _ResourceLookup:
+    """Resolve a model name from a prompt graph to local file sidecars."""
+
+    def __init__(self) -> None:
+        self._index: dict[str, dict[str, str]] = {}
+        self._path_index: dict[str, dict[str, str]] = {}
+        self._roots: dict[str, list[str]] | None = None
+        self._cache: dict[tuple[str, str], tuple[str | None, int | None]] = {}
+
+    @staticmethod
+    def _folder_index(category: str) -> dict[str, str]:
+        mapping: dict[str, str] = {}
+        if folder_paths is None:
+            return mapping
+        try:
+            names = folder_paths.get_filename_list(category)
+        except Exception:  # noqa: BLE001 - optional local model discovery
+            names = []
+        for name in names or []:
+            if not isinstance(name, str):
+                continue
+            normalized = name.replace("\\", "/")
+            base = normalized.rsplit("/", 1)[-1]
+            no_extension = os.path.splitext(normalized)[0]
+            stem = os.path.splitext(base)[0]
+            for key in (normalized, no_extension, base, stem):
+                mapping.setdefault(key.lower(), name)
+        return mapping
+
+    def _index_for(self, category: str) -> dict[str, str]:
+        if category not in self._index:
+            self._index[category] = self._folder_index(category)
+        return self._index[category]
+
+    def _roots_for(self, category: str) -> list[str]:
+        if self._roots is None:
+            self._roots = _discover_model_roots()
+        return self._roots.get(category, [])
+
+    def _standalone_index(self, category: str) -> dict[str, str]:
+        if category not in self._path_index:
+            mapping: dict[str, str] = {}
+            for root in self._roots_for(category):
+                for dirpath, _dirnames, filenames in os.walk(root):
+                    for filename in filenames:
+                        if os.path.splitext(filename)[1].lower() not in _MODEL_FILE_EXTENSIONS:
+                            continue
+                        full = os.path.join(dirpath, filename)
+                        rel = os.path.relpath(full, root).replace("\\", "/")
+                        rel_noext = os.path.splitext(rel)[0]
+                        stem = os.path.splitext(filename)[0]
+                        for key in (
+                            rel.lower(),
+                            rel_noext.lower(),
+                            filename.lower(),
+                            stem.lower(),
+                        ):
+                            mapping.setdefault(key, full)
+            self._path_index[category] = mapping
+        return self._path_index[category]
+
+    def _find_path(self, kind: str, name: str) -> str | None:
+        raw = str(name or "").strip()
+        if not raw:
+            return None
+        categories = _RESOURCE_CATEGORIES.get(kind, ())
+        if folder_paths is not None:
+            for category in categories:
+                try:
+                    full_path = folder_paths.get_full_path(category, raw)
+                except Exception:  # noqa: BLE001
+                    full_path = None
+                if full_path and os.path.isfile(full_path):
+                    return full_path
+
+        normalized = raw.replace("\\", "/")
+        base = normalized.rsplit("/", 1)[-1]
+        keys = {
+            normalized.lower(),
+            os.path.splitext(normalized)[0].lower(),
+            base.lower(),
+            os.path.splitext(base)[0].lower(),
+        }
+        for category in categories:
+            if folder_paths is not None:
+                index = self._index_for(category)
+                picked = next((index[key] for key in keys if key in index), None)
+                if not picked:
+                    continue
+                try:
+                    full_path = folder_paths.get_full_path(category, picked)
+                except Exception:  # noqa: BLE001
+                    full_path = None
+                if full_path and os.path.isfile(full_path):
+                    return full_path
+            else:
+                index = self._standalone_index(category)
+                for key in keys:
+                    full_path = index.get(key)
+                    if full_path and os.path.isfile(full_path):
+                        return full_path
+        return None
+
+    def __call__(self, kind: str, name: str) -> tuple[str | None, int | None]:
+        key = (kind, str(name or "").replace("\\", "/").strip().lower())
+        if key not in self._cache:
+            try:
+                full_path = self._find_path(kind, name)
+                self._cache[key] = _sidecar_model_info(full_path)
+            except Exception:  # noqa: BLE001 - metadata is best effort
+                self._cache[key] = (None, None)
+        return self._cache[key]
+
+
+def _make_resource_lookup() -> _ResourceLookup:
+    return _ResourceLookup()
+
+
+_RESOURCE_HASH_RE = re.compile(r"^[0-9a-f]{10,64}$")
+
+
+def _normalize_resource_hash(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if _RESOURCE_HASH_RE.fullmatch(text):
+        return text[:10]
+    return ""
+
+
+def _apply_resource_metadata(
+    details: str,
+    checkpoint: str | None,
+    loras: list[tuple[str, float | None]],
+    resource_lookup: Callable[[str, str], tuple[str | None, int | None]] | None,
+) -> str:
+    """Add Civitai resource IDs without publishing private LoRA names.
+
+    The structured ``Civitai resources`` field only carries public Civitai
+    model/version ids. LoRAs without a local Civitai sidecar are omitted, so a
+    private LoRA filename or hash can never leak through prompt tags, hashes or
+    this field. The prompt itself has already been stripped of ``<lora:...>``.
+    """
+
+    cleaned = _strip_sensitive_details(details or "")
+    resources: list[dict[str, Any]] = []
+    model_hash = ""
+    checkpoint_name = str(checkpoint or "").strip()
+
+    if resource_lookup is not None and checkpoint_name:
+        raw_hash, version_id = resource_lookup("checkpoint", checkpoint_name)
+        model_hash = _normalize_resource_hash(raw_hash)
+        if isinstance(version_id, int) and version_id > 0:
+            resources.append({"type": "checkpoint", "modelVersionId": version_id})
+
+    if model_hash:
+        cleaned = _remove_detail_fields(cleaned, ["Model hash"])
+
+    seen_versions: set[int] = set()
+    if resource_lookup is not None:
+        for name, weight in loras or []:
+            raw_hash, version_id = resource_lookup("lora", name)
+            if not (isinstance(version_id, int) and version_id > 0):
+                # No public Civitai id: stay silent instead of exposing the
+                # local LoRA name/hash.
+                continue
+            if version_id in seen_versions:
+                continue
+            seen_versions.add(version_id)
+            entry: dict[str, Any] = {"type": "lora"}
+            if weight is not None:
+                entry["weight"] = weight
+            entry["modelVersionId"] = version_id
+            resources.append(entry)
+
+    additions: list[str] = []
+    if checkpoint_name and not _detail_field_value(cleaned, "Model"):
+        additions.append("Model: " + _quote(_display_resource_name(checkpoint_name)))
+    if model_hash:
+        additions.append(f"Model hash: {model_hash}")
+    if resources:
+        encoded = json.dumps(resources, ensure_ascii=False, separators=(",", ":"))
+        additions.append(f"Civitai resources: {encoded}")
+    if additions:
+        base = cleaned.rstrip(" ,")
+        cleaned = ", ".join([base, *additions]) if base else ", ".join(additions)
+    return cleaned
+
+
 def _build_from_prompt(
-    prompt_text: str | None, width: int | None, height: int | None
+    prompt_text: str | None,
+    width: int | None,
+    height: int | None,
+    resource_lookup: Callable[[str, str], tuple[str | None, int | None]] | None = None,
 ) -> tuple[str, str, str]:
     """Best-effort A1111 text from the ComfyUI ``prompt`` chunk.
 
-    Only what can be read statically is written: no model hashes, because
-    hashing a multi-GB checkpoint on publish would stall ComfyUI.
+    Only what can be read statically is written: no LoRA prompt tags, no
+    private LoRA names. When a local Civitai sidecar resolves a resource id,
+    the structured ``Civitai resources`` field is emitted so Civitai can show
+    the model and LoRAs without parsing the prompt.
     """
 
     if not prompt_text:
@@ -1201,8 +2071,12 @@ def _build_from_prompt(
         negative_link = negative_link if negative_link is not None else guider_inputs.get("negative")
         model_link = model_link if model_link is not None else guider_inputs.get("model")
 
-    positive = _clean_prompt(_collect_text(nodes, positive_link))
-    negative = _clean_prompt(_collect_text(nodes, negative_link))
+    positive = _strip_lora_tags(
+        _clean_prompt(_collect_text(nodes, positive_link))
+    )
+    negative = _strip_lora_tags(
+        _clean_prompt(_collect_text(nodes, negative_link))
+    )
 
     fields: list[str] = []
 
@@ -1234,7 +2108,7 @@ def _build_from_prompt(
         add("Seed", seed)
     if width and height:
         add("Size", f"{int(width)}x{int(height)}")
-    checkpoint, _loras = _model_chain(nodes, model_link)
+    checkpoint, loras = _model_chain(nodes, model_link)
     if checkpoint:
         add("Model", _quote(os.path.basename(checkpoint.replace("\\", "/"))))
     if denoise is not None and not isinstance(denoise, str):
@@ -1244,7 +2118,10 @@ def _build_from_prompt(
         except (TypeError, ValueError):
             pass
 
-    return positive, negative, ", ".join(fields)
+    details = _apply_resource_metadata(
+        ", ".join(fields), checkpoint, loras, resource_lookup
+    )
+    return positive, negative, details
 
 
 def _compose_parameters(
@@ -1273,6 +2150,7 @@ def _embed_png_metadata(
     width: int | None,
     height: int | None,
     flags: dict[str, bool],
+    resource_lookup: Callable[[str, str], tuple[str | None, int | None]] | None = None,
 ) -> tuple[bytes, list[str], list[str]]:
     """Rewrite a PNG's text chunks according to the three publish switches."""
 
@@ -1287,6 +2165,17 @@ def _embed_png_metadata(
     if not (prompt or negative or details):
         prompt, negative, details = _build_from_prompt(
             source.get("prompt"), width, height
+        )
+    # Even a PNG exported by another node can carry private LoRA tags/hashes.
+    prompt = _strip_lora_tags(prompt)
+    negative = _strip_lora_tags(negative)
+    details = _strip_sensitive_details(details)
+    # When the image already carried a parameters line, still supplement the
+    # resource fields from the ComfyUI graph (if present) and local sidecars.
+    checkpoint, loras = _resources_from_prompt(source.get("prompt"))
+    if flags.get("embed_metadata") and (checkpoint or loras):
+        details = _apply_resource_metadata(
+            details, checkpoint, loras, resource_lookup
         )
     if not (prompt or negative or details) and (
         flags.get("embed_metadata") or flags.get("embed_prompt")
@@ -1355,18 +2244,21 @@ async def settings_post(request: web.Request) -> web.Response:
     try:
         body = await _json_body(request)
         settings = _read_settings()
+        current_key = str(settings.get("api_key") or "").strip()
+        clear_key = body.get("clear_key") is True
+        supplied_key = (
+            body["api_key"].strip()
+            if isinstance(body.get("api_key"), str) and body["api_key"].strip()
+            else ""
+        )
 
-        if body.get("clear_key") is True:
-            settings["api_key"] = ""
-        elif isinstance(body.get("api_key"), str) and body["api_key"].strip():
-            settings["api_key"] = body["api_key"].strip()
-
+        next_mcp_url = str(settings.get("mcp_url") or DEFAULT_MCP_URL).strip() or DEFAULT_MCP_URL
         if isinstance(body.get("mcp_url"), str) and body["mcp_url"].strip():
-            url = body["mcp_url"].strip()
-            if not (url.startswith("https://") or url.startswith("http://")):
+            next_mcp_url = body["mcp_url"].strip()
+            if not (next_mcp_url.startswith("https://") or next_mcp_url.startswith("http://")):
                 raise CivitaiError("MCP 地址必须以 http:// 或 https:// 开头。",
                                    code="bad_request", status=400)
-            host = (urlparse(url).hostname or "").lower()
+            host = (urlparse(next_mcp_url).hostname or "").lower()
             if host not in {"mcp.civitai.com", "127.0.0.1", "localhost", "::1"}:
                 raise CivitaiError(
                     "MCP 地址只允许 mcp.civitai.com 或本机地址，"
@@ -1374,13 +2266,43 @@ async def settings_post(request: web.Request) -> web.Response:
                     code="bad_request",
                     status=400,
                 )
-            settings["mcp_url"] = url
 
+        next_proxy = str(settings.get("proxy") or "")
         if isinstance(body.get("proxy"), str):
             incoming_proxy = body["proxy"].strip()
             existing_proxy = str(settings.get("proxy") or "")
             if not (existing_proxy and incoming_proxy == _mask_proxy(existing_proxy)):
-                settings["proxy"] = _normalize_proxy(incoming_proxy)
+                next_proxy = _normalize_proxy(incoming_proxy)
+
+        old_origin = str(settings.get("key_mcp_origin") or "") or _url_origin(settings.get("mcp_url"))
+        old_proxy = str(settings.get("key_proxy") or "") if current_key else _proxy_key(settings.get("proxy"))
+        new_origin = _url_origin(next_mcp_url)
+        new_proxy = _proxy_key(next_proxy)
+        if (
+            current_key
+            and not supplied_key
+            and not clear_key
+            and (new_origin != old_origin or new_proxy != old_proxy)
+        ):
+            raise CivitaiError(
+                _REBIND_MESSAGE,
+                code="credential_rebind_required",
+                status=400,
+            )
+
+        settings["mcp_url"] = next_mcp_url
+        settings["proxy"] = next_proxy
+        if clear_key:
+            settings["api_key"] = ""
+            settings["key_mcp_origin"] = ""
+            settings["key_proxy"] = ""
+        elif supplied_key:
+            settings["api_key"] = supplied_key
+            settings["key_mcp_origin"] = new_origin
+            settings["key_proxy"] = new_proxy
+        elif current_key:
+            settings["key_mcp_origin"] = old_origin
+            settings["key_proxy"] = old_proxy
 
         if "default_tags" in body:
             tags = body["default_tags"]
@@ -1420,11 +2342,15 @@ async def settings_post(request: web.Request) -> web.Response:
 async def whoami(request: web.Request) -> web.Response:
     try:
         body = await _json_body(request)
-        key = _resolve_key(body.get("api_key"))
+        settings = _read_settings()
+        proxy, proxy_supplied = _request_proxy(settings, body)
+        key = _resolve_key(
+            body.get("api_key"),
+            proxy_override=proxy if proxy_supplied else _UNSET,
+        )
         if not key:
             return _json_error("还没有配置 Civitai API Key。",
                                code="missing_api_key", status=401)
-        proxy = _normalize_proxy(body["proxy"]) if isinstance(body.get("proxy"), str) else None
         # 18s is deliberate: the UI shows a per-second countdown and a timeout
         # must not look like a frozen dialog. A healthy MCP call answers in 1-3s.
         started = time.monotonic()
@@ -1533,8 +2459,11 @@ def _prepare_publish_media(
                 source_bytes = prepared
         else:
             source_bytes = prepared
+        resource_lookup = (
+            _make_resource_lookup() if flags.get("embed_metadata") else None
+        )
         data, embedded, embed_notes = _embed_png_metadata(
-            data, source_bytes, width, height, flags
+            data, source_bytes, width, height, flags, resource_lookup
         )
         notes.extend(embed_notes)
         if len(data) > MAX_UPLOAD_BYTES:
@@ -1550,7 +2479,12 @@ def _prepare_publish_media(
 async def publish(request: web.Request) -> web.Response:
     try:
         body = await _json_body(request)
-        key = _resolve_key(body.get("api_key"))
+        settings = _read_settings()
+        proxy, proxy_supplied = _request_proxy(settings, body)
+        key = _resolve_key(
+            body.get("api_key"),
+            proxy_override=proxy if proxy_supplied else _UNSET,
+        )
         if not key:
             return _json_error(
                 "还没有配置 Civitai API Key。请先在发布窗口里填入 API Key。",
@@ -1566,8 +2500,6 @@ async def publish(request: web.Request) -> web.Response:
         encoded_data, content_type, width, height, notes, embedded = await asyncio.to_thread(
             _prepare_publish_media, str(filename), str(subfolder), str(asset_type), body
         )
-        proxy = _normalize_proxy(body["proxy"]) if isinstance(body.get("proxy"), str) else None
-
         title = str(body.get("title") or "").strip()
         if not title:
             title = os.path.splitext(str(filename))[0]

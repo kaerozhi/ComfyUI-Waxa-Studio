@@ -8,6 +8,7 @@ Run with the ComfyUI venv (aiohttp + Pillow are available there):
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import sys
@@ -17,6 +18,7 @@ import types
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -156,6 +158,42 @@ class IdempotencyTests(unittest.TestCase):
         self.assertTrue(
             os.path.exists(os.path.join(self.out, target_date, "model.png"))
         )
+
+    def test_retarget_failure_restores_the_file_and_journals_rollback(self):
+        path = self._png("old-folder/model.png")
+        log_path = os.path.join(self.tmp, "waxa_operations.jsonl")
+        cfg = {
+            "template": "organized/model",
+            "protected": [],
+            "min_age_minutes": 0,
+        }
+        with mock.patch.dict(
+            os.environ,
+            {
+                "WAXA_STUDIO_DB": os.path.join(self.tmp, "studio.db"),
+                "WAXA_OPERATION_LOG": log_path,
+            },
+        ), mock.patch.object(
+            organize,
+            "_retarget_content",
+            side_effect=OSError("asset database is locked"),
+        ):
+            with self.assertRaisesRegex(OSError, "organize retarget failed"):
+                organize._organize_file(path, cfg, dry_run=False)
+
+        target = os.path.join(self.out, "organized", "model.png")
+        self.assertTrue(os.path.isfile(path))
+        self.assertFalse(os.path.exists(target))
+        events = [
+            json.loads(line)
+            for line in Path(log_path).read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertEqual(
+            [event["phase"] for event in events],
+            ["planned", "rolled_back"],
+        )
+        self.assertEqual(events[-1]["operation_id"], events[0]["operation_id"])
+        self.assertIn("asset database is locked", events[-1]["error"])
 
 
 class OutputPathResolutionTests(unittest.TestCase):

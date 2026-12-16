@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import time
 import urllib.parse
 import uuid
@@ -17,6 +19,52 @@ from pathlib import Path
 from typing import Any
 
 OUTPUT_SUBDIR = "waxa_studio"
+_INVALID_WINDOWS_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+_WINDOWS_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def _safe_export_name(raw: str, fallback: str = "WaxaExport", max_length: int = 48) -> str:
+    """Return one collision-safe, cross-platform filename component.
+
+    Windows rejects control characters and ``<>:"/\\|?*``; trailing dots/spaces
+    disappear in Explorer and reserved device names (CON, NUL, COM1, ...)
+    cannot be used as a directory or file stem at all.  Applying the rules
+    here, rather than only replacing ``/`` and ``:``, keeps the Jianying
+    exporter and the EDL filename valid for arbitrary project titles.
+    """
+
+    value = _INVALID_WINDOWS_NAME.sub("_", str(raw or ""))
+    value = re.sub(r"\s+", " ", value).strip(" .")
+    value = value[: max(1, int(max_length))].rstrip(" .")
+    if not value or value in {".", ".."}:
+        value = fallback
+    stem = value.split(".", 1)[0].strip().upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        value = f"_{value}"
+    return value[: max(1, int(max_length))].rstrip(" .") or fallback
+
+
+def _reserve_new_directory(parent: Path, base_name: str, max_attempts: int = 9999) -> tuple[Path, str]:
+    """Create a brand-new child directory without ever replacing an existing draft."""
+
+    parent.mkdir(parents=True, exist_ok=True)
+    base = _safe_export_name(base_name, "WaxaDraft")
+    for attempt in range(1, max_attempts + 1):
+        name = base if attempt == 1 else f"{base}-{attempt}"
+        candidate = parent / name
+        try:
+            candidate.mkdir(exist_ok=False)
+        except FileExistsError:
+            continue
+        return candidate, name
+    raise OSError(f"could not reserve a unique export directory for {base}")
 
 
 def _db():
@@ -320,9 +368,9 @@ def export_cmx3600_edl(project_id: str, episode_id: str, fps: int = 24) -> dict[
         rec_cursor += dur
 
     out_dir = _export_dir()
-    safe_code = (ep.get("code") or "EP01").replace("/", "_").replace("\\", "_")
+    safe_code = _safe_export_name(ep.get("code") or "EP01", "EP01", max_length=40)
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    filename = f"{safe_code}_{stamp}_timeline.edl"
+    filename = f"{_safe_export_name(safe_code, 'EP01', 40)}_{stamp}_timeline.edl"
     out_file = out_dir / filename
     out_file.write_text("\n".join(lines), encoding="utf-8")
 
@@ -346,7 +394,7 @@ def export_jianying_draft(project_id: str, episode_id: str) -> dict[str, Any]:
     now_us = int(time.time() * 1_000_000)
     draft_id = uuid.uuid4().hex.upper()
     raw_name = f"{proj['title']}_{ep.get('code', 'EP01')}_{ep['title']}"
-    draft_name = raw_name.replace("/", "_").replace("\\", "_").replace(":", "_")[:48]
+    draft_name = _safe_export_name(raw_name, "WaxaDraft", max_length=48)
 
     mat_videos = []
     v_segments = []
@@ -429,24 +477,39 @@ def export_jianying_draft(project_id: str, episode_id: str) -> dict[str, Any]:
     local_app = os.environ.get("LOCALAPPDATA", "")
     jy_root = Path(local_app) / "JianyingPro" / "User Data" / "Projects" / "com.lveditor.draft" if local_app else None
     exported_to_jy = False
+    dest_dir: Path | None = None
+    final_name = draft_name
     if jy_root and jy_root.exists():
-        dest_dir = jy_root / draft_name
-        exported_to_jy = True
-    else:
-        dest_dir = _export_dir() / f"{draft_name}_jianying"
+        try:
+            dest_dir, final_name = _reserve_new_directory(jy_root, draft_name)
+            exported_to_jy = True
+        except OSError:
+            dest_dir = None
+    if dest_dir is None:
+        dest_dir, final_name = _reserve_new_directory(_export_dir(), f"{draft_name}_jianying")
 
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    draft_content["name"] = final_name
     draft_meta = {
         "draft_id": draft_id,
-        "draft_name": draft_name,
+        "draft_name": final_name,
         "draft_fold_path": str(dest_dir),
         "draft_root_path": str(dest_dir.parent),
         "tm_draft_create": now_us,
         "tm_draft_modified": now_us,
         "tm_duration": cursor_us,
     }
-    (dest_dir / "draft_content.json").write_text(json.dumps(draft_content, ensure_ascii=False, indent=2), encoding="utf-8")
-    (dest_dir / "draft_meta_info.json").write_text(json.dumps(draft_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        content_text = json.dumps(draft_content, ensure_ascii=False, indent=2)
+        meta_text = json.dumps(draft_meta, ensure_ascii=False, indent=2)
+        content_tmp = dest_dir / ".draft_content.json.tmp"
+        meta_tmp = dest_dir / ".draft_meta_info.json.tmp"
+        content_tmp.write_text(content_text, encoding="utf-8")
+        meta_tmp.write_text(meta_text, encoding="utf-8")
+        os.replace(content_tmp, dest_dir / "draft_content.json")
+        os.replace(meta_tmp, dest_dir / "draft_meta_info.json")
+    except OSError as error:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        return {"ok": False, "error": f"剪映草稿写入失败：{error}"}
 
     return {
         "ok": True,

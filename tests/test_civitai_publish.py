@@ -156,6 +156,223 @@ class ParsingTests(unittest.TestCase):
         self.assertIn("Size: 512x768", details)
         self.assertIn("Model: sd_xl_base.safetensors", details)
 
+    def test_build_parameters_from_modern_comfy_graph(self):
+        graph = {
+            "1": {"class_type": "KSampler", "inputs": {
+                "seed": ["10", 0], "steps": ["11", 0], "cfg": ["12", 0],
+                "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0,
+                "model": ["30", 0], "positive": ["20", 0],
+                "negative": ["21", 0],
+            }},
+            "10": {"class_type": "AUSBOSS_NODES_Seed",
+                   "inputs": {"seed": 638829483220291}},
+            "11": {"class_type": "LazySwitchKJ", "inputs": {
+                "switch": True, "on_true": ["13", 0], "on_false": ["14", 0],
+            }},
+            "13": {"class_type": "INTConstant", "inputs": {"value": 10}},
+            "14": {"class_type": "INTConstant", "inputs": {"value": 50}},
+            "12": {"class_type": "LazySwitchKJ", "inputs": {
+                "switch": True, "on_true": ["15", 0], "on_false": ["16", 0],
+            }},
+            "15": {"class_type": "FloatConstant", "inputs": {"value": 1.0}},
+            "16": {"class_type": "FloatConstant", "inputs": {"value": 3.5}},
+            "20": {"class_type": "CLIPTextEncode",
+                   "inputs": {"text": ["22", 0], "clip": ["30", 1]}},
+            "21": {"class_type": "CLIPTextEncode",
+                   "inputs": {"text": ["23", 0], "clip": ["30", 1]}},
+            "22": {"class_type": "JoinStringMulti", "inputs": {
+                "inputcount": 4, "delimiter": "",
+                "string_1": ["24", 1], "string_2": ["25", 0],
+                "string_4": ["26", 0],
+            }},
+            "24": {"class_type": "Prompt (LoraManager)", "inputs": {
+                "text": "", "clip": ["30", 1], "trigger_words1": ["30", 2],
+            }},
+            "25": {"class_type": "PreviewAny",
+                   "inputs": {"source": ["27", 0]}},
+            "26": {"class_type": "MOSSImageLayoutPrompt", "inputs": {
+                "prompt": "", "element": ["29", 2],
+                "width": 512, "height": 512,
+            }},
+            "27": {"class_type": "ComfySwitchNode", "inputs": {
+                "switch": False, "on_true": ["28", 0],
+                "on_false": ["31", 0],
+            }},
+            "31": {"class_type": "ComfySwitchNode", "inputs": {
+                "switch": False, "on_true": ["28", 0],
+                "on_false": ["32", 0],
+            }},
+            "32": {"class_type": "PrimitiveStringMultiline",
+                   "inputs": {"value": "a cinematic portrait"}},
+            "28": {"class_type": "PrimitiveStringMultiline",
+                   "inputs": {"value": "unused generated prompt"}},
+            "23": {"class_type": "PrimitiveStringMultiline",
+                   "inputs": {"value": "lowres, bad hands"}},
+            "30": {"class_type": "Lora Loader (LoraManager)", "inputs": {
+                "text": "<lora:inactive-stale:1.00><lora:active-style:0.50>",
+                "loras": [
+                    {"name": "inactive-stale", "strength": "1.00",
+                     "active": False},
+                    {"name": "active-style", "strength": "0.50",
+                     "active": True},
+                ],
+                "model": ["33", 0], "clip": ["33", 1],
+            }},
+            "33": {"class_type": "LazySwitchKJ", "inputs": {
+                "switch": True, "on_true": ["34", 0],
+                "on_false": ["35", 0],
+            }},
+            "34": {"class_type": "LoraLoaderModelOnly", "inputs": {
+                "lora_name": "Moss\\Turbo\\active-turbo.safetensors",
+                "strength_model": 1.2, "model": ["36", 0],
+            }},
+            "35": {"class_type": "UNETLoader", "inputs": {
+                "unet_name": "Wrong\\Branch.safetensors",
+            }},
+            "36": {"class_type": "UNet loader with Name (Image Saver)",
+                   "inputs": {"unet_name": "Moss\\Base_Model.safetensors"}},
+            "29": {"class_type": "Dummy", "inputs": {}},
+        }
+        resources = {
+            ("checkpoint", "Moss\\Base_Model.safetensors"): (
+                "eaca500d93", 3456657,
+            ),
+            ("lora", "Moss\\Turbo\\active-turbo.safetensors"): (
+                "7683fe1fb5", 3420002,
+            ),
+            ("lora", "active-style"): ("61f82ecc12", 3474287),
+            ("lora", "inactive-stale"): ("0000000000", 1),
+        }
+
+        prompt, negative, details = civitai._build_from_prompt(
+            json.dumps(graph), 1408, 1856
+        )
+
+        # Publishing must not leak private LoRA names via prompt tags,
+        # "Lora hashes" or "Civitai resources".
+        self.assertEqual(prompt, "a cinematic portrait")
+        self.assertEqual(negative, "lowres, bad hands")
+        self.assertIn("Steps: 10", details)
+        self.assertIn("CFG scale: 1", details)
+        self.assertIn("Seed: 638829483220291", details)
+        self.assertIn("Model: Base_Model.safetensors", details)
+        self.assertNotIn("Lora hashes", details)
+        self.assertNotIn("Civitai resources", details)
+        self.assertNotIn("Model hash", details)
+        self.assertNotIn("<lora:", prompt)
+        for private in ("active-turbo", "active-style", "inactive-stale"):
+            self.assertNotIn(private, prompt)
+            self.assertNotIn(private, details)
+        self.assertNotIn("inactive-stale", details)
+        self.assertNotIn("inactive-stale", prompt)
+        self.assertNotIn("Wrong", details)
+        self.assertNotIn("unused generated prompt", prompt)
+
+    def test_resources_use_public_ids_and_never_leak_private_lora_names(self):
+        graph = {
+            "1": {"class_type": "KSampler", "inputs": {
+                "seed": 7, "steps": 12, "cfg": 1.0,
+                "sampler_name": "euler", "scheduler": "simple",
+                "denoise": 1.0, "model": ["2", 0],
+                "positive": ["3", 0], "negative": ["4", 0],
+            }},
+            "2": {"class_type": "LoraLoader", "inputs": {
+                "lora_name": "faces\\private-face.safetensors",
+                "strength_model": 0.35, "strength_clip": 0.35,
+                "model": ["5", 0], "clip": ["5", 1],
+            }},
+            "5": {"class_type": "LoraLoader", "inputs": {
+                "lora_name": "style\\public-style.safetensors",
+                "strength_model": 0.5, "strength_clip": 0.5,
+                "model": ["6", 0], "clip": ["6", 1],
+            }},
+            "6": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "Base_Model.safetensors"}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {
+                "text": "a portrait <lora:public-style:0.5>", "clip": ["6", 1],
+            }},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {
+                "text": "blurry <lora:private-face:0.35>", "clip": ["6", 1],
+            }},
+        }
+        resolved = {
+            ("checkpoint", "Base_Model.safetensors"): ("eaca500d93", 3456657),
+            ("lora", "style\\public-style.safetensors"): ("7683fe1fb5", 3420002),
+            # Private LoRA has no Civitai sidecar.
+            ("lora", "faces\\private-face.safetensors"): (None, None),
+        }
+        lookups = []
+
+        def lookup(kind, name):
+            lookups.append((kind, name))
+            return resolved.get((kind, name), (None, None))
+
+        prompt, negative, details = civitai._build_from_prompt(
+            json.dumps(graph), 1408, 1856, resource_lookup=lookup
+        )
+        self.assertEqual(prompt, "a portrait")
+        self.assertEqual(negative, "blurry")
+        self.assertNotIn("<lora:", prompt)
+        self.assertNotIn("<lora:", negative)
+        self.assertNotIn("private-face", prompt + negative + details)
+        self.assertNotIn("public-style", details)
+        self.assertNotIn("Lora hashes", details)
+        self.assertIn("Model: Base_Model.safetensors", details)
+        self.assertIn("Model hash: eaca500d93", details)
+
+        match = civitai._detail_field_value(details, "Civitai resources")
+        self.assertTrue(match)
+        resources = json.loads(match)
+        self.assertEqual(resources[0],
+                         {"type": "checkpoint", "modelVersionId": 3456657})
+        self.assertEqual(resources[1],
+                         {"type": "lora", "weight": 0.5,
+                          "modelVersionId": 3420002})
+        self.assertEqual(len(resources), 2)
+        self.assertIn(("lora", "faces\\private-face.safetensors"), lookups)
+
+    def test_lora_prompt_tags_use_graph_weights_and_safe_names(self):
+        graph = {
+            "1": {"class_type": "CheckpointLoaderSimple",
+                  "inputs": {"ckpt_name": "base.safetensors"}},
+            "2": {"class_type": "CLIPTextEncode", "inputs": {
+                "text": "a cat <lora:my-existing:0.50>", "clip": ["1", 1],
+            }},
+            "3": {"class_type": "CLIPTextEncode",
+                  "inputs": {"text": "blurry", "clip": ["1", 1]}},
+            "4": {"class_type": "LoraLoader", "inputs": {
+                "lora_name": "My Style + v2.safetensors",
+                "strength_model": 0.65, "strength_clip": 0.65,
+                "model": ["5", 0], "clip": ["1", 1],
+            }},
+            "5": {"class_type": "LoraLoader", "inputs": {
+                "lora_name": "dir\\my-existing.safetensors",
+                "strength_model": 0.8, "strength_clip": 0.8,
+                "model": ["1", 0], "clip": ["1", 1],
+            }},
+            "6": {"class_type": "KSampler", "inputs": {
+                "seed": 42, "steps": 20, "cfg": 7.0,
+                "sampler_name": "euler", "scheduler": "normal",
+                "denoise": 1.0, "model": ["4", 0],
+                "positive": ["2", 0], "negative": ["3", 0],
+            }},
+        }
+        prompt, _negative, details = civitai._build_from_prompt(
+            json.dumps(graph), 512, 512
+        )
+
+        # Existing prompt tags are stripped and LoRA metadata is omitted so
+        # private style mixes are not published by accident.
+        self.assertEqual(prompt, "a cat")
+        self.assertNotIn("<lora:", prompt)
+        self.assertNotIn("my-existing", prompt)
+        self.assertNotIn("my-existing", details)
+        self.assertNotIn("My Style", details)
+        self.assertNotIn("Lora hashes", details)
+        self.assertNotIn("Civitai resources", details)
+        self.assertIn("Steps: 20", details)
+        self.assertIn("Model: base.safetensors", details)
+
     def test_boolean_coercion(self):
         self.assertTrue(civitai._as_bool("true", default=False))
         self.assertFalse(civitai._as_bool("0", default=True))
@@ -188,6 +405,90 @@ class ParsingTests(unittest.TestCase):
     def test_normalize_proxy_rejects_unknown_scheme(self):
         with self.assertRaises(civitai.CivitaiError):
             civitai._normalize_proxy("ftp://example.com")
+
+
+class ResourceSidecarTests(unittest.TestCase):
+    def test_metadata_sidecar_requires_matching_size(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.safetensors"
+            path.write_bytes(b"hello")
+            sidecar = Path(directory) / "model.metadata.json"
+            sidecar.write_text(json.dumps({
+                "size": 5,
+                "sha256": "a" * 64,
+                "civitai": {"id": 12345},
+            }), encoding="utf-8")
+            self.assertEqual(
+                civitai._sidecar_model_info(str(path)),
+                ("aaaaaaaaaa", 12345),
+            )
+
+            sidecar.write_text(json.dumps({
+                "size": 999,
+                "sha256": "a" * 64,
+                "civitai": {"id": 12345},
+            }), encoding="utf-8")
+            # A quantized copy can have a different size from the original
+            # file. Its top-level sha256 is not trusted, but the version id is
+            # still valid.
+            self.assertEqual(civitai._sidecar_model_info(str(path)), (None, 12345))
+
+    def test_quantized_checkpoint_sidecar_matches_file_entry_by_size(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "local_quant.safetensors"
+            path.write_bytes(b"x" * 100)
+            sidecar = Path(directory) / "local_quant.metadata.json"
+            sidecar.write_text(json.dumps({
+                "size": 1000,
+                "sha256": "",
+                "civitai": {
+                    "id": 3248918,
+                    "files": [
+                        {
+                            "name": "original.safetensors",
+                            "sizeKB": 1.0,
+                            "modelVersionId": 3248918,
+                            "hashes": {"SHA256": "1" * 64},
+                        },
+                        {
+                            "name": "original.safetensors",
+                            "sizeKB": 100 / 1024,
+                            "modelVersionId": 3248918,
+                            "hashes": {"SHA256": "2" * 64},
+                        },
+                    ],
+                },
+            }), encoding="utf-8")
+            self.assertEqual(
+                civitai._sidecar_model_info(str(path)),
+                ("2222222222", 3248918),
+            )
+
+    def test_civitai_info_and_sha256_fallbacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "model.safetensors"
+            path.write_bytes(b"hello")
+            info = Path(directory) / "model.civitai.info"
+            info.write_text(json.dumps({
+                "id": 77,
+                "files": [{
+                    "name": "model.safetensors",
+                    "hashes": {"SHA256": "b" * 64},
+                }],
+            }), encoding="utf-8")
+            self.assertEqual(
+                civitai._sidecar_model_info(str(path)),
+                ("bbbbbbbbbb", 77),
+            )
+
+            info.unlink()
+            (Path(directory) / "model.sha256").write_text(
+                "c" * 64 + "\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                civitai._sidecar_model_info(str(path)),
+                ("cccccccccc", None),
+            )
 
 
 class ImageTests(unittest.TestCase):
@@ -286,6 +587,94 @@ class EmbeddingTests(unittest.TestCase):
             with Image.open(out) as image:
                 self.assertEqual(image.size, (64, 64))
                 self.assertEqual(image.getpixel((0, 0)), (12, 34, 56))
+
+    def test_embedded_metadata_strips_private_lora_details(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "lora.png"
+            info = PngInfo()
+            info.add_text(
+                "parameters",
+                "a portrait <lora:private-face:1.2>\n"
+                "Negative prompt: blurry <lycoris:other-private:0.5>\n"
+                "Steps: 20, Sampler: Euler, CFG scale: 1, Seed: 42, "
+                'Lora hashes: "private-face: abcdef123456", '
+                'Hashes: {"model":"1111aaaa","lora:private-face":"abcdef123456"}, '
+                'Civitai resources: [{"type":"lora","weight":1.2,'
+                '"modelVersionId":12345}]',
+            )
+            Image.new("RGB", (64, 64), (1, 2, 3)).save(path, pnginfo=info)
+            data = path.read_bytes()
+            result, _embedded, _notes = civitai._embed_png_metadata(
+                data, data, 64, 64,
+                {"embed_metadata": True, "embed_prompt": True,
+                 "embed_workflow": False},
+            )
+            text = civitai._png_text_map(result)["parameters"]
+            self.assertNotIn("<lora:", text)
+            self.assertNotIn("<lycoris:", text)
+            self.assertNotIn("private-face", text)
+            self.assertNotIn("other-private", text)
+            self.assertNotIn("Lora hashes", text)
+            self.assertNotIn("Civitai resources", text)
+            self.assertNotIn("lora:private-face", text)
+            self.assertIn('"model": "1111aaaa"', text)
+            self.assertIn("a portrait", text)
+            self.assertIn("Steps: 20", text)
+            self.assertIn("Seed: 42", text)
+
+    def test_embedded_metadata_adds_public_resources_from_graph(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "graph.png"
+            info = PngInfo()
+            info.add_text("parameters", "a cat\nNegative prompt: blurry\n"
+                          "Steps: 20, Seed: 1, Size: 64x64")
+            graph = {
+                "1": {"class_type": "KSampler", "inputs": {
+                    "seed": 1, "steps": 20, "cfg": 7.0,
+                    "sampler_name": "euler", "scheduler": "normal",
+                    "model": ["4", 0], "positive": ["2", 0],
+                    "negative": ["3", 0],
+                }},
+                "2": {"class_type": "CLIPTextEncode", "inputs": {
+                    "text": "a cat <lora:secret-face:0.8>",
+                    "clip": ["4", 1],
+                }},
+                "3": {"class_type": "CLIPTextEncode", "inputs": {
+                    "text": "blurry", "clip": ["4", 1],
+                }},
+                "4": {"class_type": "LoraLoader", "inputs": {
+                    "lora_name": "faces\\secret-face.safetensors",
+                    "strength_model": 0.8, "strength_clip": 0.8,
+                    "model": ["5", 0], "clip": ["5", 1],
+                }},
+                "5": {"class_type": "CheckpointLoaderSimple",
+                      "inputs": {"ckpt_name": "base.safetensors"}},
+            }
+            info.add_text("prompt", json.dumps(graph))
+            Image.new("RGB", (64, 64), (12, 34, 56)).save(path, pnginfo=info)
+            resolved = {
+                ("checkpoint", "base.safetensors"): ("1111aaaa22", 9001),
+                ("lora", "faces\\secret-face.safetensors"): ("2222bbbb33", 9002),
+            }
+            result, _embedded, _notes = civitai._embed_png_metadata(
+                path.read_bytes(), path.read_bytes(), 64, 64,
+                {"embed_metadata": True, "embed_prompt": True,
+                 "embed_workflow": False},
+                resource_lookup=lambda kind, name: resolved.get(
+                    (kind, name), (None, None)
+                ),
+            )
+            text = civitai._png_text_map(result)["parameters"]
+            self.assertNotIn("<lora:", text)
+            self.assertNotIn("secret-face", text)
+            self.assertIn("Model hash: 1111aaaa22", text)
+            resources = json.loads(
+                civitai._detail_field_value(text, "Civitai resources")
+            )
+            self.assertEqual(resources, [
+                {"type": "checkpoint", "modelVersionId": 9001},
+                {"type": "lora", "weight": 0.8, "modelVersionId": 9002},
+            ])
 
     def test_workflow_toggle_keeps_comfy_graphs(self):
         with tempfile.TemporaryDirectory() as directory:

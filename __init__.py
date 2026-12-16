@@ -6,14 +6,15 @@ node means adding one module under ``nodes/`` -- see ``nodes/__init__.py``.
 
 from __future__ import annotations
 
+import os
+
 from .nodes import collect
 
 NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS = collect()
 
 WEB_DIRECTORY = "./web"
 
-#: Read by ComfyUI Manager and the node list header.
-__version__ = "0.7.1"
+from .waxa_version import VERSION as __version__
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
@@ -22,6 +23,22 @@ if not NODE_CLASS_MAPPINGS:
 else:
     print(f"[waxa-tools] registered {len(NODE_CLASS_MAPPINGS)} node(s): "
           + ", ".join(sorted(NODE_CLASS_MAPPINGS)))
+
+# Routes must never be registered without the access middleware.  Install the
+# middleware before any optional route module is imported; if that fails, keep
+# the nodes available but disable every HTTP route in this pack (fail closed).
+_ROUTES_ALLOWED = True
+try:
+    from . import waxa_security
+
+    if waxa_security.install_comfyui_security() is None:
+        _ROUTES_ALLOWED = False
+except Exception as error:  # noqa: BLE001 - report instead of crashing ComfyUI
+    _ROUTES_ALLOWED = False
+    print(f"[waxa-tools] access security unavailable: {error}")
+if not _ROUTES_ALLOWED:
+    os.environ["WAXA_DISABLE_ROUTES"] = "1"
+    print("[waxa-tools] HTTP routes disabled because access security could not be installed")
 
 # Registering the Civitai routes is independent of the node list: this pack is
 # also a UI extension, and a broken publish module must not hide Model Name

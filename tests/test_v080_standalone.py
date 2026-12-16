@@ -35,17 +35,47 @@ projects = _load("projects", "projects.py")
 standalone = _load("standalone", "standalone.py")
 mcp_server = _load("mcp_server", "mcp_server.py")
 
+_ENV_KEYS = (
+    "WAXA_STUDIO_DB",
+    "WAXA_OUTPUT_DIR",
+    "WAXA_USER_DIR",
+    "WAXA_ASSETS_DB",
+    "WAXA_INPUT_DIR",
+    "WAXA_AUTH_STATE",
+    "WAXA_THUMB_DIR",
+    "WAXA_OPERATION_LOG",
+    "LOCALAPPDATA",
+)
+
 
 class V080StandaloneAndMcpTests(unittest.TestCase):
     def setUp(self) -> None:
+        self._old_env = {key: os.environ.get(key) for key in _ENV_KEYS}
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.db_file = os.path.join(self._tmp.name, "waxa_studio.db")
         self.out_dir = os.path.join(self._tmp.name, "output")
+        self.user_dir = os.path.join(self._tmp.name, "user")
         os.makedirs(self.out_dir, exist_ok=True)
+        os.makedirs(self.user_dir, exist_ok=True)
+        os.environ.pop("WAXA_ASSETS_DB", None)
+        os.environ["WAXA_INPUT_DIR"] = os.path.join(self._tmp.name, "input")
+        os.environ["WAXA_AUTH_STATE"] = os.path.join(self.user_dir, "auth.json")
+        os.environ["LOCALAPPDATA"] = os.path.join(self._tmp.name, "localappdata")
         os.environ["WAXA_STUDIO_DB"] = self.db_file
         os.environ["WAXA_OUTPUT_DIR"] = self.out_dir
+        os.environ["WAXA_USER_DIR"] = self.user_dir
         studio_db._INITIALIZED_PATH = None
+        media_store.clear_scan_cache()
+
+    def tearDown(self) -> None:
+        media_store.clear_scan_cache()
+        studio_db._INITIALIZED_PATH = None
+        for key, value in self._old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     def test_local_media_store_and_standalone_app(self) -> None:
         img = os.path.join(self.out_dir, "novel_art.png")
@@ -175,6 +205,25 @@ class V080StandaloneAndMcpTests(unittest.TestCase):
         self.assertIn(("GET", "/waxa/ai/settings"), routes)
         self.assertIn(("POST", "/waxa/ai/chat"), routes)
         self.assertIs(routes[("GET", "/waxa/media/thumb")], thumbs.media_thumb)
+
+    def test_standalone_civitai_routes_cover_rooted_and_legacy_api_paths(self) -> None:
+        app = standalone.create_standalone_app()
+        routes = {
+            (r.method, r.resource.canonical)
+            for r in app.router.routes()
+            if r.resource is not None
+        }
+        # Current clients call /waxa/civitai/* directly.  A cached older page
+        # rewrites it to /api/waxa/civitai/*, so standalone must answer both
+        # spellings instead of turning the first settings call into a 404.
+        for prefix in ("", "/api"):
+            for method, path in (
+                ("GET", "/waxa/civitai/settings"),
+                ("POST", "/waxa/civitai/settings"),
+                ("POST", "/waxa/civitai/whoami"),
+                ("POST", "/waxa/civitai/publish"),
+            ):
+                self.assertIn((method, f"{prefix}{path}"), routes)
 
     def test_ai_settings_roundtrip_and_key_masking(self) -> None:
         import ai_client

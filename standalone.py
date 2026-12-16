@@ -1,4 +1,4 @@
-"""Waxa Studio — Standalone Server Entry Point (v0.8.0).
+"""Waxa Studio — Standalone Server Entry Point.
 
 Run Waxa Studio completely decoupled from ComfyUI::
 
@@ -13,24 +13,54 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import os
 from pathlib import Path
 
 from aiohttp import web
 
+try:
+    from . import waxa_security
+except ImportError:
+    import waxa_security  # type: ignore
+
 
 def create_standalone_app() -> web.Application:
     os.environ["WAXA_DISABLE_ROUTES"] = "1"
 
-    try:
-        from . import media_store, projects, studio_db, waxa_common
-    except ImportError:
-        import media_store  # type: ignore
-        import projects  # type: ignore
-        import studio_db  # type: ignore
-        import waxa_common  # type: ignore
+    def _sibling(name: str):
+        """Import the same package copy that loaded this module.
 
-    app = web.Application(client_max_size=64 * 1024 * 1024)
+        When launched via ``python standalone.py`` there is no package.  When
+        imported by ComfyUI/tests as ``pkg.standalone``, mixing bare and
+        package-qualified imports creates two independent module states.
+        """
+
+        qualified = f"{__package__}.{name}" if __package__ else name
+        return importlib.import_module(qualified)
+
+    media_store = _sibling("media_store")
+    projects = _sibling("projects")
+    studio_db = _sibling("studio_db")
+    waxa_common = _sibling("waxa_common")
+    assets_query = _sibling("assets_query")
+    thumbs = _sibling("thumbs")
+    organize = _sibling("organize")
+    montage = _sibling("montage")
+    stitch = _sibling("stitch")
+    civitai_publish = _sibling("civitai_publish")
+    publish_targets = _sibling("publish_targets")
+
+    security = waxa_security.WaxaSecurity(
+        protected_prefixes=("/waxa", "/api/waxa", "/api/assets", "/api/view", "/view"),
+        media_prefixes=("/view", "/api/view", "/api/assets", "/waxa/media", "/api/waxa/media"),
+    )
+    app = web.Application(
+        client_max_size=64 * 1024 * 1024,
+        middlewares=[security.middleware],
+    )
+    security.bind(app)
+    security.register_routes(app.router, standalone=True)
 
     async def index_redirect(_request: web.Request) -> web.Response:
         raise web.HTTPFound("/waxa")
@@ -60,9 +90,6 @@ def create_standalone_app() -> web.Application:
             return web.json_response({"error": "not_found"}, status=404)
         return web.FileResponse(path)
 
-    import assets_query
-    import thumbs
-
     async def standalone_assets_list(request: web.Request) -> web.Response:
         kind = (request.query.get("kind") or "all").strip()
         q = (request.query.get("q") or request.query.get("search") or "").strip()
@@ -70,8 +97,24 @@ def create_standalone_app() -> web.Application:
             limit = int(request.query.get("limit") or 200)
         except ValueError:
             limit = 200
-        items = await asyncio.to_thread(media_store.scan_local_directory, kind=kind, query=q, limit=limit)
-        return web.json_response({"items": items, "assets": items, "total": len(items), "mode": "standalone"})
+        limit = max(1, min(limit, 5000))
+        payload = await asyncio.to_thread(
+            media_store.scan_local_media,
+            None,
+            kind=kind,
+            query=q,
+            limit=limit,
+        )
+        items = payload["items"]
+        return web.json_response(
+            {
+                "items": items,
+                "assets": items,
+                "total": payload["total"],
+                "has_more": payload["has_more"],
+                "mode": "standalone",
+            }
+        )
 
     def _to_asset_item(raw: dict[str, Any]) -> dict[str, Any]:
         path = raw.get("path") or ""
@@ -123,24 +166,29 @@ def create_standalone_app() -> web.Application:
             offset = max(0, int(request.query.get("offset") or 0))
         except ValueError:
             offset = 0
-        all_items = await asyncio.to_thread(media_store.scan_local_directory, kind=kind, query=q, limit=1000)
-        page_items = all_items[offset : offset + limit]
-        has_more = (offset + limit) < len(all_items)
-        assets = [_to_asset_item(it) for it in page_items]
+        page = await asyncio.to_thread(
+            media_store.scan_local_media,
+            None,
+            kind=kind,
+            query=q,
+            offset=offset,
+            limit=limit,
+        )
+        assets = [_to_asset_item(it) for it in page["items"]]
         return web.json_response(
-            {"assets": assets, "has_more": has_more, "has_index": False, "total": len(all_items), "mode": "standalone"},
+            {
+                "assets": assets,
+                "has_more": page["has_more"],
+                "has_index": False,
+                "total": page["total"],
+                "mode": "standalone",
+            },
             headers={"Cache-Control": "no-store"},
         )
 
     async def standalone_assets_stats(_request: web.Request) -> web.Response:
-        all_items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=1000)
-        counts = {"image": 0, "video": 0, "audio": 0}
-        for it in all_items:
-            k = it.get("kind") or ""
-            if k in counts:
-                counts[k] += 1
-        counts["total"] = counts["image"] + counts["video"] + counts["audio"]
-        return web.json_response(counts, headers={"Cache-Control": "no-store"})
+        page = await asyncio.to_thread(media_store.scan_local_media, None, limit=0)
+        return web.json_response(page["counts"], headers={"Cache-Control": "no-store"})
 
     async def standalone_assets_tags(_request: web.Request) -> web.Response:
         return web.json_response({"tags": []}, headers={"Cache-Control": "no-store"})
@@ -157,16 +205,33 @@ def create_standalone_app() -> web.Application:
         return web.json_response({"state": "idle", "scanned": 0, "total": 0}, headers={"Cache-Control": "no-store"})
 
     async def standalone_assets_folders(request: web.Request) -> web.Response:
-        rel = (request.query.get("path") or "").strip().strip("/\\")
+        rel = (request.query.get("path") or "").strip()
         out_root = waxa_common.output_dir()
-        target = os.path.abspath(os.path.join(out_root, rel)) if rel else out_root
+        target = media_store.resolve_local_path(out_root, rel)
+        if target is None:
+            return web.json_response({"error": "invalid_path"}, status=400)
         folders: list[dict[str, Any]] = []
         if os.path.isdir(target):
             try:
                 for entry in sorted(os.scandir(target), key=lambda e: e.name.lower()):
-                    if entry.is_dir() and not entry.name.startswith("."):
-                        child_rel = f"{rel}/{entry.name}" if rel else entry.name
+                    if not entry.is_dir(follow_symlinks=False) or entry.name.startswith("."):
+                        continue
+                    try:
+                        est = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if media_store._is_link_or_reparse(entry.path, est):
+                        continue
+                    if not media_store._inside_root(
+                        os.path.realpath(out_root), os.path.realpath(entry.path)
+                    ):
+                        continue
+                    clean_rel = rel.replace("\\", "/").strip("/")
+                    if clean_rel:
+                        child_rel = f"{clean_rel}/{entry.name}"
                         folders.append({"name": entry.name, "path": child_rel})
+                    else:
+                        folders.append({"name": entry.name, "path": entry.name})
             except OSError:
                 pass
         return web.json_response({"root": "output", "path": rel, "folders": folders}, headers={"Cache-Control": "no-store"})
@@ -191,14 +256,20 @@ def create_standalone_app() -> web.Application:
         )
 
     async def standalone_assets_scan(_request: web.Request) -> web.Response:
-        items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=1000)
-        return web.json_response({"ok": True, "started": True, "scanned": len(items)}, headers={"Cache-Control": "no-store"})
+        page = await asyncio.to_thread(
+            media_store.scan_local_media,
+            None,
+            kind="all",
+            limit=0,
+            force=True,
+        )
+        return web.json_response(
+            {"ok": True, "started": True, "scanned": page["scanned"]},
+            headers={"Cache-Control": "no-store"},
+        )
 
     import json
     import sqlite3
-    import civitai_publish
-    import publish_targets
-
     def _assets_db() -> str:
         path = waxa_common.assets_db_path()
         return path if path and os.path.isfile(path) else ""
@@ -212,9 +283,26 @@ def create_standalone_app() -> web.Application:
             limit = max(1, min(int(request.query.get("limit") or 50), 500))
         except ValueError:
             limit = 50
-        items = await asyncio.to_thread(media_store.scan_local_directory, kind="all", limit=limit)
-        assets = [_to_asset_item(it) for it in items]
-        return web.json_response({"assets": assets, "total": len(assets), "has_more": False, "mode": "standalone"})
+        try:
+            offset = max(0, int(request.query.get("offset") or 0))
+        except ValueError:
+            offset = 0
+        page = await asyncio.to_thread(
+            media_store.scan_local_media,
+            None,
+            kind="all",
+            offset=offset,
+            limit=limit,
+        )
+        assets = [_to_asset_item(it) for it in page["items"]]
+        return web.json_response(
+            {
+                "assets": assets,
+                "total": page["total"],
+                "has_more": page["has_more"],
+                "mode": "standalone",
+            }
+        )
 
     def _sibling_ids(con: sqlite3.Connection, asset_id: str) -> list[str]:
         row = con.execute(
@@ -233,7 +321,7 @@ def create_standalone_app() -> web.Application:
         return list(dict.fromkeys([asset_id, *sibs]))
 
     def _read_comfy_asset(db_path: str, asset_id: str) -> dict[str, Any] | None:
-        con = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True, timeout=15, check_same_thread=False)
+        con = waxa_common.open_assets_ro(db_path, timeout=15)
         con.row_factory = sqlite3.Row
         try:
             row = con.execute(
@@ -441,6 +529,30 @@ def create_standalone_app() -> web.Application:
     async def standalone_assets_batches(_request: web.Request) -> web.Response:
         return web.json_response({"groups": [], "assets": 0}, headers={"Cache-Control": "no-store"})
 
+    async def standalone_assets_index(_request: web.Request) -> web.Response:
+        page = await asyncio.to_thread(
+            media_store.scan_local_media,
+            None,
+            kind="all",
+            limit=0,
+            force=True,
+        )
+        return web.json_response(
+            {"ok": True, "started": True, "scanned": page["scanned"]},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def standalone_assets_unsupported(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "not_supported",
+                "message": "该操作需要 ComfyUI 资产数据库；当前为只读本地目录模式。",
+                "mode": "standalone",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def standalone_providers(_request: web.Request) -> web.Response:
         return web.json_response({"providers": media_store.list_providers(), "mode": "standalone"})
 
@@ -458,6 +570,7 @@ def create_standalone_app() -> web.Application:
     app.router.add_get("/waxa/media/file", standalone_media_file)
     app.router.add_get("/waxa/media/thumb", thumbs.media_thumb)
     app.router.add_get("/waxa/assets", assets_query.assets_page)
+    app.router.add_get("/waxa/assets/", assets_query.assets_page)
     app.router.add_get("/waxa/assets/list", standalone_assets_list)
 
     if _assets_db():
@@ -472,6 +585,7 @@ def create_standalone_app() -> web.Application:
         app.router.add_post("/waxa/assets/move", assets_query.asset_move)
         app.router.add_get("/waxa/assets/download", assets_query.asset_download)
         app.router.add_get("/waxa/assets/versions", assets_query.asset_versions)
+        app.router.add_post("/waxa/assets/batch", assets_query.asset_batch)
         app.router.add_get("/waxa/assets/batches", assets_query.asset_batches)
         app.router.add_get("/waxa/assets/duplicates", assets_query.asset_duplicates)
         app.router.add_post("/waxa/assets/duplicates/merge", assets_query.asset_merge_duplicates)
@@ -480,6 +594,7 @@ def create_standalone_app() -> web.Application:
     else:
         app.router.add_get("/waxa/assets/query", standalone_assets_query)
         app.router.add_get("/waxa/assets/stats", standalone_assets_stats)
+        app.router.add_post("/waxa/assets/index", standalone_assets_index)
         app.router.add_get("/waxa/assets/tags", standalone_assets_tags)
         app.router.add_get("/waxa/assets/durations", standalone_assets_durations)
         app.router.add_get("/waxa/assets/versions", standalone_assets_versions)
@@ -487,13 +602,44 @@ def create_standalone_app() -> web.Application:
         app.router.add_get("/waxa/assets/folders", standalone_assets_folders)
         app.router.add_get("/waxa/assets/meta", standalone_assets_meta)
         app.router.add_get("/waxa/assets/duplicates", standalone_assets_duplicates)
+        app.router.add_post(
+            "/waxa/assets/duplicates/merge", standalone_assets_unsupported
+        )
         app.router.add_get("/waxa/assets/batches", standalone_assets_batches)
+        app.router.add_post("/waxa/assets/delete", standalone_assets_unsupported)
+        app.router.add_post("/waxa/assets/move", standalone_assets_unsupported)
+        app.router.add_post("/waxa/assets/batch", standalone_assets_unsupported)
+        app.router.add_get("/waxa/assets/download", standalone_assets_unsupported)
         app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
 
-    app.router.add_get("/waxa/civitai/settings", civitai_publish.settings_get)
-    app.router.add_post("/waxa/civitai/settings", civitai_publish.settings_post)
-    app.router.add_post("/waxa/civitai/whoami", civitai_publish.whoami)
-    app.router.add_post("/waxa/civitai/publish", civitai_publish.publish)
+    # Tool routes used by the asset and project pages.  These used to be
+    # registered only by ComfyUI's PromptServer, so standalone answered 404.
+    app.router.add_get("/waxa/organize/config", organize.get_config)
+    app.router.add_post("/waxa/organize/config", organize.save_config)
+    app.router.add_post("/waxa/organize/preview", organize.preview)
+    app.router.add_post("/waxa/organize/run", organize.run_now)
+    app.router.add_post("/waxa/organize/file", organize.organize_one)
+    app.router.add_post("/waxa/montage", montage.compose)
+    app.router.add_post("/waxa/video/probe", stitch.probe)
+    app.router.add_post("/waxa/video/stitch", stitch.stitch)
+    app.router.add_get("/waxa/video/progress", stitch.progress)
+    app.router.add_post("/waxa/video/project", stitch.project)
+
+    # Older standalone clients wrapped these paths with an extra /api prefix.
+    # Keep both spellings working so a cached page does not fail with 404.
+    for civitai_prefix in ("", "/api"):
+        app.router.add_get(
+            f"{civitai_prefix}/waxa/civitai/settings", civitai_publish.settings_get
+        )
+        app.router.add_post(
+            f"{civitai_prefix}/waxa/civitai/settings", civitai_publish.settings_post
+        )
+        app.router.add_post(
+            f"{civitai_prefix}/waxa/civitai/whoami", civitai_publish.whoami
+        )
+        app.router.add_post(
+            f"{civitai_prefix}/waxa/civitai/publish", civitai_publish.publish
+        )
     app.router.add_get("/waxa/publish/settings", publish_targets.settings_get)
     app.router.add_post("/waxa/publish/settings", publish_targets.settings_post)
     app.router.add_get("/waxa/settings/general", publish_targets.general_settings_get)
@@ -505,7 +651,9 @@ def create_standalone_app() -> web.Application:
     prefix = projects.ROUTE_PREFIX
     app.router.add_get("/waxa", projects.projects_page)
     app.router.add_get("/waxa/settings", projects.projects_page)
+    app.router.add_get("/waxa/settings/", projects.projects_page)
     app.router.add_get("/waxa/inspirations", projects.inspirations_list)
+    app.router.add_get("/waxa/inspirations/", projects.inspirations_list)
     app.router.add_post("/waxa/inspirations", projects.inspirations_create)
     app.router.add_post("/waxa/inspirations/delete", projects.inspirations_delete)
     app.router.add_post("/waxa/inspirations/promote", projects.inspirations_promote)
@@ -515,12 +663,14 @@ def create_standalone_app() -> web.Application:
     app.router.add_post("/waxa/ai/test", projects.ai_test_post)
     app.router.add_post("/waxa/ai/chat", projects.ai_chat_post)
     app.router.add_get(prefix, projects.projects_page)
+    app.router.add_get(f"{prefix}/", projects.projects_page)
     app.router.add_get(f"{prefix}/list", projects.projects_list)
     app.router.add_get(f"{prefix}/choices", projects.project_choices)
     app.router.add_get(f"{prefix}/episode_choices", projects.episode_choices)
     app.router.add_get(f"{prefix}/asset_choices", projects.studio_asset_choices)
     app.router.add_get(f"{prefix}/audio_choices", projects.studio_audio_choices)
     app.router.add_get(f"{prefix}/get", projects.project_get)
+    app.router.add_get(f"{prefix}/summary", projects.project_summary)
     app.router.add_get(f"{prefix}/plan", projects.project_plan)
     app.router.add_post(f"{prefix}/create", projects.project_create)
     app.router.add_post(f"{prefix}/update", projects.project_update)
@@ -537,20 +687,86 @@ def create_standalone_app() -> web.Application:
     app.router.add_post(f"{prefix}/reconcile", projects.project_reconcile)
     app.router.add_post(f"{prefix}/export", projects.project_export)
     app.router.add_delete(f"{prefix}/delete", projects.project_delete)
-    app.router.add_get("/waxa/static/{name}", projects.static_asset)
+    app.router.add_get("/waxa/static/{tail:.*}", assets_query.assets_static)
     return app
 
 
+def _url_host(host: str) -> str:
+    value = str(host or "").strip()
+    if ":" in value and not value.startswith("[") and not value.endswith("]"):
+        return f"[{value}]"
+    return value
+
+
+def startup_urls(host: str, port: int) -> dict[str, str]:
+    """Return URLs a user can actually open for a given bind address.
+
+    Binding to ``0.0.0.0``/``::`` is not itself a browsable address.  Reuse the
+    LAN address ranking from the pairing page instead of printing the wildcard
+    host or relying on internet reachability (the old UDP probe to 8.8.8.8
+    failed on offline LANs).
+    """
+
+    bind = str(host or "0.0.0.0").strip()
+    port_num = int(port)
+    urls: dict[str, str] = {}
+    if bind in {"0.0.0.0", "::", "[::]", ""}:
+        urls["local"] = f"http://127.0.0.1:{port_num}/waxa"
+        lan_ip = ""
+        try:
+            lan_ip = str(waxa_security._detect_lan_ip() or "").strip()
+        except Exception:  # noqa: BLE001
+            lan_ip = ""
+        if lan_ip:
+            urls["lan"] = f"http://{_url_host(lan_ip)}:{port_num}/waxa"
+    else:
+        urls["bind"] = f"http://{_url_host(bind)}:{port_num}/waxa"
+    return urls
+
+
 def main() -> None:
+    def _env_port() -> int:
+        try:
+            value = int(str(os.environ.get("WAXA_PORT") or "8199").strip())
+        except ValueError:
+            return 8199
+        return value if 1 <= value <= 65535 else 8199
+
     parser = argparse.ArgumentParser(description="Waxa Studio Standalone Server")
-    parser.add_argument("--host", default="0.0.0.0", help="Bind host (default 0.0.0.0 for LAN access).")
-    parser.add_argument("--port", type=int, default=8199)
+    parser.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="Bind host (default 0.0.0.0 for LAN access; access requires the security code or QR pairing).",
+    )
+    parser.add_argument("--port", type=int, default=_env_port())
     parser.add_argument("--output-dir", default="", help="Root media directory to index and save outputs.")
     parser.add_argument("--db", default="", help="Path to waxa_studio.db SQLite file.")
     parser.add_argument("--user-dir", default="", help="ComfyUI/Waxa user directory (holds comfyui.db, settings, flags).")
     parser.add_argument("--assets-db", default="", help="Optional path to comfyui.db assets database.")
     parser.add_argument("--comfyui-url", default="http://127.0.0.1:8188", help="Optional ComfyUI backend URL.")
     args = parser.parse_args()
+
+    # A standard ComfyUI checkout needs no wrapper arguments at all: derive
+    # the sibling output/user directories when they exist, while explicit
+    # arguments and environment variables always win.
+    plugin_dir = Path(__file__).resolve().parent
+    comfy_root = plugin_dir.parents[1] if plugin_dir.parent.name == "custom_nodes" else None
+    if comfy_root is not None:
+        candidate_output = comfy_root / "output"
+        if (
+            not args.output_dir
+            and not os.environ.get("WAXA_OUTPUT_DIR")
+            and candidate_output.is_dir()
+        ):
+            os.environ["WAXA_OUTPUT_DIR"] = str(candidate_output)
+        candidate_user = comfy_root / "user" / "default"
+        if (
+            not args.user_dir
+            and not os.environ.get("WAXA_USER_DIR")
+            and not os.environ.get("WAXA_STUDIO_DB")
+            and (candidate_user / "comfyui.db").is_file()
+        ):
+            os.environ["WAXA_USER_DIR"] = str(candidate_user)
 
     if args.output_dir:
         os.environ["WAXA_OUTPUT_DIR"] = os.path.abspath(args.output_dir)
@@ -565,28 +781,34 @@ def main() -> None:
         os.environ["WAXA_USER_DIR"] = os.path.abspath(args.user_dir)
     if args.assets_db:
         os.environ["WAXA_ASSETS_DB"] = os.path.abspath(args.assets_db)
-    elif os.environ.get("WAXA_USER_DIR") and not os.environ.get("WAXA_ASSETS_DB"):
-        candidate = os.path.join(os.environ["WAXA_USER_DIR"], "comfyui.db")
-        if os.path.isfile(candidate):
-            os.environ["WAXA_ASSETS_DB"] = candidate
+    else:
+        studio_env = os.environ.get("WAXA_STUDIO_DB")
+        if studio_env and not os.environ.get("WAXA_USER_DIR"):
+            studio_path = Path(studio_env).resolve()
+            if (
+                studio_path.parent.name == "comfyui-waxa-tools"
+                and studio_path.parent.parent.name == "default"
+            ):
+                os.environ["WAXA_USER_DIR"] = str(studio_path.parent.parent.parent)
+        if os.environ.get("WAXA_USER_DIR") and not os.environ.get("WAXA_ASSETS_DB"):
+            candidate_assets = os.path.join(os.environ["WAXA_USER_DIR"], "comfyui.db")
+            if os.path.isfile(candidate_assets):
+                os.environ["WAXA_ASSETS_DB"] = candidate_assets
     if args.comfyui_url:
         os.environ["WAXA_COMFYUI_URL"] = args.comfyui_url
 
     app = create_standalone_app()
-    if args.host == "0.0.0.0":
-        import socket
-        lan_ip = ""
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("8.8.8.8", 80))
-                lan_ip = s.getsockname()[0]
-        except Exception:  # noqa: BLE001
-            lan_ip = ""
-        print(f"[Waxa Studio] Local: http://127.0.0.1:{args.port}/waxa/home")
-        if lan_ip:
-            print(f"[Waxa Studio] LAN:   http://{lan_ip}:{args.port}/waxa/home")
-    else:
-        print(f"[Waxa Studio] Standalone server running at http://{args.host}:{args.port}/waxa/home")
+    security = app.get(waxa_security.STATE_KEY)
+    if isinstance(security, waxa_security.WaxaSecurity):
+        code = security.manager.ensure_initialized()
+        print(f"[Waxa Studio] Access code: {code}")
+    urls = startup_urls(args.host, args.port)
+    if "local" in urls:
+        print(f"[Waxa Studio] Local: {urls['local']}")
+    if "lan" in urls:
+        print(f"[Waxa Studio] LAN:   {urls['lan']}")
+    if "bind" in urls:
+        print(f"[Waxa Studio] Standalone server running at {urls['bind']}")
     web.run_app(app, host=args.host, port=args.port)
 
 

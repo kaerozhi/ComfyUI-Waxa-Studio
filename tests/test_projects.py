@@ -37,20 +37,43 @@ waxa_common = _load("waxa_common", "waxa_common.py")
 studio_db = _load("studio_db", "studio_db.py")
 studio_nle = _load("studio_nle", "studio_nle.py")
 
+_ENV_KEYS = (
+    "WAXA_STUDIO_DB",
+    "WAXA_OUTPUT_DIR",
+    "WAXA_USER_DIR",
+    "WAXA_ASSETS_DB",
+    "WAXA_INPUT_DIR",
+    "WAXA_AUTH_STATE",
+    "WAXA_OPERATION_LOG",
+    "LOCALAPPDATA",
+)
+
 
 class StudioDbTests(unittest.TestCase):
     def setUp(self):
+        self._old_env = {key: os.environ.get(key) for key in _ENV_KEYS}
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.old_db = os.environ.get("WAXA_STUDIO_DB")
+        self.out_dir = os.path.join(self.dir, "output")
+        self.user_dir = os.path.join(self.dir, "user")
+        os.makedirs(self.out_dir, exist_ok=True)
+        os.makedirs(self.user_dir, exist_ok=True)
+        os.environ.pop("WAXA_ASSETS_DB", None)
         os.environ["WAXA_STUDIO_DB"] = os.path.join(self.dir, "waxa_studio.db")
+        os.environ["WAXA_OUTPUT_DIR"] = self.out_dir
+        os.environ["WAXA_USER_DIR"] = self.user_dir
+        os.environ["WAXA_INPUT_DIR"] = os.path.join(self.dir, "input")
+        os.environ["WAXA_AUTH_STATE"] = os.path.join(self.user_dir, "auth.json")
+        os.environ["LOCALAPPDATA"] = os.path.join(self.dir, "localappdata")
         studio_db._INITIALIZED_PATH = None
 
     def tearDown(self):
-        if self.old_db is None:
-            os.environ.pop("WAXA_STUDIO_DB", None)
-        else:
-            os.environ["WAXA_STUDIO_DB"] = self.old_db
+        studio_db._INITIALIZED_PATH = None
+        for key, value in self._old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     def test_create_project_episodes_shots_and_node_attach(self):
         proj = studio_db.create_project({"title": "寒山一梦"})
@@ -600,6 +623,162 @@ class StudioDbTests(unittest.TestCase):
         full3 = studio_db.get_project_full(proj["id"])
         self.assertEqual(full3["cuts"], [])
 
+    def test_create_studio_asset_imports_library_version_set(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            adb = os.path.join(tmp, "assets.db")
+            media_paths = []
+            for idx in range(1, 4):
+                path = os.path.join(tmp, f"take_{idx}.png")
+                with open(path, "wb") as fp:
+                    fp.write(b"png")
+                media_paths.append(path)
+
+            con = sqlite3.connect(adb)
+            con.executescript(
+                """
+                CREATE TABLE asset_contents (id TEXT PRIMARY KEY, path TEXT, size_bytes INTEGER, mtime_ns INTEGER, is_missing INTEGER DEFAULT 0);
+                CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT, mime_type TEXT, content_id TEXT, user_metadata TEXT, created_at TEXT);
+                """
+            )
+            for idx, (aid, path) in enumerate(zip(["lib_v1", "lib_v2", "lib_v3"], media_paths), start=1):
+                con.execute("INSERT INTO asset_contents VALUES (?, ?, 10, ?, 0)", (f"c{idx}", path, idx))
+                meta = json.dumps(
+                    {"waxa_version": {"set": "set_demo", "index": idx, "main": idx == 2}},
+                    ensure_ascii=False,
+                )
+                con.execute(
+                    "INSERT INTO assets (id, name, mime_type, content_id, user_metadata, created_at) VALUES (?, ?, 'image/png', ?, ?, ?)",
+                    (aid, f"角色_v{idx}.png", f"c{idx}", meta, f"2026-12-16T00:00:0{idx}"),
+                )
+            con.commit()
+            con.close()
+
+            prev_env = os.environ.get("WAXA_ASSETS_DB")
+            os.environ["WAXA_ASSETS_DB"] = adb
+            try:
+                proj = studio_db.create_project({"title": "版本合集导入"})
+                sa = studio_db.create_studio_asset(
+                    proj["id"],
+                    {"type": "poster", "name": "主视觉", "active_asset_id": "lib_v2"},
+                )
+                full = studio_db.get_project_full(proj["id"])
+                item = next(a for a in full["assets"] if a["id"] == sa["id"])
+                self.assertEqual(item["type"], "poster")
+                self.assertEqual(item["active_asset_id"], "lib_v2")
+                # Backend returns newest-first; the UI reverses to v1..vN in set order.
+                self.assertEqual([v["version"] for v in reversed(item["versions"])], ["v1", "v2", "v3"])
+                self.assertEqual(
+                    [v["asset_id"] for v in reversed(item["versions"])],
+                    ["lib_v1", "lib_v2", "lib_v3"],
+                )
+                self.assertEqual(
+                    {v["asset_id"] for v in item["library_versions"]},
+                    {"lib_v1", "lib_v2", "lib_v3"},
+                )
+                self.assertEqual(studio_db._STUDIO_TYPE_LABELS["poster"], "海报")
+                self.assertEqual(studio_db._STUDIO_TYPE_LABELS["storyboard_ref"], "分镜参考")
+                self.assertEqual(studio_db._STUDIO_TYPE_LABELS["style_ref"], "风格参考")
+
+                # Removing the active middle take promotes the highest remaining version.
+                v2_id = next(v["id"] for v in item["versions"] if v["asset_id"] == "lib_v2")
+                self.assertTrue(studio_db.remove_studio_asset_version(proj["id"], sa["id"], v2_id))
+                after_remove = next(
+                    a for a in studio_db.get_project_full(proj["id"])["assets"] if a["id"] == sa["id"]
+                )
+                self.assertEqual(after_remove["active_asset_id"], "lib_v3")
+
+                # Legacy/single-row project assets still expose library siblings for viewing/activation.
+                legacy = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "旧资产"})
+                with studio_db.connect() as conn:
+                    conn.execute(
+                        "UPDATE studio_assets SET active_asset_id = ? WHERE id = ?",
+                        ("lib_v1", legacy["id"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO studio_asset_versions (id, studio_asset_id, state_label, version, asset_id, notes, created_at) "
+                        "VALUES ('sav_legacy', ?, '默认', 'v1', ?, '', '2026-12-16 00:00:00')",
+                        (legacy["id"], "lib_v1"),
+                    )
+                full2 = studio_db.get_project_full(proj["id"])
+                legacy_item = next(a for a in full2["assets"] if a["id"] == legacy["id"])
+                self.assertEqual(len(legacy_item["versions"]), 1)
+                self.assertEqual(
+                    {v["asset_id"] for v in legacy_item["library_versions"]},
+                    {"lib_v1", "lib_v2", "lib_v3"},
+                )
+            finally:
+                if prev_env is None:
+                    os.environ.pop("WAXA_ASSETS_DB", None)
+                else:
+                    os.environ["WAXA_ASSETS_DB"] = prev_env
+
+    def test_new_asset_categories_attach_as_studio_assets(self) -> None:
+        proj = studio_db.create_project({"title": "新分类"})
+        choice = f"[{proj['id']}]"
+        for kind in ("poster", "storyboard_ref", "style_ref"):
+            res = studio_db.attach_asset_from_node(
+                choice,
+                f"asset_{kind}",
+                target_kind=kind,
+                target_name=f"{kind}资产",
+            )
+            self.assertTrue(res["attached"])
+            self.assertEqual(res["kind"], kind)
+        full = studio_db.get_project_full(proj["id"])
+        self.assertEqual({a["type"] for a in full["assets"]}, {"poster", "storyboard_ref", "style_ref"})
+        self.assertEqual(full["shots"], [])
+
+    def test_style_category_removed_and_legacy_style_migrates_to_style_ref(self) -> None:
+        # "风格·其他" must no longer be exposed as a category.
+        self.assertNotIn("style", studio_db._STUDIO_TYPE_LABELS)
+        self.assertEqual(studio_db._STUDIO_TYPE_LABELS["style_ref"], "风格参考")
+
+        proj = studio_db.create_project({"title": "风格分类合并"})
+        choice = f"[{proj['id']}]"
+
+        # Legacy "style" written through create/update/attach is stored as style_ref.
+        created = studio_db.create_studio_asset(proj["id"], {"type": "style", "name": "旧风格"})
+        self.assertEqual(created["type"], "style_ref")
+        moved = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "可改风格"})
+        self.assertTrue(
+            studio_db.update_studio_asset(proj["id"], moved["id"], {"type": "style", "name": "已合并"})
+        )
+        after_update = next(
+            a for a in studio_db.get_project_full(proj["id"])["assets"] if a["id"] == moved["id"]
+        )
+        self.assertEqual(after_update["type"], "style_ref")
+
+        attached = studio_db.attach_asset_from_node(
+            choice, "asset_legacy_style", target_kind="style", target_name="节点旧风格"
+        )
+        self.assertTrue(attached["attached"])
+        self.assertEqual(attached["kind"], "style_ref")
+
+        # Pre-existing rows still classified as "style" normalize on read and migrate on init.
+        with studio_db.connect() as conn:
+            conn.execute(
+                "INSERT INTO studio_assets (id, project_id, type, name, active_asset_id, created_at, updated_at) "
+                "VALUES ('sa_legacy_style', ?, 'style', '历史风格', '', '2026-12-16 00:00:00', '2026-12-16 00:00:00')",
+                (proj["id"],),
+            )
+        structured = studio_db.list_studio_assets_structured(choice)
+        legacy = next(a for a in structured if a["id"] == "sa_legacy_style")
+        self.assertEqual(legacy["type"], "style_ref")
+        self.assertEqual(legacy["type_label"], "风格参考")
+        choices = studio_db.list_studio_asset_choices(choice)
+        self.assertTrue(all("风格·其他" not in c for c in choices))
+        self.assertTrue(any("风格参考 · 历史风格" in c for c in choices))
+
+        studio_db._INITIALIZED_PATH = None
+        studio_db.ensure_init()
+        with studio_db.connect() as conn:
+            row = conn.execute(
+                "SELECT type FROM studio_assets WHERE id = 'sa_legacy_style'"
+            ).fetchone()
+        self.assertEqual(row["type"], "style_ref")
+
     def test_episode_cuts_reserve_and_directory_scan(self) -> None:
         import tempfile
 
@@ -656,6 +835,212 @@ class StudioDbTests(unittest.TestCase):
         active = [s for s in full["shots"] if s["episode_id"] == ep["id"] and s["lifecycle"] != "archived"]
         self.assertEqual([s["id"] for s in active], [s2["id"], s1["id"]])
         self.assertEqual(active[0]["scene"], "SCN 1")
+
+    def test_place_shots_act_zero_archives_and_restores(self) -> None:
+        proj = studio_db.create_project({"title": "ACT 0 归档"})
+        ep = proj["episodes"][0]["id"]
+        s1 = studio_db.create_shot(
+            proj["id"], ep,
+            {"act": "第一幕", "scene": "SCN 1", "title": "A", "asset_id": "a1"},
+        )
+        s2 = studio_db.create_shot(
+            proj["id"], ep,
+            {"act": "第一幕", "scene": "SCN 1", "title": "B", "asset_id": "a2"},
+        )
+        s3 = studio_db.create_shot(
+            proj["id"], ep,
+            {"act": "第一幕", "scene": "SCN 1", "title": "C", "asset_id": "a3"},
+        )
+        studio_db.add_shot_version(s2["id"], "a2-v2", feedback="第二版")
+
+        # ACT 0 is an alias for the archive slot and keeps the original
+        # ACT/SCN metadata so a later move can put the shot back.
+        moved = studio_db.place_shots(
+            proj["id"], ep, [s2["id"]], "0", "SCN 1", 1, mode="move"
+        )
+        self.assertEqual(moved, 1)
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertEqual(by_id[s2["id"]]["lifecycle"], "archived")
+        self.assertEqual(by_id[s2["id"]]["act"], "第一幕")
+        active = sorted(
+            [s for s in full["shots"] if s["lifecycle"] != "archived"],
+            key=lambda s: s["timeline_order"],
+        )
+        self.assertEqual([s["id"] for s in active], [s1["id"], s3["id"]])
+        self.assertGreater(
+            by_id[s2["id"]]["timeline_order"],
+            max(s["timeline_order"] for s in active),
+        )
+        self.assertEqual(
+            len([v for v in by_id[s2["id"]]["versions"]]),
+            2,
+        )
+
+        # Copying to ACT 0 creates a new archived shot without changing the
+        # active timeline.
+        copied = studio_db.place_shots(
+            proj["id"], ep, [s1["id"]], "第零幕", "SCN 1", 1, mode="copy"
+        )
+        self.assertEqual(copied, 1)
+        full = studio_db.get_project_full(proj["id"])
+        archived = [s for s in full["shots"] if s["lifecycle"] == "archived"]
+        self.assertEqual(len(archived), 2)
+        self.assertTrue(any(s["id"] != s2["id"] and s["asset_id"] == "a1" for s in archived))
+
+        # Moving out of the archive with ACT >= 1 restores an active shot at
+        # the requested CLIP slot.
+        studio_db.place_shots(
+            proj["id"], ep, [s2["id"]], "第一幕", "SCN 1", 2, mode="move"
+        )
+        full = studio_db.get_project_full(proj["id"])
+        active = sorted(
+            [s for s in full["shots"] if s["lifecycle"] != "archived"],
+            key=lambda s: s["timeline_order"],
+        )
+        self.assertEqual([s["id"] for s in active], [s1["id"], s2["id"], s3["id"]])
+        self.assertEqual(active[1]["act"], "第一幕")
+
+    def test_place_shots_across_episodes_and_projects(self) -> None:
+        proj_a = studio_db.create_project({"title": "源项目", "first_episode_title": "序幕"})
+        self.assertEqual(proj_a["episodes"][0]["title"], "序幕")
+        ep_a1 = proj_a["episodes"][0]
+        ep_a2 = studio_db.create_episode(proj_a["id"], {"title": "第二集"})
+        proj_b = studio_db.create_project({"title": "目标项目"})
+        ep_b1 = proj_b["episodes"][0]
+        ep_b2 = studio_db.create_episode(proj_b["id"], {"title": "目标二集"})
+        tb = studio_db.create_shot(
+            proj_b["id"], ep_b1["id"],
+            {"act": "第三幕", "scene": "SCN 3", "title": "目标镜头", "asset_id": "b1"},
+        )
+
+        s1 = studio_db.create_shot(proj_a["id"], ep_a1["id"], {"act": "第一幕", "scene": "SCN 1", "title": "镜头1", "asset_id": "a1"})
+        s2 = studio_db.create_shot(proj_a["id"], ep_a1["id"], {"act": "第一幕", "scene": "SCN 1", "title": "镜头2", "asset_id": "a2"})
+        s3 = studio_db.create_shot(proj_a["id"], ep_a1["id"], {"act": "第一幕", "scene": "SCN 1", "title": "镜头3", "asset_id": "a3"})
+        studio_db.add_shot_version(s2["id"], "a2b", feedback="第二版")
+        cue = studio_db.add_episode_audio_cue(
+            proj_a["id"],
+            ep_a1["id"],
+            {
+                "scope_type": "shot",
+                "scope_key": s2["id"],
+                "role": "dialogue",
+                "asset_id": "dlg1",
+                "title": "台词",
+            },
+        )
+
+        # Move within the same project but to a different episode.
+        moved = studio_db.place_shots(
+            proj_a["id"],
+            ep_a1["id"],
+            [s2["id"]],
+            "第二幕",
+            "SCN 2",
+            1,
+            mode="move",
+            target_project_id=proj_a["id"],
+            target_episode_id=ep_a2["id"],
+        )
+        self.assertEqual(moved, 1)
+        full_a = studio_db.get_project_full(proj_a["id"])
+        moved_row = next(s for s in full_a["shots"] if s["id"] == s2["id"])
+        self.assertEqual(moved_row["episode_id"], ep_a2["id"])
+        self.assertEqual((moved_row["act"], moved_row["scene"]), ("第二幕", "SCN 2"))
+        self.assertEqual(len(moved_row["versions"]), 2)
+        source_left = sorted(
+            [s for s in full_a["shots"] if s["episode_id"] == ep_a1["id"]],
+            key=lambda row: row["timeline_order"],
+        )
+        self.assertEqual([s["id"] for s in source_left], [s1["id"], s3["id"]])
+        self.assertEqual([s["timeline_order"] for s in source_left], [1, 2])
+        cue_row = next(c for c in full_a["audio_cues"] if c["id"] == cue["id"])
+        self.assertEqual(cue_row["episode_id"], ep_a2["id"])
+        self.assertEqual(cue_row["scope_key"], s2["id"])
+
+        # Invalid destinations are rejected.
+        with self.assertRaises(KeyError):
+            studio_db.place_shots(
+                proj_a["id"], ep_a1["id"], [s1["id"]], "1", "1", 1,
+                mode="move", target_project_id="proj_missing",
+                target_episode_id=ep_b1["id"],
+            )
+        with self.assertRaises(KeyError):
+            studio_db.place_shots(
+                proj_a["id"], ep_a1["id"], [s1["id"]], "1", "1", 1,
+                mode="move", target_project_id=proj_b["id"],
+                target_episode_id=ep_a1["id"],
+            )
+
+        # Copy to another project: versions and shot-scoped audio follow the copy.
+        copied = studio_db.place_shots(
+            proj_a["id"],
+            ep_a2["id"],
+            [s2["id"]],
+            "1",
+            "1",
+            1,
+            mode="copy",
+            target_project_id=proj_b["id"],
+            target_episode_id=ep_b2["id"],
+        )
+        self.assertEqual(copied, 1)
+        full_b = studio_db.get_project_full(proj_b["id"])
+        copied_row = next(s for s in full_b["shots"] if s["episode_id"] == ep_b2["id"])
+        self.assertNotEqual(copied_row["id"], s2["id"])
+        self.assertEqual(copied_row["title"], "镜头2")
+        self.assertEqual(copied_row["asset_id"], "a2b")
+        self.assertEqual(len(copied_row["versions"]), 2)
+        active_copy = next(
+            v for v in copied_row["versions"] if v["id"] == copied_row["active_version_id"]
+        )
+        self.assertEqual(active_copy["asset_id"], "a2b")
+        copied_cue = next(
+            c for c in full_b["audio_cues"]
+            if c["scope_key"] == copied_row["id"] and c["episode_id"] == ep_b2["id"]
+        )
+        self.assertEqual(copied_cue["asset_id"], "dlg1")
+        self.assertEqual(copied_cue["title"], "台词")
+        # The source shot and its cue stay intact.
+        full_a = studio_db.get_project_full(proj_a["id"])
+        self.assertTrue(any(s["id"] == s2["id"] and s["episode_id"] == ep_a2["id"] for s in full_a["shots"]))
+        self.assertTrue(any(c["id"] == cue["id"] and c["episode_id"] == ep_a2["id"] for c in full_a["audio_cues"]))
+
+        # Move across projects: the same shot id changes project + episode.
+        moved_cross = studio_db.place_shots(
+            proj_a["id"],
+            ep_a2["id"],
+            [s2["id"]],
+            "第三幕",
+            "SCN 3",
+            1,
+            mode="move",
+            target_project_id=proj_b["id"],
+            target_episode_id=ep_b1["id"],
+        )
+        self.assertEqual(moved_cross, 1)
+        full_a = studio_db.get_project_full(proj_a["id"])
+        full_b = studio_db.get_project_full(proj_b["id"])
+        self.assertFalse(any(s["id"] == s2["id"] for s in full_a["shots"]))
+        cross_row = next(s for s in full_b["shots"] if s["id"] == s2["id"])
+        self.assertEqual(cross_row["episode_id"], ep_b1["id"])
+        self.assertEqual((cross_row["act"], cross_row["scene"]), ("第三幕", "SCN 3"))
+        self.assertEqual(len(cross_row["versions"]), 2)
+        ep_b1_rows = sorted(
+            [s for s in full_b["shots"] if s["episode_id"] == ep_b1["id"]],
+            key=lambda row: row["timeline_order"],
+        )
+        self.assertEqual([s["id"] for s in ep_b1_rows], [s2["id"], tb["id"]])
+        self.assertEqual([s["timeline_order"] for s in ep_b1_rows], [1, 2])
+        moved_cue = next(c for c in full_b["audio_cues"] if c["id"] == cue["id"])
+        self.assertEqual(moved_cue["episode_id"], ep_b1["id"])
+        self.assertEqual(moved_cue["scope_key"], s2["id"])
+        self.assertEqual([c["id"] for c in full_a["audio_cues"] if c["id"] == cue["id"]], [])
+
+        self.assertEqual(
+            [item["title"] for item in studio_db.list_episode_options(proj_b["id"])],
+            ["第一集", "目标二集"],
+        )
 
     def test_asset_collections_and_episode_publish_home(self) -> None:
         proj = studio_db.create_project({"title": "Collection & EpHome"})
@@ -1004,6 +1389,269 @@ class StudioDbTests(unittest.TestCase):
             proj["id"],
         )
         self.assertEqual(refs, [sa_c["id"], sa_b["id"]])
+
+    def test_asset_ids_in_other_projects_covers_every_reference_kind(self) -> None:
+        # No studio DB yet: the picker filter must stay usable and return empty.
+        self.assertEqual(studio_db.asset_ids_in_other_projects("any"), [])
+
+        current = studio_db.create_project({"title": "当前项目"})
+        other = studio_db.create_project({"title": "其他项目"})
+        archived = studio_db.create_project({"title": "已归档项目"})
+        cur_ep = current["episodes"][0]["id"]
+        other_ep = other["episodes"][0]["id"]
+        arch_ep = archived["episodes"][0]["id"]
+
+        # References owned by the project being edited must never be excluded.
+        studio_db.create_shot(current["id"], cur_ep, {"title": "自用分镜", "asset_id": "own-shot"})
+        studio_db.create_studio_asset(
+            current["id"],
+            {"type": "character", "name": "自用设定", "active_asset_id": "own-sa"},
+        )
+        studio_db.record_cut(current["id"], cur_ep, "自用成片", "own-cut", 3.0)
+        studio_db.update_project(current["id"], {"cover_asset_id": "own-cover"})
+
+        # Active other project: shot, shot version, studio asset (active +
+        # version), cut and cover are all references to exclude.
+        studio_db.create_shot(other["id"], other_ep, {"title": "分镜", "asset_id": "other-shot"})
+        versioned_shot = studio_db.create_shot(
+            other["id"], other_ep, {"title": "带版本分镜", "asset_id": "other-shot-base"}
+        )
+        studio_db.add_shot_version(versioned_shot["id"], "other-shot-version")
+        other_sa = studio_db.create_studio_asset(
+            other["id"],
+            {"type": "prop", "name": "道具", "active_asset_id": "other-sa"},
+        )
+        studio_db.add_studio_asset_version(other_sa["id"], "other-sa-version")
+        studio_db.record_cut(other["id"], other_ep, "成片", "other-cut", 2.0)
+        studio_db.update_project(other["id"], {"cover_asset_id": "other-cover"})
+
+        # Archiving keeps references inside the project, so archived projects
+        # and archived shots still count as "already used".
+        studio_db.create_shot(archived["id"], arch_ep, {"title": "归档分镜", "asset_id": "archived-shot"})
+        studio_db.create_studio_asset(
+            archived["id"],
+            {"type": "prop", "name": "归档设定", "active_asset_id": "archived-sa"},
+        )
+        studio_db.record_cut(archived["id"], arch_ep, "归档成片", "archived-cut", 1.0)
+        studio_db.update_project(archived["id"], {"cover_asset_id": "archived-cover"})
+        removed_shot = studio_db.create_shot(
+            other["id"], other_ep, {"title": "已删分镜", "asset_id": "removed-shot"}
+        )
+        with studio_db.connect() as conn:
+            conn.execute(
+                "UPDATE projects SET lifecycle = 'archived' WHERE id = ?", (archived["id"],)
+            )
+            conn.execute(
+                "UPDATE shots SET lifecycle = 'archived' WHERE id = ?", (removed_shot["id"],)
+            )
+
+        excluded = set(studio_db.asset_ids_in_other_projects(current["id"]))
+        self.assertEqual(
+            excluded,
+            {
+                "other-shot",
+                "other-shot-base",
+                "other-shot-version",
+                "other-sa",
+                "other-sa-version",
+                "other-cut",
+                "other-cover",
+                "archived-shot",
+                "archived-sa",
+                "archived-cut",
+                "archived-cover",
+                "removed-shot",
+            },
+        )
+        for own in ("own-shot", "own-sa", "own-cut", "own-cover"):
+            self.assertNotIn(own, excluded)
+
+        # With no excluded project, the current project's own references are
+        # part of the returned set as well.
+        everything = set(studio_db.asset_ids_in_other_projects(""))
+        self.assertTrue(excluded.issubset(everything))
+        self.assertTrue({"own-shot", "own-sa", "own-cut", "own-cover"}.issubset(everything))
+
+    def test_asset_ids_in_other_episodes_only_covers_other_episode_refs(self) -> None:
+        self.assertEqual(studio_db.asset_ids_in_other_episodes("", "ep"), [])
+        proj = studio_db.create_project({"title": "当前项目"})
+        ep1 = proj["episodes"][0]["id"]
+        ep2 = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "第二集"})["id"]
+        ep3 = studio_db.create_episode(proj["id"], {"code": "EP03", "title": "归档集"})["id"]
+
+        # Current episode and other projects are never part of this filter.
+        studio_db.create_shot(proj["id"], ep1, {"title": "当前集", "asset_id": "own-ep"})
+        other_proj = studio_db.create_project({"title": "其他项目"})
+        studio_db.create_shot(
+            other_proj["id"], other_proj["episodes"][0]["id"],
+            {"title": "其他项目分镜", "asset_id": "other-project"},
+        )
+
+        studio_db.create_shot(proj["id"], ep2, {"title": "第二集", "asset_id": "ep2-shot"})
+        versioned = studio_db.create_shot(
+            proj["id"], ep2, {"title": "第二集版本", "asset_id": "ep2-base"}
+        )
+        studio_db.add_shot_version(versioned["id"], "ep2-version")
+        studio_db.record_cut(proj["id"], ep2, "第二集成片", "ep2-cut", 2.0)
+
+        # Archived shots and archived episodes remain part of the project and
+        # still count as selected.
+        archived_shot = studio_db.create_shot(
+            proj["id"], ep2, {"title": "归档镜头", "asset_id": "ep2-archived"}
+        )
+        studio_db.archive_shots_batch(proj["id"], [archived_shot["id"]], archived=True)
+        studio_db.create_shot(proj["id"], ep3, {"title": "归档集镜头", "asset_id": "ep3-shot"})
+        with studio_db.connect() as conn:
+            conn.execute(
+                "UPDATE episodes SET lifecycle = 'archived' WHERE id = ?", (ep3,)
+            )
+
+        excluded = set(studio_db.asset_ids_in_other_episodes(proj["id"], ep1))
+        self.assertEqual(
+            excluded,
+            {"ep2-shot", "ep2-base", "ep2-version", "ep2-cut",
+             "ep2-archived", "ep3-shot"},
+        )
+        for aid in ("own-ep", "other-project"):
+            self.assertNotIn(aid, excluded)
+
+        # The current episode changes the scope.
+        self.assertEqual(
+            set(studio_db.asset_ids_in_other_episodes(proj["id"], ep2)),
+            {"own-ep", "ep3-shot"},
+        )
+
+    def test_asset_ids_in_episode_includes_archived_and_versions(self) -> None:
+        proj = studio_db.create_project({"title": "当前项目"})
+        ep1 = proj["episodes"][0]["id"]
+        ep2 = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "第二集"})["id"]
+
+        studio_db.create_shot(proj["id"], ep1, {"title": "当前集", "asset_id": "ep-self"})
+        versioned = studio_db.create_shot(
+            proj["id"], ep1, {"title": "带版本", "asset_id": "ep-base"}
+        )
+        studio_db.add_shot_version(versioned["id"], "ep-version")
+        archived = studio_db.create_shot(
+            proj["id"], ep1, {"title": "已归档", "asset_id": "ep-archived"}
+        )
+        studio_db.archive_shots_batch(proj["id"], [archived["id"]], archived=True)
+        studio_db.record_cut(proj["id"], ep1, "本集成片", "ep-cut", 2.0)
+        # Another episode must not leak into this episode's exclusion set.
+        studio_db.create_shot(proj["id"], ep2, {"title": "其他集", "asset_id": "ep-other"})
+
+        self.assertEqual(
+            set(studio_db.asset_ids_in_episode(proj["id"], ep1)),
+            {"ep-self", "ep-base", "ep-version", "ep-archived", "ep-cut"},
+        )
+
+    def test_project_lifecycle_archive_roundtrip_and_include_archived(self) -> None:
+        proj = studio_db.create_project({"title": "待归档项目"})
+        pid = proj["id"]
+        self.assertIn(pid, {p["id"] for p in studio_db.list_projects()})
+
+        studio_db.update_project(pid, {"lifecycle": "archived"})
+        self.assertNotIn(pid, {p["id"] for p in studio_db.list_projects()})
+        archived = studio_db.list_projects(include_archived=True)
+        match = [p for p in archived if p["id"] == pid]
+        self.assertEqual(len(match), 1)
+        self.assertEqual(match[0]["lifecycle"], "archived")
+
+        studio_db.update_project(pid, {"lifecycle": "active"})
+        self.assertIn(pid, {p["id"] for p in studio_db.list_projects()})
+
+    def test_studio_asset_archive_is_filtered_unless_requested(self) -> None:
+        proj = studio_db.create_project({"title": "资产归档项目"})
+        asset = studio_db.create_studio_asset(
+            proj["id"], {"type": "prop", "name": "归档道具"}
+        )
+        studio_db.update_studio_asset(
+            proj["id"], asset["id"], {"lifecycle": "archived"}
+        )
+        active = studio_db.get_project_full(proj["id"])
+        self.assertNotIn(asset["id"], {a["id"] for a in active["assets"]})
+        with_archived = studio_db.get_project_full(proj["id"], include_archived=True)
+        found = [a for a in with_archived["assets"] if a["id"] == asset["id"]]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["lifecycle"], "archived")
+
+    def test_studio_collection_default_child_lifecycle_cleanup(self) -> None:
+        proj = studio_db.create_project({"title": "集合默认资产"})
+        pid = proj["id"]
+        parent = studio_db.create_studio_asset(
+            pid, {"type": "character", "name": "小吴", "active_asset_id": "aid-wu"}
+        )
+        green = studio_db.create_studio_asset(
+            pid,
+            {
+                "type": "costume",
+                "name": "绿色套装",
+                "active_asset_id": "aid-green",
+                "parent_id": parent["id"],
+            },
+        )
+        other = studio_db.create_studio_asset(
+            pid, {"type": "costume", "name": "其他", "active_asset_id": "aid-other"}
+        )
+        # Only direct children can become the default asset.
+        self.assertFalse(
+            studio_db.set_studio_asset_default_child(pid, parent["id"], other["id"])
+        )
+        self.assertTrue(
+            studio_db.set_studio_asset_default_child(pid, parent["id"], green["id"])
+        )
+        full = studio_db.get_project_full(pid)
+        parent_row = next(a for a in full["assets"] if a["id"] == parent["id"])
+        self.assertEqual(parent_row["default_child_id"], green["id"])
+
+        # Archiving the default child clears the pointer so the cover falls back.
+        studio_db.update_studio_asset(pid, green["id"], {"lifecycle": "archived"})
+        full = studio_db.get_project_full(pid)
+        parent_row = next(a for a in full["assets"] if a["id"] == parent["id"])
+        self.assertEqual(parent_row["default_child_id"], "")
+        studio_db.update_studio_asset(pid, green["id"], {"lifecycle": "active"})
+
+        # Moving a child out of the collection also clears its default status.
+        studio_db.set_studio_asset_default_child(pid, parent["id"], green["id"])
+        studio_db.update_studio_asset(pid, green["id"], {"parent_id": ""})
+        full = studio_db.get_project_full(pid)
+        parent_row = next(a for a in full["assets"] if a["id"] == parent["id"])
+        self.assertEqual(parent_row["default_child_id"], "")
+
+    def test_references_outside_studio_asset_guard_disk_delete(self) -> None:
+        proj = studio_db.create_project({"title": "删除保护"})
+        pid = proj["id"]
+        parent = studio_db.create_studio_asset(
+            pid, {"type": "character", "name": "集合", "active_asset_id": "aid-parent"}
+        )
+        child = studio_db.create_studio_asset(
+            pid,
+            {
+                "type": "costume",
+                "name": "子资产",
+                "active_asset_id": "aid-child",
+                "parent_id": parent["id"],
+            },
+        )
+        studio_db.add_studio_asset_version(child["id"], "aid-child-v2")
+        self.assertEqual(
+            set(studio_db.studio_asset_media_ids(pid, child["id"])),
+            {"aid-child", "aid-child-v2"},
+        )
+        blocked = set(
+            studio_db.asset_ids_referenced_outside_studio_asset(pid, child["id"])
+        )
+        # The parent collection keeps its own media, but the child's media is
+        # not referenced anywhere else yet.
+        self.assertNotIn("aid-child", blocked)
+        self.assertNotIn("aid-child-v2", blocked)
+        # A shot using one of the child's files must block disk deletion.
+        studio_db.create_shot(
+            pid,
+            proj["episodes"][0]["id"],
+            {"title": "引用子资产", "asset_id": "aid-child-v2"},
+        )
+        blocked = studio_db.asset_ids_referenced_outside_studio_asset(pid, child["id"])
+        self.assertIn("aid-child-v2", blocked)
 
 
 if __name__ == "__main__":

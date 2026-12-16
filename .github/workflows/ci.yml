@@ -1,0 +1,33 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci/comfyui/custom_nodes/comfyui-waxa-studio
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install standalone/test dependencies
+        run: python -m pip install aiohttp Pillow
+      - name: Prepare minimal ComfyUI folder_paths stub
+        run: cp tests/ci_stubs/folder_paths.py ../../folder_paths.py
+        working-directory: ci/comfyui/custom_nodes/comfyui-waxa-studio
+      - name: Compile, version and JavaScript checks
+        run: python scripts/ci_checks.py
+        working-directory: ci/comfyui/custom_nodes/comfyui-waxa-studio
+      - name: Regression tests
+        working-directory: ci/comfyui/custom_nodes/comfyui-waxa-studio
+        run: python scripts/run_regression.py

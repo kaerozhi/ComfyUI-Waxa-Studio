@@ -18,6 +18,7 @@ import types
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 
 PACK_DIR = Path(__file__).resolve().parents[1]
@@ -248,7 +249,14 @@ class MoveSyncTests(unittest.TestCase):
     def setUp(self):
         import sqlite3
 
+        self._organize_patch = mock.patch(
+            "organize._retarget_content", return_value=True
+        )
+        self._organize_patch.start()
+        self.addCleanup(self._organize_patch.stop)
         self.temp = tempfile.TemporaryDirectory()
+        self._old_temp_dir = folder_paths.get_temp_directory
+        folder_paths.get_temp_directory = lambda: self.temp.name
         self.root = Path(self.temp.name, "output")
         self.root.mkdir()
         self.file = self.root / "shot.png"
@@ -273,6 +281,7 @@ class MoveSyncTests(unittest.TestCase):
         assets_query._root_prefixes = lambda: {"output": str(self.root)}
 
     def tearDown(self):
+        folder_paths.get_temp_directory = self._old_temp_dir
         assets_query._assets_db_path = self._old_db
         assets_query._root_prefixes = self._old_roots
         self.temp.cleanup()

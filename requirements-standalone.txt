@@ -1,0 +1,7 @@
+# Minimal runtime for `python standalone.py` / start_waxa_studio.bat.
+# Keep this list in sync with [project.optional-dependencies].standalone.
+aiohttp>=3.9
+Pillow>=9.0
+
+# Optional: used by video stitching when ffmpeg is not installed on PATH.
+# imageio-ffmpeg>=0.4

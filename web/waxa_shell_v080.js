@@ -1,4 +1,5 @@
 // Shared Pinterest-style left navigation rail (pure frog-themed icons), Create dialog & Tools (v0.8.0)
+import { PLUGIN_VERSION } from "./waxa/version.js";
 
 let shellMounted = false;
 let shellOptions = {};
@@ -14,7 +15,7 @@ function ensureShellCss() {
     if (document.querySelector('link[data-waxa-shell-css]')) return;
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = "/waxa/static/waxa_shell_v080.css?v=0.8.1";
+    link.href = `/waxa/static/waxa_shell_v080.css?v=${PLUGIN_VERSION}`;
     link.dataset.waxaShellCss = "1";
     document.head.append(link);
 }
@@ -114,7 +115,10 @@ export function openCreateDialog(initialPrompt = "") {
 
     const projSelect = document.createElement("select");
     projSelect.className = "waxa-create-pill";
-    projSelect.innerHTML = `<option value="">新项目</option>`;
+    const newProjectOption = document.createElement("option");
+    newProjectOption.value = "";
+    newProjectOption.textContent = "新项目";
+    projSelect.append(newProjectOption);
     fetch("/waxa/projects/list")
         .then((r) => r.json())
         .then((data) => {
@@ -132,13 +136,19 @@ export function openCreateDialog(initialPrompt = "") {
     const modelSelect = document.createElement("select");
     modelSelect.className = "waxa-create-pill";
     modelSelect.title = "选择 AI 模型";
-    modelSelect.innerHTML = `<option value="">默认模型</option>`;
+    const defaultModelOption = document.createElement("option");
+    defaultModelOption.value = "";
+    defaultModelOption.textContent = "默认模型";
+    modelSelect.append(defaultModelOption);
     fetch("/waxa/ai/settings")
         .then((r) => r.json())
         .then((s) => {
             const cur = s?.model || "";
             if (cur) {
-                modelSelect.innerHTML = `<option value="${cur}">${cur}</option>`;
+                const currentOption = document.createElement("option");
+                currentOption.value = cur;
+                currentOption.textContent = cur;
+                modelSelect.replaceChildren(currentOption);
             }
             for (const preset of Object.values(s?.presets || {})) {
                 if (preset?.model && preset.model !== cur) {
@@ -284,22 +294,6 @@ export async function openToolsDialog() {
     document.body.append(backdrop);
 }
 
-// Custom rounded frog-themed minimalist SVG icons (inspired by user reference sheets)
-const FROG_ICONS = {
-    // 蛙夏 Logo (参考图3青蛙头部): 凸起大眼 + 鼻孔小点 + 圆润微笑脸颊
-    logo: `<path d="M4.5 14c0-2.6 1.5-4.3 2.5-5.1a3.2 3.2 0 1 1 5-1.2 3.2 3.2 0 1 1 5 1.2c1 .8 2.5 2.5 2.5 5.1 0 3.3-3.4 5.5-7.5 5.5S4.5 17.3 4.5 14Z" fill="currentColor" fill-opacity="0.14"/><circle cx="8.2" cy="7.6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15.8" cy="7.6" r="1.3" fill="currentColor" stroke="none"/><circle cx="10.8" cy="11.2" r="0.6" fill="currentColor" stroke="none"/><circle cx="13.2" cy="11.2" r="0.6" fill="currentColor" stroke="none"/><path d="M7.5 14.5c2.1 2 6.9 2 9 0"/>`,
-    // Create (参考图1小蝌蚪): 饱满椭圆头部 + 灵动摆动细尾
-    create: `<path d="M6.2 5.4c2.4-1.5 5.4-.5 6.3 1.7.7 1.7-.1 3.7-1.6 4.7 1.4 1.3 1.4 3.4 3.2 4.6 1.6 1.1 3.6.7 5.2 2.2-2.2-.3-4.6.4-6.4-1.1-1.7-1.4-1.7-3.4-3.1-4.5-1.9.7-4.3-.2-5.2-2.1-.9-1.9-.3-4.3 1.6-5.5Z" fill="currentColor" stroke="none"/>`,
-    // Assets (参考图3蛙卵群): 紧凑聚团的圆润透明卵泡 + 实心卵核
-    assets: `<circle cx="12" cy="12" r="3.1"/><circle cx="12" cy="6.6" r="2.7"/><circle cx="16.8" cy="9.4" r="2.7"/><circle cx="16.8" cy="14.8" r="2.7"/><circle cx="12" cy="17.4" r="2.7"/><circle cx="7.2" cy="14.8" r="2.7"/><circle cx="7.2" cy="9.4" r="2.7"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="6.6" r="0.9" fill="currentColor" stroke="none"/><circle cx="16.8" cy="9.4" r="0.9" fill="currentColor" stroke="none"/><circle cx="16.8" cy="14.8" r="0.9" fill="currentColor" stroke="none"/><circle cx="12" cy="17.4" r="0.9" fill="currentColor" stroke="none"/><circle cx="7.2" cy="14.8" r="0.9" fill="currentColor" stroke="none"/><circle cx="7.2" cy="9.4" r="0.9" fill="currentColor" stroke="none"/>`,
-    // Studio (参考图5蹲在荷叶上的青蛙): 底部宽荷叶 + 上方蹲坐的圆润青蛙轮廓
-    studio: `<ellipse cx="12" cy="18" rx="9.2" ry="3.2" fill="currentColor" fill-opacity="0.14"/><path d="M5.5 18.4l4-1M18.5 18.4l-4-1"/><path d="M8.5 16.5c-1.5-1.5-1.3-4.2.5-5.6-.4-1.2.4-2.5 1.7-2.5.6 0 1 .3 1.3.7.3-.4.7-.7 1.3-.7 1.3 0 2.1 1.3 1.7 2.5 1.8 1.4 2 4.1.5 5.6"/><path d="M10.5 13.5v3M13.5 13.5v3"/><circle cx="10.7" cy="9.6" r="0.7" fill="currentColor" stroke="none"/><circle cx="13.3" cy="9.6" r="0.7" fill="currentColor" stroke="none"/>`,
-    // Tools (参考图3青蛙蹼足): 三趾舒展、趾端带圆润吸盘、趾间带弧形蹼膜
-    tools: `<path d="M9.5 19.8c-.4-2.3-2.6-4.2-4.6-5.4a1.6 1.6 0 1 1 2-2.4c1.3 1 2.2 2.2 3.1 3.3-.2-2.7-.2-5.6-.3-8.1a1.7 1.7 0 1 1 3.4 0c.2 2.5.5 5.2.9 7.6 1.3-1.9 2.5-3.9 3.6-5.5a1.6 1.6 0 1 1 2.6 1.8c-1.3 2-2.8 4.4-4.2 6.8-.8 1.5-1.4 2.3-2.9 2.6-1.7.3-3.2.2-3.6-.7Z" fill="currentColor" fill-opacity="0.14"/>`,
-    // Settings: 青蛙圆形大眼 + 弧形睫毛（极简神似齿轮）
-    settings: `<circle cx="12" cy="14" r="4.8"/><circle cx="12" cy="14" r="1.8" fill="currentColor" stroke="none"/><path d="M12 6.5v-2.2M7.4 8l-1.5-1.8M16.6 8l1.5-1.8M4.5 11.2l-2-.8M19.5 11.2l2-.8"/>`,
-};
-
 export function mountWaxaSidebar(options = {}) {
     shellOptions = { ...shellOptions, ...options };
     if (shellMounted) return;
@@ -324,35 +318,47 @@ export function mountWaxaSidebar(options = {}) {
     const top = el("div", "waxa-rail-top");
     const bottom = el("div", "waxa-rail-bottom");
 
-    const makeLink = (key, title, href, svgInner, extraClass = "") => {
-        const a = el("a", `waxa-rail-item${active === key ? " is-active" : ""}${extraClass ? " " + extraClass : ""}`);
+    const railIcon = () => {
+        const icon = el("span", "waxa-rail-icon");
+        icon.setAttribute("aria-hidden", "true");
+        return icon;
+    };
+
+    const makeLink = (key, title, href, extraClass = "") => {
+        const a = el(
+            "a",
+            `waxa-rail-item is-${key}${active === key ? " is-active" : ""}${extraClass ? " " + extraClass : ""}`,
+        );
         a.href = href;
         a.title = title;
         a.setAttribute("aria-label", title);
-        a.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svgInner}</svg>`;
+        a.append(railIcon());
         return a;
     };
 
-    const makeBtn = (key, title, svgInner, onClick, extraClass = "") => {
-        const btn = el("button", `waxa-rail-item${active === key ? " is-active" : ""}${extraClass ? " " + extraClass : ""}`);
+    const makeBtn = (key, title, onClick, extraClass = "") => {
+        const btn = el(
+            "button",
+            `waxa-rail-item is-${key}${active === key ? " is-active" : ""}${extraClass ? " " + extraClass : ""}`,
+        );
         btn.type = "button";
         btn.title = title;
         btn.setAttribute("aria-label", title);
-        btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${svgInner}</svg>`;
+        btn.append(railIcon());
         btn.addEventListener("click", onClick);
         return btn;
     };
 
     top.append(
-        makeLink("home", "Waxa Studio · 首页", "/waxa", FROG_ICONS.logo, "is-logo"),
-        makeBtn("create", "Create · AI 创作对话", FROG_ICONS.create, () => openCreateDialog()),
-        makeLink("assets", "Assets · 资产管理", "/waxa/assets", FROG_ICONS.assets),
-        makeLink("studio", "Studio · 项目工作台", "/waxa/projects", FROG_ICONS.studio),
-        makeBtn("tools", "Tools · 工具箱", FROG_ICONS.tools, () => void openToolsDialog()),
+        makeLink("home", "Waxa Studio · 首页", "/waxa", "is-logo"),
+        makeLink("assets", "Assets · 资产管理", "/waxa/assets"),
+        makeLink("studio", "Studio · 项目工作台", "/waxa/projects"),
+        makeBtn("create", "Create · AI 创作对话", () => openCreateDialog()),
+        makeBtn("tools", "Tools · 工具箱", () => void openToolsDialog()),
     );
 
     bottom.append(
-        makeLink("settings", "Settings · 系统设置", "/waxa/settings", FROG_ICONS.settings),
+        makeLink("settings", "Settings · 系统设置", "/waxa/settings"),
     );
 
     rail.append(top, bottom);

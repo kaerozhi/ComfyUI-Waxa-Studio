@@ -1647,29 +1647,31 @@
     height: 30px;
     margin: 0 3px;
     padding: 0 12px;
-    border: 1px solid transparent;
+    border: none;
     border-radius: 7px;
-    background: var(--waxa-accent, #f34718);
-    color: #fff;
+    background: transparent;
+    color: var(--fg-color, var(--waxa-text-secondary, #86868b));
     cursor: pointer;
     font-family: inherit;
     font-size: 13px;
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
-    transition: filter 120ms ease;
+    transition: background-color 120ms ease, color 120ms ease;
 }
 
 .waxa-assets-launch:hover {
-    filter: brightness(1.1);
+    background: var(--waxa-accent, #007aff);
+    color: #fff;
 }
 
 .waxa-assets-launch:active {
-    filter: brightness(0.95);
+    background: var(--waxa-accent-strong, var(--waxa-accent, #007aff));
+    color: #fff;
 }
 
 .waxa-assets-launch:focus-visible {
-    outline: 2px solid rgb(147 197 253 / 0.8);
+    outline: 2px solid var(--waxa-accent, #007aff);
     outline-offset: 1px;
 }
 

@@ -4,51 +4,26 @@
 // thin adapter that falls back to plain fetch when ComfyUI is not around.
 const STANDALONE = window.__WAXA_STANDALONE__ === true;
 
-const WAXA_THEME_MODE_KEY = "waxa_theme_mode";
-const WAXA_ACCENT_COLOR_KEY = "waxa_accent_color";
-const WAXA_ACCENT_PRESETS = [
-    ["#007aff", "Apple 蓝"],
-    ["#f34718", "榴花红"],
-    ["#008e59", "翡翠绿"],
-    ["#e59500", "琥珀金"],
-    ["#8944ab", "极光紫"],
-];
+import {
+    WAXA_THEME_MODE_KEY,
+    WAXA_ACCENT_COLOR_KEY,
+    WAXA_ACCENT_PRESETS,
+    getWaxaThemeMode,
+    getWaxaAccentColor,
+    applyWaxaTheme,
+    installWaxaThemeRuntime,
+} from "./waxa/theme_runtime.js";
+import { batchRatingChoices, createBatchActions } from "./waxa/assets_batch.js";
+import { PLUGIN_VERSION } from "./waxa/version.js";
+import {
+    cleanModelName,
+    parseTags,
+    formatCount,
+    formatSize,
+    formatDuration,
+} from "./waxa/asset_format.js";
 
-function getWaxaThemeMode() {
-    try {
-        const v = window.localStorage.getItem(WAXA_THEME_MODE_KEY);
-        if (v === "light" || v === "dark" || v === "system") return v;
-    } catch {}
-    return "dark";
-}
-
-function getWaxaAccentColor() {
-    try {
-        const v = window.localStorage.getItem(WAXA_ACCENT_COLOR_KEY);
-        if (v && /^#[0-9a-fA-F]{6}$/.test(v)) return v;
-    } catch {}
-    return "#007aff";
-}
-
-function applyWaxaTheme(mode = getWaxaThemeMode(), accent = getWaxaAccentColor()) {
-    const resolved =
-        mode === "system"
-            ? window.matchMedia?.("(prefers-color-scheme: dark)")?.matches
-                ? "dark"
-                : "light"
-            : mode;
-    document.documentElement.setAttribute("data-waxa-theme", resolved);
-    document.documentElement.style.setProperty("--waxa-accent", accent);
-    document.documentElement.style.setProperty("--waxa-prj-accent", accent);
-    document.documentElement.style.setProperty("--waxa-prj-accent-dim", accent);
-}
-
-applyWaxaTheme();
-try {
-    window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => {
-        if (getWaxaThemeMode() === "system") applyWaxaTheme("system", getWaxaAccentColor());
-    });
-} catch {}
+installWaxaThemeRuntime();
 
 let app = null;
 let comfyApi = null;
@@ -76,7 +51,6 @@ const api = {
 };
 
 const EXTENSION_NAME = "Waxa.Assets";
-const PLUGIN_VERSION = "0.8.1";
 const TOPBAR_ID = "waxa-assets-launch";
 const RATING_PREFIX = "waxa:rating:";
 const RATING_META = "waxa_rating";
@@ -320,8 +294,8 @@ const STRINGS = {
         nextPage: "下一页",
         lightboxOpen: "打开原图",
         lightboxOf: "{i} / {n}",
-        topbar: "Waxa 资产",
-        topbarHint: "打开 Waxa 资产浏览器（独立窗口）",
+        topbar: "Waxa Studio",
+        topbarHint: "打开 Waxa Studio（独立窗口）",
         menuPreview: "预览",
         menuOpenTab: "在新标签页打开原图",
         menuLoadWorkflow: "在 ComfyUI 中加载工作流",
@@ -727,8 +701,8 @@ const STRINGS = {
         nextPage: "Next",
         lightboxOpen: "Open original",
         lightboxOf: "{i} / {n}",
-        topbar: "Waxa assets",
-        topbarHint: "Open the Waxa asset browser in its own window",
+        topbar: "Waxa Studio",
+        topbarHint: "Open Waxa Studio in its own window",
         menuPreview: "Preview",
         menuOpenTab: "Open original in a new tab",
         menuLoadWorkflow: "Open as workflow in ComfyUI",
@@ -1262,11 +1236,6 @@ async function loadAssetMeta(id, light = false) {
     }
 }
 
-function cleanModelName(name) {
-    const base = String(name || "").split(/[\\/]/).pop() || "";
-    return base.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf)$/i, "");
-}
-
 function ratingOf(asset) {
     const direct = Number(asset?.rating);
     if (Number.isFinite(direct) && direct >= 1 && direct <= 5) {
@@ -1282,18 +1251,6 @@ function ratingOf(asset) {
         if (match) return Number(match[1]);
     }
     return 0;
-}
-
-function parseTags(value) {
-    const seen = new Set();
-    const tags = [];
-    for (const raw of String(value || "").split(/[,，]/)) {
-        const tag = raw.trim();
-        if (!tag || tag.startsWith(RATING_PREFIX) || seen.has(tag)) continue;
-        seen.add(tag);
-        tags.push(tag);
-    }
-    return tags;
 }
 
 function previewUrl(asset) {
@@ -2055,12 +2012,6 @@ function closeTagDialog() {
     if (!state.tagDialog) return;
     state.tagDialog.backdrop.remove();
     state.tagDialog = null;
-}
-
-/** 80883 -> "80,883": six-digit totals are unreadable without separators. */
-function formatCount(value) {
-    const number = Number(value || 0);
-    return Number.isFinite(number) ? number.toLocaleString() : "0";
 }
 
 function metaText(asset, key) {
@@ -3122,25 +3073,6 @@ function formatTime(ns) {
     );
 }
 
-function formatSize(bytes) {
-    const value = Number(bytes);
-    if (!Number.isFinite(value) || value <= 0) return "";
-    if (value >= 1024 * 1024 * 1024) return `${(value / 1073741824).toFixed(2)} GB`;
-    if (value >= 1024 * 1024) return `${(value / 1048576).toFixed(1)} MB`;
-    return `${Math.max(1, Math.round(value / 1024))} KB`;
-}
-
-function formatDuration(seconds) {
-    const total = Math.max(0, Math.round(Number(seconds) || 0));
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const secs = total % 60;
-    const pad = (n) => String(n).padStart(2, "0");
-    return hours > 0
-        ? `${hours}:${pad(minutes)}:${pad(secs)}`
-        : `${minutes}:${pad(secs)}`;
-}
-
 // Last-used filter state, persisted across sessions: the query fields plus the
 // page you were on. The folder tree's expansion state is not stored.
 const FILTER_STORAGE_KEY = "waxa-assets-filters-v1";
@@ -3377,185 +3309,15 @@ async function deleteAsset(asset, current, deleteFile = false, options = {}) {
 
 // ----------------------------------------------------------------------- batch
 
-const BATCH_RATING_CHOICES = [
-    ["", () => T.batchRate],
-    ["0", () => T.batchRateClear],
-    ["5", "★5"],
-    ["4", "★4"],
-    ["3", "★3"],
-    ["2", "★2"],
-    ["1", "★1"],
-];
-
-async function batchStep(status, done, total) {
-    status.dataset.kind = "info";
-    status.textContent = T.batchWorking
-        .replace("{done}", String(done))
-        .replace("{total}", String(total));
-}
-
-/**
- * Run one writer over every id. A single bad asset (locked file, deleted row)
- * must not abort the rest, so failures are counted instead of thrown.
- */
-async function runBatch(status, ids, worker) {
-    let done = 0;
-    let failed = 0;
-    for (const id of ids) {
-        done += 1;
-        await batchStep(status, done, ids.length);
-        try {
-            await worker(id);
-        } catch (error) {
-            failed += 1;
-            console.warn(`Waxa assets: batch item ${id} failed`, error);
-        }
-    }
-    return failed;
-}
-
-function batchToast(failed, title, extra = "") {
-    const detail = failed
-        ? [extra, T.batchPartly.replace("{n}", String(failed))]
-              .filter(Boolean)
-              .join(" · ")
-        : extra;
-    toast(failed ? "warning" : "success", title, detail);
-}
-
-async function batchRate(current, rating) {
-    const ids = [...current.selected];
-    if (!ids.length) return;
-    const failed = await runBatch(current.status, ids, (id) =>
-        writeRating(id, rating),
-    );
-    current.selected.clear();
-    const title = (
-        rating > 0 ? T.batchRatingDone : T.batchRatingCleared
-    )
-        .replace("{n}", String(ids.length - failed))
-        .replace("{rating}", String(rating));
-    batchToast(failed, title);
-    await current.fetchPage(current.page || 1);
-}
-
-async function batchTag(current, value) {
-    const tags = parseTags(value);
-    if (!tags.length) return;
-    const ids = [...current.selected];
-    if (!ids.length) return;
-    const failed = await runBatch(current.status, ids, (id) =>
-        apiJson(`/assets/${encodeURIComponent(id)}/tags`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ tags }),
-        }),
-    );
-    current.selected.clear();
-    batchToast(
-        failed,
-        T.batchTagsDone.replace("{n}", String(ids.length - failed)),
-        tags.join(", "),
-    );
-    await current.fetchPage(current.page || 1);
-}
-
-async function batchDelete(current, deleteFile) {
-    const ids = [...current.selected];
-    if (!ids.length) return;
-    const question = (
-        deleteFile ? T.batchDeleteConfirm : T.batchRemoveConfirm
-    ).replace("{n}", String(ids.length));
-    if (!window.confirm(question)) return;
-    let shared = 0;
-    const failed = await runBatch(current.status, ids, async (id) => {
-        const result = await apiJson("/waxa/assets/delete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id, delete_file: deleteFile }),
-        });
-        // The record is gone either way; a shared file just stays on disk.
-        if (deleteFile && !result.file_removed) shared += 1;
-        state.meta.delete(id);
-        state.cache.delete(id);
-    });
-    current.selected.clear();
-    const detail = shared
-        ? [T.deleteFileShared, failed ? T.batchPartly.replace("{n}", String(failed)) : ""]
-              .filter(Boolean)
-              .join(" · ")
-        : "";
-    toast(
-        failed ? "warning" : "success",
-        T.batchDone.replace("{n}", String(ids.length - failed)),
-        detail,
-    );
-    await current.fetchPage(current.page || 1);
-}
-
-async function batchArchive(current) {
-    await batchDelete(current, false);
-}
-
-async function batchWipe(current) {
-    await batchDelete(current, true);
-}
-
-/**
- * Batch move. The target is a folder path *under each file's own root*: output
- * stays in output, temp stays in temp, so a mixed selection never drags a file
- * across roots where ComfyUI would lose track of it.
- */
-async function batchMove(current, folder, ids = null) {
-    const targets = ids ? [...ids] : [...current.selected];
-    if (!targets.length) return 0;
-    current.status.dataset.kind = "info";
-    current.status.textContent = T.batchWorking
-        .replace("{done}", "0")
-        .replace("{total}", String(targets.length));
-    const result = await apiJson("/waxa/assets/move", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: targets, folder }),
-    });
-    // Only the batch bar's own selection is ours to clear.
-    if (!ids) current.selected.clear();
-    const moved = Number(result.moved) || 0;
-    const failed = Number(result.failed) || 0;
-    toast(
-        failed ? "warning" : "success",
-        T.batchMoveDone.replace("{n}", String(moved)),
-        failed ? T.batchMoveFailed.replace("{n}", String(failed)) : "",
-    );
-    // A detail-view move must not cost the user the boxes ticked in the grid:
-    // fetchPage drops every selection, so remember and put them back.
-    const keep = ids ? new Set(current.selected) : null;
-    if (keep) for (const id of targets) keep.delete(id);
-    await current.fetchPage(current.page || 1);
-    if (keep && keep.size) {
-        current.selected = keep;
-        paintSelection(current);
-    }
-    return moved;
-}
-
-/** Download the selection as one zip; the browser owns the transfer. */
-function batchDownload(current) {
-    const ids = [...current.selected];
-    if (!ids.length) return;
-    current.status.dataset.kind = "info";
-    current.status.textContent = T.batchDownloadStarting.replace(
-        "{n}",
-        String(ids.length),
-    );
-    const link = document.createElement("a");
-    link.href = `/waxa/assets/download?ids=${ids.map(encodeURIComponent).join(",")}`;
-    link.rel = "noopener";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    toast("success", T.batchDownload, "");
-}
+const {
+    batchRate,
+    batchTag,
+    batchDelete,
+    batchArchive,
+    batchWipe,
+    batchMove,
+    batchDownload,
+} = createBatchActions({ apiJson, T, toast, state, parseTags, paintSelection });
 
 /**
  * Folder picker for the batch move. Deliberately a plain drill-down over the
@@ -3757,7 +3519,9 @@ async function openProjectDialog(current) {
         ["character", "项目资产 · 角色"],
         ["scene", "项目资产 · 场景"],
         ["prop", "项目资产 · 物品"],
-        ["style", "项目资产 · 风格·其他"],
+        ["poster", "项目资产 · 海报"],
+        ["storyboard_ref", "项目资产 · 分镜参考"],
+        ["style_ref", "项目资产 · 风格参考"],
         ["bgm", "项目资产 · 音乐·BGM"],
         ["sfx", "项目资产 · 音效"],
         ["dialogue", "项目资产 · 台词"],
@@ -5825,7 +5589,7 @@ async function openResults(options = {}) {
     batchBar.hidden = true;
     const batchCount = element("span", "waxa-assets-batchcount", "");
     const batchRating = buildSelect(
-        BATCH_RATING_CHOICES,
+        batchRatingChoices(T),
         "",
         (value) => {
             if (!value) return;
@@ -8727,7 +8491,7 @@ export async function bootStandalone() {
     installEscapeKey();
     applyStandaloneShell();
     try {
-        const shell = await import("./waxa_shell_v080.js?v=0.8.1");
+        const shell = await import(`./waxa_shell_v080.js?v=${PLUGIN_VERSION}`);
         shell.mountWaxaSidebar({
             active: "assets",
             onSettings: () => void openSettingsDialog(),

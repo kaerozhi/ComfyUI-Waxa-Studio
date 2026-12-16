@@ -49,11 +49,26 @@ def _settings_path() -> str:
     return os.path.join(_settings_dir(), SETTINGS_FILENAME)
 
 
+def _url_origin(value: object) -> str:
+    try:
+        parsed = urlparse(str(value or "").strip())
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return ""
+        return f"{parsed.scheme.lower()}://{parsed.hostname.lower()}:{port}"
+    except ValueError:
+        return ""
+
+
 def _default_settings() -> dict[str, Any]:
     return {
         # Folders the browser pretends do not exist. Lora preview dumps and
         # scratch folders are the usual reason; they stay on disk untouched.
-        "general": {"hidden_folders": [], "output_only": False},
+        "general": {
+            "hidden_folders": [],
+            "output_only": False,
+            "hide_archived": True,
+        },
         # Civitai stays on: it existed before this switch did, and hiding it from
         # existing users would look like a regression.
         "civitai": {"enabled": True},
@@ -97,11 +112,18 @@ def _read_settings() -> dict[str, Any]:
             settings["general"]["hidden_folders"] = cleaned
         if "output_only" in general:
             settings["general"]["output_only"] = bool(general["output_only"])
+        if "hide_archived" in general:
+            settings["general"]["hide_archived"] = bool(general["hide_archived"])
 
     for section in ("civitai", "piclist"):
         value = saved.get(section)
         if isinstance(value, dict):
             settings[section].update(value)
+    piclist = settings["piclist"]
+    if str(piclist.get("key") or "").strip() and not piclist.get("key_origin"):
+        # Legacy settings had no explicit binding.  Treat the URL already on
+        # disk as the key's origin; later origin changes then require re-entry.
+        piclist["key_origin"] = _url_origin(piclist.get("url"))
     return settings
 
 
@@ -115,6 +137,15 @@ def output_only() -> bool:
     return bool(_read_settings().get("general", {}).get("output_only", False))
 
 
+def hide_archived() -> bool:
+    """When True (default), archived projects/episodes/assets stay hidden."""
+
+    general = _read_settings().get("general", {})
+    if "hide_archived" not in general:
+        return True
+    return bool(general.get("hide_archived"))
+
+
 def _write_settings(settings: dict[str, Any]) -> None:
     directory = _settings_dir()
     os.makedirs(directory, exist_ok=True)
@@ -124,6 +155,10 @@ def _write_settings(settings: dict[str, Any]) -> None:
         json.dump(settings, handle, ensure_ascii=False, indent=2)
         handle.write("\n")
     os.replace(temporary, target)
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
 
 
 def _mask_key(key: str) -> str:
@@ -140,6 +175,7 @@ def _public_settings(settings: dict[str, Any] | None = None) -> dict[str, Any]:
     piclist = dict(settings.get("piclist") or {})
     key = str(piclist.get("key") or "")
     piclist["key"] = ""
+    piclist.pop("key_origin", None)
     piclist["key_masked"] = _mask_key(key)
     piclist["has_key"] = bool(key)
     return {
@@ -153,9 +189,24 @@ def _normalize_url(value: str) -> str:
     if not url:
         return DEFAULT_PICLIST_URL
     parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+    try:
+        _ = parsed.port
+    except ValueError as error:
+        raise ValueError("PicList 地址包含无效端口。") from error
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("PicList 地址必须以 http:// 或 https:// 开头。")
+    if parsed.username or parsed.password:
+        raise ValueError("PicList 地址不能内嵌用户名或密码。")
+    if parsed.query or parsed.fragment:
+        raise ValueError("PicList 地址不能包含查询参数或 # 片段。")
     return url
+
+
+def _credential_rebind_message() -> dict[str, str]:
+    return {
+        "error": "credential_rebind_required",
+        "message": "修改 PicList 地址后，需要重新填写 Key（或先清除旧 Key）。",
+    }
 
 
 # -------------------------------------------------------------- asset to path
@@ -173,12 +224,12 @@ def _asset_paths(ids: list[str]) -> tuple[list[str], list[str]]:
     if not os.path.exists(db_path):
         return [], list(ids)
 
-    con = sqlite3.connect(
-        f"{Path(db_path).resolve().as_uri()}?mode=ro",
-        uri=True,
-        timeout=15,
-        check_same_thread=False,
-    )
+    try:
+        from .waxa_sqlite import connect_readonly
+    except ImportError:  # standalone top-level import
+        from waxa_sqlite import connect_readonly  # type: ignore
+
+    con = connect_readonly(db_path, timeout=15, check_same_thread=False)
     try:
         found: dict[str, str] = {}
         for asset_id in ids:
@@ -279,7 +330,11 @@ async def settings_get(_request: web.Request) -> web.Response:
 
 async def general_settings_get(_request: web.Request) -> web.Response:
     return web.json_response(
-        {"hidden_folders": hidden_folders(), "output_only": output_only()},
+        {
+            "hidden_folders": hidden_folders(),
+            "output_only": output_only(),
+            "hide_archived": hide_archived(),
+        },
         headers={"Cache-Control": "no-store"},
     )
 
@@ -303,9 +358,16 @@ async def general_settings_post(request: web.Request) -> web.Response:
         settings["general"]["hidden_folders"] = cleaned
     if "output_only" in body:
         settings["general"]["output_only"] = bool(body["output_only"])
+    if "hide_archived" in body:
+        settings["general"]["hide_archived"] = bool(body["hide_archived"])
     _write_settings(settings)
     return web.json_response(
-        {"ok": True, "hidden_folders": hidden_folders(), "output_only": output_only()},
+        {
+            "ok": True,
+            "hidden_folders": hidden_folders(),
+            "output_only": output_only(),
+            "hide_archived": hide_archived(),
+        },
         headers={"Cache-Control": "no-store"},
     )
 
@@ -329,15 +391,32 @@ async def settings_post(request: web.Request) -> web.Response:
         current = settings["piclist"]
         if "enabled" in piclist:
             current["enabled"] = bool(piclist["enabled"])
+        old_origin = str(current.get("key_origin") or "") or _url_origin(current.get("url"))
+        next_url = str(current.get("url") or DEFAULT_PICLIST_URL)
         if isinstance(piclist.get("url"), str):
             try:
-                current["url"] = _normalize_url(piclist["url"])
+                next_url = _normalize_url(piclist["url"])
             except ValueError as error:
                 return web.json_response({"error": str(error)}, status=400)
+        current_key = str(current.get("key") or "").strip()
+        supplied_key = (
+            piclist["key"].strip()
+            if isinstance(piclist.get("key"), str) and piclist["key"].strip()
+            else ""
+        )
+        clear_key = piclist.get("clear_key") is True
+        new_origin = _url_origin(next_url)
+        if current_key and new_origin != old_origin and not supplied_key and not clear_key:
+            return web.json_response(_credential_rebind_message(), status=400)
+        current["url"] = next_url
         if piclist.get("clear_key") is True:
             current["key"] = ""
-        elif isinstance(piclist.get("key"), str) and piclist["key"].strip():
-            current["key"] = piclist["key"].strip()
+            current["key_origin"] = ""
+        elif supplied_key:
+            current["key"] = supplied_key
+            current["key_origin"] = new_origin
+        elif current_key:
+            current["key_origin"] = old_origin
         for field in ("picbed", "config_name"):
             if isinstance(piclist.get(field), str):
                 current[field] = piclist[field].strip()
@@ -352,6 +431,8 @@ async def piclist_heartbeat(_request: web.Request) -> web.Response:
         base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
     except ValueError as error:
         return web.json_response({"ok": False, "message": str(error)}, status=400)
+    if piclist.get("key") and str(piclist.get("key_origin") or "") != _url_origin(base):
+        return web.json_response(_credential_rebind_message(), status=400)
     ok, result = await _piclist_request(
         base, "GET", "/heartbeat", params=_piclist_params(piclist), timeout=8
     )
@@ -391,6 +472,8 @@ async def piclist_upload(request: web.Request) -> web.Response:
         base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
     except ValueError as error:
         return web.json_response({"ok": False, "message": str(error)}, status=400)
+    if piclist.get("key") and str(piclist.get("key_origin") or "") != _url_origin(base):
+        return web.json_response(_credential_rebind_message(), status=400)
     # Uploading several full-size images takes longer than a metadata call.
     ok, result = await _piclist_request(
         base,

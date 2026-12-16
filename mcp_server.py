@@ -19,6 +19,14 @@ import os
 import sys
 from typing import Any
 
+try:
+    from .waxa_version import VERSION as PLUGIN_VERSION
+except ImportError:  # executed as a script
+    try:
+        from waxa_version import VERSION as PLUGIN_VERSION  # type: ignore
+    except ImportError:
+        PLUGIN_VERSION = "0.8.2"
+
 
 def _db():
     try:
@@ -253,7 +261,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "waxa-studio-mcp", "version": "0.8.1"},
+                "serverInfo": {"name": "waxa-studio-mcp", "version": PLUGIN_VERSION},
             },
         }
     if method == "tools/list":

@@ -91,6 +91,38 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
     text-decoration: none;
     opacity: 0.78;
     transition: background 0.16s ease, opacity 0.16s ease, transform 0.12s ease;
+    --rail-icon-line: none;
+    --rail-icon-fill: none;
+}
+
+.waxa-rail-item.is-home {
+    --rail-icon-line: url("/waxa/static/waxa-nav-home-line.svg");
+    --rail-icon-fill: url("/waxa/static/waxa-nav-home-fill.svg");
+}
+
+.waxa-rail-item.is-assets {
+    --rail-icon-line: url("/waxa/static/waxa-nav-assets-line.svg");
+    --rail-icon-fill: url("/waxa/static/waxa-nav-assets-fill.svg");
+}
+
+.waxa-rail-item.is-studio {
+    --rail-icon-line: url("/waxa/static/waxa-nav-studio-line.svg");
+    --rail-icon-fill: url("/waxa/static/waxa-nav-studio-fill.svg");
+}
+
+.waxa-rail-item.is-create {
+    --rail-icon-line: url("/waxa/static/waxa-nav-create-line.svg");
+    --rail-icon-fill: url("/waxa/static/waxa-nav-create-fill.svg");
+}
+
+.waxa-rail-item.is-tools {
+    --rail-icon-line: url("/waxa/static/waxa-nav-tools-line.svg");
+    --rail-icon-fill: url("/waxa/static/waxa-nav-tools-fill.svg");
+}
+
+.waxa-rail-item.is-settings {
+    --rail-icon-line: url("/waxa/static/waxa-nav-settings-line.svg");
+    --rail-icon-fill: url("/waxa/static/waxa-nav-settings-fill.svg");
 }
 
 .waxa-rail-item:hover {
@@ -100,19 +132,40 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
 }
 
 .waxa-rail-item.is-active {
-    background: var(--waxa-rail-active-bg);
+    background: var(--waxa-accent, #007aff);
+    color: #ffffff;
     opacity: 1;
+    box-shadow: 0 4px 12px color-mix(in srgb, var(--waxa-accent, #007aff) 35%, transparent);
+}
+
+.waxa-rail-item.is-active:hover {
+    background: color-mix(in srgb, var(--waxa-accent, #007aff) 88%, #000000);
+    color: #ffffff;
 }
 
 .waxa-rail-item.is-logo {
     opacity: 1;
-    color: var(--waxa-accent, #007aff);
 }
 
-.waxa-rail-item svg {
+.waxa-rail-icon {
     width: 34px;
     height: 34px;
+    display: block;
     flex: none;
+    background-color: currentColor;
+    -webkit-mask-image: var(--rail-icon-line);
+    mask-image: var(--rail-icon-line);
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+}
+
+.waxa-rail-item.is-active .waxa-rail-icon {
+    -webkit-mask-image: var(--rail-icon-fill);
+    mask-image: var(--rail-icon-fill);
 }
 
 /* Apple-style page title block */
@@ -327,6 +380,38 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
     color: #ffffff;
 }
 
+.waxa-shell-btn.is-small {
+    padding: 4px 10px;
+    font-size: 12px;
+}
+
+.waxa-shell-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.waxa-shell-btn.is-danger {
+    color: #d92d20;
+    border-color: color-mix(in srgb, #d92d20 30%, var(--waxa-modal-border));
+    background: color-mix(in srgb, #d92d20 5%, transparent);
+}
+
+.waxa-shell-btn.is-danger:hover {
+    border-color: color-mix(in srgb, #d92d20 50%, var(--waxa-modal-border));
+    background: color-mix(in srgb, #d92d20 12%, transparent);
+}
+
+:root[data-waxa-theme="dark"] .waxa-shell-btn.is-danger {
+    color: #ff8a80;
+    border-color: color-mix(in srgb, #ff5f57 40%, var(--waxa-modal-border));
+    background: color-mix(in srgb, #ff5f57 8%, transparent);
+}
+
+:root[data-waxa-theme="dark"] .waxa-shell-btn.is-danger:hover {
+    border-color: color-mix(in srgb, #ff5f57 60%, var(--waxa-modal-border));
+    background: color-mix(in srgb, #ff5f57 16%, transparent);
+}
+
 .waxa-tools-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
@@ -488,6 +573,165 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
     font-weight: 600;
 }
 
+/* Access security settings panel (shares the settings card/button language) */
+.waxa-security-embed {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+}
+
+.waxa-security-note {
+    margin: 0;
+    color: var(--waxa-modal-muted);
+    font-size: 12.5px;
+    line-height: 1.55;
+}
+
+.waxa-security-code {
+    display: inline-flex;
+    align-items: center;
+    min-height: 38px;
+    padding: 0 14px;
+    border: 1px solid var(--waxa-modal-border);
+    border-radius: var(--waxa-radius-sm, 8px);
+    background: var(--waxa-modal-bg);
+    color: var(--waxa-modal-text);
+    font: 700 19px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
+    letter-spacing: 0.08em;
+}
+
+.waxa-security-message {
+    padding: 9px 12px;
+    border: 1px solid color-mix(in srgb, var(--waxa-accent, #007aff) 35%, var(--waxa-modal-border));
+    border-radius: var(--waxa-radius-sm, 8px);
+    background: color-mix(in srgb, var(--waxa-accent, #007aff) 8%, transparent);
+    color: var(--waxa-modal-text);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.waxa-security-message.is-error {
+    border-color: color-mix(in srgb, #ff3b30 40%, var(--waxa-modal-border));
+    background: color-mix(in srgb, #ff3b30 9%, transparent);
+}
+
+.waxa-security-message[hidden] {
+    display: none !important;
+}
+
+.waxa-security-qrbox {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+    padding: 14px;
+    border: 1px solid var(--waxa-modal-border);
+    border-radius: var(--waxa-radius-md, 12px);
+    background: var(--waxa-modal-bg);
+}
+
+.waxa-security-qrbox[hidden] {
+    display: none !important;
+}
+
+.waxa-security-qr {
+    width: 196px;
+    height: 196px;
+    flex: 0 0 auto;
+    padding: 8px;
+    box-sizing: border-box;
+    border-radius: 10px;
+    background: #ffffff;
+    image-rendering: pixelated;
+}
+
+.waxa-security-qrside {
+    min-width: 0;
+    flex: 1 1 220px;
+    display: grid;
+    gap: 8px;
+}
+
+.waxa-security-qrurl {
+    color: var(--waxa-modal-muted);
+    font: 11px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    overflow-wrap: anywhere;
+}
+
+.waxa-security-sectionhead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.waxa-security-sectionhead h3 {
+    margin: 0;
+}
+
+.waxa-security-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.waxa-security-sessions {
+    display: grid;
+    gap: 8px;
+}
+
+.waxa-security-session {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 13px;
+    border: 1px solid var(--waxa-modal-border);
+    border-radius: 10px;
+    background: var(--waxa-modal-bg);
+}
+
+.waxa-security-session.is-current {
+    border-color: color-mix(in srgb, var(--waxa-accent, #007aff) 55%, var(--waxa-modal-border));
+}
+
+.waxa-security-session-info {
+    min-width: 0;
+    flex: 1 1 220px;
+    display: grid;
+    gap: 3px;
+}
+
+.waxa-security-session-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--waxa-modal-text);
+    font-size: 13px;
+}
+
+.waxa-security-session-meta {
+    color: var(--waxa-modal-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.waxa-security-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--waxa-accent, #007aff) 16%, transparent);
+    color: var(--waxa-accent, #007aff);
+    font-size: 11px;
+    font-weight: 600;
+}
+
 .waxa-home-more-link {
     display: inline-flex;
     align-items: center;
@@ -559,7 +803,7 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
         gap: 6px;
     }
     .waxa-rail-item { width: 40px; height: 40px; border-radius: 12px; }
-    .waxa-rail-item svg { width: 23px; height: 23px; }
+    .waxa-rail-icon { width: 23px; height: 23px; }
     .waxa-apple-head { padding: 18px 16px 10px; }
     .waxa-apple-h1 { font-size: 26px; }
     .waxa-settings-page { padding: 0 16px 40px; }

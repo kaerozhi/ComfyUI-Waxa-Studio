@@ -577,7 +577,7 @@ _MEGAPIXEL_VALUES = {
     "1.5M": 1_500_000,
     "2M": 2_000_000,
 }
-_IMAGE_CATEGORY_ORDER = ("character", "scene", "prop", "style")
+_IMAGE_CATEGORY_ORDER = ("character", "scene", "prop", "poster", "storyboard_ref", "style_ref")
 
 
 def _parse_megapixels(label: str) -> int:
@@ -659,6 +659,9 @@ def _parse_selection_payload(selection_json: str, legacy_asset: str = "") -> tup
                 raw_merge = obj.get("merge_categories") or {}
                 if isinstance(raw_merge, dict):
                     merge_cats = {str(k): bool(v) for k, v in raw_merge.items()}
+                    if merge_cats.get("style") and not merge_cats.get("style_ref"):
+                        merge_cats["style_ref"] = True
+                    merge_cats.pop("style", None)
             elif isinstance(obj, list):
                 raw_items = obj
             else:
@@ -667,17 +670,20 @@ def _parse_selection_payload(selection_json: str, legacy_asset: str = "") -> tup
                 if isinstance(it, dict):
                     sid = str(it.get("id") or "").strip()
                     if sid:
+                        it_type = str(it.get("type") or "style_ref").strip()
+                        if it_type == "style":
+                            it_type = "style_ref"
                         selected.append({
                             "id": sid,
-                            "type": str(it.get("type") or "style").strip(),
+                            "type": it_type,
                             "name": str(it.get("name") or "").strip(),
                         })
                 elif isinstance(it, str) and it.strip():
-                    selected.append({"id": it.strip(), "type": "style", "name": ""})
+                    selected.append({"id": it.strip(), "type": "style_ref", "name": ""})
         except Exception:  # noqa: BLE001
             selected = []
     if not selected and legacy_asset and legacy_asset != "<none>":
-        selected.append({"id": legacy_asset, "type": "style", "name": ""})
+        selected.append({"id": legacy_asset, "type": "style_ref", "name": ""})
     return selected, merge_cats
 
 
@@ -697,7 +703,7 @@ _MAX_REF_VIDEOS = 2
 
 
 class WaxaLoadProjectAsset(io.ComfyNode):
-    """Load categorized project reference images (character/scene/prop/style) into fixed schema slots."""
+    """Load categorized project reference images (character/scene/prop/poster/storyboard_ref/style_ref) into fixed schema slots."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -707,7 +713,7 @@ class WaxaLoadProjectAsset(io.ComfyNode):
             display_name="Load Waxa Project Asset",
             category="Waxa Tools",
             description=(
-                "Load categorized project reference images (character/scene/prop/style), "
+                "Load categorized project reference images (character/scene/prop/poster/storyboard_ref/style_ref), "
                 "with 9 ref_image slots, category stitching, megapixel resize, and drag-and-drop upload."
             ),
             search_aliases=["Load Project Asset", "Waxa Ref", "waxa load project asset"],
@@ -745,7 +751,7 @@ class WaxaLoadProjectAsset(io.ComfyNode):
 
         grouped: dict[str, list[dict[str, str]]] = {c: [] for c in _IMAGE_CATEGORY_ORDER}
         for item in selected:
-            cat = item["type"] if item["type"] in grouped else "style"
+            cat = item["type"] if item["type"] in grouped else "style_ref"
             grouped[cat].append(item)
 
         out_tensors: list[Any] = []

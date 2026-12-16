@@ -9,9 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import tempfile
 from typing import Any
 
 from aiohttp import web
+
+try:
+    from . import waxa_version
+except ImportError:  # standalone top-level import
+    import waxa_version  # type: ignore
 
 ROUTE_PREFIX = "/waxa/projects"
 _ROUTES_REGISTERED = False
@@ -42,6 +49,24 @@ def _common():
         import waxa_common  # type: ignore
 
     return waxa_common
+
+
+def _security():
+    try:
+        from . import waxa_security
+    except ImportError:
+        import waxa_security  # type: ignore
+
+    return waxa_security
+
+
+def _assets_query():
+    try:
+        from . import assets_query
+    except ImportError:
+        import assets_query  # type: ignore
+
+    return assets_query
 
 
 def _stitch_module():
@@ -77,7 +102,12 @@ def _suffix_kind(path: str) -> str:
 
 async def projects_list(_request: web.Request) -> web.Response:
     try:
-        items = await asyncio.to_thread(_db().list_projects)
+        include_archived = (_request.query.get("include_archived") or "").strip().lower() in (
+            "1", "true", "yes", "on",
+        )
+        items = await asyncio.to_thread(
+            _db().list_projects, include_archived=include_archived
+        )
         # Keep both keys so the asset manager's "add to project" dialog and the
         # Studio UI both read cleanly.
         summaries = [
@@ -115,39 +145,128 @@ async def studio_asset_choices(request: web.Request) -> web.Response:
 
 
 async def project_upload_studio_asset(request: web.Request) -> web.Response:
-    """Upload an external image/audio/video file directly into a project's studio_assets category."""
-    import mimetypes
+    """Upload an allowed image/audio/video file into a project's studio assets.
 
+    The multipart body is spooled to a temporary file instead of being loaded
+    into memory.  Only known media signatures with a matching extension are
+    accepted; HTML, SVG, scripts and other browser-executable formats are
+    rejected before anything enters the output library.
+    """
     db = _db()
-    reader = await request.multipart()
     project_raw = ""
-    asset_type = "style"
+    asset_type = "style_ref"
     custom_name = ""
-    file_bytes: bytes | None = None
     orig_filename = ""
+    temp_path = ""
+    head = b""
+    size_bytes = 0
+    max_bytes = 64 * 1024 * 1024
 
-    while True:
-        part = await reader.next()
-        if part is None:
-            break
-        if part.name == "project":
-            project_raw = (await part.text()).strip()
-        elif part.name == "type":
-            asset_type = (await part.text()).strip() or "style"
-        elif part.name == "name":
-            custom_name = (await part.text()).strip()
-        elif part.name == "file":
-            orig_filename = os.path.basename(part.filename or "upload.bin")
-            file_bytes = await part.read(decode=False)
+    async def spool(part: Any, root: str) -> tuple[str, int, bytes]:
+        fd, path = tempfile.mkstemp(prefix="waxa-upload-", suffix=".part", dir=root)
+        os.close(fd)
+        total = 0
+        prefix = bytearray()
+        try:
+            with open(path, "wb") as fp:
+                while True:
+                    chunk = await part.read_chunk(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError("too_large")
+                    if len(prefix) < 64:
+                        prefix.extend(chunk[: 64 - len(prefix)])
+                    fp.write(chunk)
+            if total == 0:
+                raise ValueError("file_required")
+            return path, total, bytes(prefix)
+        except Exception:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            raise
+
+    try:
+        reader = await request.multipart()
+        while True:
+            part = await reader.next()
+            if part is None:
+                break
+            if part.name == "project":
+                project_raw = (await part.text()).strip()
+            elif part.name == "type":
+                asset_type = (await part.text()).strip()[:80] or "style_ref"
+            elif part.name == "name":
+                custom_name = (await part.text()).strip()[:80]
+            elif part.name == "file":
+                if temp_path:
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+                    return web.json_response({"error": "single_file_required"}, status=400)
+                raw_name = str(part.filename or "upload.bin").replace("\\", "/")
+                orig_filename = raw_name.rsplit("/", 1)[-1].strip()
+                try:
+                    temp_path, size_bytes, head = await spool(part, _common().output_dir())
+                except ValueError as error:
+                    code = str(error)
+                    status = 413 if code == "too_large" else 400
+                    return web.json_response(
+                        {"error": code, "message": "单个上传文件不能超过 64 MB。" if status == 413 else "请选择有效文件。"},
+                        status=status,
+                    )
+    except Exception as error:  # noqa: BLE001 - aiohttp multipart errors share no stable base
+        if temp_path:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        if getattr(error, "status", 0) == 413:
+            return web.json_response({"error": "too_large", "message": "单个上传文件不能超过 64 MB。"}, status=413)
+        return web.json_response({"error": "invalid_upload"}, status=400)
 
     project_id = db.parse_project_choice(project_raw)
+    asset_type = db._normalize_studio_asset_type(asset_type, default="style_ref")
     if not project_id:
+        if temp_path:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
         return web.json_response({"error": "project_required"}, status=400)
-    if not file_bytes or not orig_filename:
+    if not temp_path or not orig_filename:
+        if temp_path:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
         return web.json_response({"error": "file_required"}, status=400)
+
+    media = _security().detect_media_file(head)
+    if media is None or not _security().filename_matches_media(orig_filename, media):
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return web.json_response(
+            {
+                "error": "unsupported_file_type",
+                "message": "仅支持内容与扩展名一致的常见图片、音频或视频文件；不支持 HTML、SVG 和脚本。",
+            },
+            status=415,
+        )
+    kind, mime, _allowed_extensions = media
 
     proj = db.get_project_full(project_id)
     if not proj:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
         return web.json_response({"error": "project_not_found"}, status=404)
 
     type_folder = db._STUDIO_TYPE_LABELS.get(asset_type, asset_type)
@@ -162,17 +281,37 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
     stem, ext = os.path.splitext(orig_filename)
     safe_stem = db._safe_path_segment(stem, "ref")
     ext = ext.lower() or ".png"
-    dest_path = os.path.join(dest_dir, f"{safe_stem}{ext}")
-    idx = 1
-    while os.path.exists(dest_path):
-        dest_path = os.path.join(dest_dir, f"{safe_stem}_{idx}{ext}")
-        idx += 1
 
     def _save_and_register() -> dict[str, Any]:
-        with open(dest_path, "wb") as fp:
-            fp.write(file_bytes)
-        mime, _ = mimetypes.guess_type(dest_path)
-        mime = mime or "application/octet-stream"
+        os.makedirs(dest_dir, exist_ok=True)
+        with open(temp_path, "rb") as source:
+            dest_path = ""
+            idx = 0
+            while True:
+                candidate = os.path.join(
+                    dest_dir,
+                    f"{safe_stem}{ext}" if idx == 0 else f"{safe_stem}_{idx}{ext}",
+                )
+                try:
+                    fd = os.open(
+                        candidate,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                        0o644,
+                    )
+                except FileExistsError:
+                    idx += 1
+                    continue
+                dest_path = candidate
+                try:
+                    with os.fdopen(fd, "wb") as target:
+                        shutil.copyfileobj(source, target, length=1024 * 1024)
+                except Exception:
+                    try:
+                        os.remove(dest_path)
+                    except OSError:
+                        pass
+                    raise
+                break
         asset_id = ""
         try:
             from app.assets.services.ingest import register_file_in_place
@@ -200,8 +339,17 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
             "media": media,
         }
 
-    item = await asyncio.to_thread(_save_and_register)
-    return web.json_response({"ok": True, "item": item}, headers={"Cache-Control": "no-store"})
+    try:
+        item = await asyncio.to_thread(_save_and_register)
+    finally:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+    return web.json_response(
+        {"ok": True, "item": item, "media_kind": kind, "size": size_bytes},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 async def studio_audio_choices(request: web.Request) -> web.Response:
@@ -353,17 +501,40 @@ async def project_cuts(request: web.Request) -> web.Response:
 async def episode_choices(request: web.Request) -> web.Response:
     project = (request.query.get("project") or "").strip()
     choices = await asyncio.to_thread(_db().list_episode_choices, project)
-    return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
+    payload: dict[str, Any] = {"choices": choices}
+    if (request.query.get("structured") or "").strip().lower() in ("1", "true", "yes"):
+        payload["items"] = await asyncio.to_thread(_db().list_episode_options, project)
+    return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
 
 async def project_get(request: web.Request) -> web.Response:
     project_id = (request.query.get("id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
-    proj = await asyncio.to_thread(_db().get_project_full, project_id)
+    view = (request.query.get("view") or "").strip().lower()
+    if view in {"summary", "brief", "light"}:
+        proj = await asyncio.to_thread(_db().get_project_summary, project_id)
+    else:
+        include_archived = (request.query.get("include_archived") or "").strip().lower() in (
+            "1", "true", "yes", "on",
+        )
+        proj = await asyncio.to_thread(
+            _db().get_project_full, project_id, include_archived=include_archived
+        )
     if proj is None:
         return web.json_response({"error": "project_not_found"}, status=404)
     # Compat alias `name` for older callers
+    proj.setdefault("name", proj["title"])
+    return web.json_response(proj, headers={"Cache-Control": "no-store"})
+
+
+async def project_summary(request: web.Request) -> web.Response:
+    project_id = (request.query.get("id") or "").strip()
+    if not project_id:
+        return web.json_response({"error": "id_required"}, status=400)
+    proj = await asyncio.to_thread(_db().get_project_summary, project_id)
+    if proj is None:
+        return web.json_response({"error": "project_not_found"}, status=404)
     proj.setdefault("name", proj["title"])
     return web.json_response(proj, headers={"Cache-Control": "no-store"})
 
@@ -498,17 +669,38 @@ async def project_shots(request: web.Request) -> web.Response:
         shot_ids = payload.get("shot_ids")
         if not episode_id or not isinstance(shot_ids, list) or not shot_ids:
             return web.json_response({"error": "bad_input"}, status=400)
-        count = await asyncio.to_thread(
-            db.place_shots,
-            project_id,
-            episode_id,
-            [str(i) for i in shot_ids],
-            str(payload.get("act") or "第一幕"),
-            str(payload.get("scene") or "SCN 1"),
-            int(payload.get("clip") or 1),
-            mode=action,
+        target_project_id = str(payload.get("target_project_id") or project_id).strip() or project_id
+        target_episode_id = str(payload.get("target_episode_id") or episode_id).strip() or episode_id
+        try:
+            count = await asyncio.to_thread(
+                db.place_shots,
+                project_id,
+                episode_id,
+                [str(i) for i in shot_ids],
+                str(payload.get("act") or "第一幕"),
+                str(payload.get("scene") or "SCN 1"),
+                int(payload.get("clip") or 1),
+                mode=action,
+                target_project_id=target_project_id,
+                target_episode_id=target_episode_id,
+            )
+        except KeyError as error:
+            code = str(error.args[0] if error.args else error).strip("'\"")
+            message = {
+                "target_project_not_found": "目标项目不存在或已归档。",
+                "target_episode_not_found": "目标单集不存在或不属于目标项目。",
+            }.get(code, "目标位置无效。")
+            return web.json_response({"error": code, "message": message}, status=404)
+        except ValueError as error:
+            return web.json_response({"error": str(error), "message": "目标位置参数无效。"}, status=400)
+        return web.json_response(
+            {
+                "ok": True,
+                "count": count,
+                "target_project_id": target_project_id,
+                "target_episode_id": target_episode_id,
+            }
         )
-        return web.json_response({"ok": True, "count": count})
     if action == "replace_asset":
         shot_id = str(payload.get("shot_id") or "").strip()
         asset_id = str(payload.get("asset_id") or "").strip()
@@ -610,6 +802,21 @@ async def project_studio_assets(request: web.Request) -> web.Response:
             return web.json_response({"error": "version_id_required"}, status=400)
         ok = await asyncio.to_thread(db.remove_studio_asset_version, project_id, studio_asset_id, version_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "set_default":
+        child_id = str(
+            payload.get("default_asset_id")
+            or payload.get("default_child_id")
+            or ""
+        ).strip()
+        if not child_id:
+            return web.json_response({"error": "default_asset_id_required"}, status=400)
+        ok = await asyncio.to_thread(
+            db.set_studio_asset_default_child,
+            project_id,
+            studio_asset_id,
+            child_id,
+        )
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "add_version":
         asset_id = str(payload.get("asset_id") or "").strip()
         if not asset_id:
@@ -628,6 +835,38 @@ async def project_studio_assets(request: web.Request) -> web.Response:
     if action == "delete":
         ok = await asyncio.to_thread(db.delete_studio_asset, project_id, studio_asset_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "delete_file":
+        def _delete_with_media() -> dict[str, Any]:
+            media_ids = db.studio_asset_media_ids(project_id, studio_asset_id)
+            blocked = set(
+                db.asset_ids_referenced_outside_studio_asset(
+                    project_id, studio_asset_id
+                )
+            )
+            if not db.delete_studio_asset(project_id, studio_asset_id):
+                return {"ok": False}
+            results: list[dict[str, Any]] = []
+            assets_query = _assets_query()
+            for aid in media_ids:
+                if aid in blocked:
+                    results.append({
+                        "asset_id": aid,
+                        "deleted": False,
+                        "file_removed": False,
+                        "reason": "referenced_elsewhere",
+                    })
+                    continue
+                try:
+                    res = assets_query._delete_sync(aid, True)
+                except Exception as error:  # noqa: BLE001 - report per-file failure
+                    res = {"error": str(error)}
+                results.append({"asset_id": aid, **res})
+            return {"ok": True, "media": results}
+
+        result = await asyncio.to_thread(_delete_with_media)
+        if not result.get("ok"):
+            return web.json_response({"error": "studio_asset_not_found"}, status=404)
+        return web.json_response(result)
     return web.json_response({"error": "unknown_action"}, status=400)
 
 
@@ -646,11 +885,12 @@ async def project_add_clips(request: web.Request) -> web.Response:
         return web.json_response({"error": "asset_ids_required"}, status=400)
 
     episode_id = str(payload.get("episode_id") or "").strip()
-    target_kind = str(payload.get("target_kind") or "shot").strip()
-
     def _run() -> dict[str, Any]:
         db = _db()
-        proj = db.get_project_full(project_id)
+        target_kind = db._normalize_studio_asset_type(
+            str(payload.get("target_kind") or "shot").strip(), default="shot"
+        )
+        proj = db.get_project_summary(project_id)
         if not proj:
             raise KeyError("project_not_found")
         ep_id = episode_id
@@ -660,6 +900,26 @@ async def project_add_clips(request: web.Request) -> web.Response:
                 ep_id = eps[0]["id"]
             else:
                 ep_id = db.create_episode(project_id, {"code": "EP01", "title": "第一集"})["id"]
+        position: tuple[str, str, int] | None = None
+        if any(key in payload for key in ("act", "scene", "clip")):
+            act_raw = payload.get("act")
+            act_value = (
+                "1"
+                if act_raw is None or str(act_raw).strip() == ""
+                else str(act_raw).strip()
+            )
+            scene_raw = payload.get("scene")
+            scene_value = (
+                "SCN 1"
+                if scene_raw is None or str(scene_raw).strip() == ""
+                else str(scene_raw).strip()
+            )
+            try:
+                clip_raw = payload.get("clip")
+                clip_value = int(clip_raw) if clip_raw not in (None, "") else 1
+            except (TypeError, ValueError):
+                raise ValueError("invalid_clip") from None
+            position = (act_value, scene_value, clip_value)
         media = db.resolve_media_map([str(i) for i in asset_ids])
         added = 0
         shot_ids: list[str] = []
@@ -669,7 +929,7 @@ async def project_add_clips(request: web.Request) -> web.Response:
                 continue
             info = media.get(sid) or {}
             title = str(info.get("name") or "素材").rsplit(".", 1)[0][:60]
-            if target_kind in ("character", "scene", "prop", "style"):
+            if target_kind in db._STUDIO_TYPE_LABELS:
                 db.create_studio_asset(
                     project_id,
                     {"type": target_kind, "name": title, "active_asset_id": sid},
@@ -686,12 +946,38 @@ async def project_add_clips(request: web.Request) -> web.Response:
                 if created and created.get("id"):
                     shot_ids.append(created["id"])
             added += 1
+        if shot_ids and position is not None:
+            act_value, scene_value, clip_value = position
+            try:
+                db.place_shots(
+                    project_id,
+                    ep_id,
+                    shot_ids,
+                    act_value,
+                    scene_value,
+                    clip_value,
+                    mode="move",
+                )
+            except Exception:
+                # Do not leave orphan imported shots when the requested
+                # position is rejected by the placement layer.
+                db.delete_shots_batch(project_id, shot_ids)
+                raise
         return {"ok": True, "added": added, "episode_id": ep_id, "shot_ids": shot_ids}
 
     try:
         res = await asyncio.to_thread(_run)
-    except KeyError:
-        return web.json_response({"error": "project_not_found"}, status=404)
+    except KeyError as error:
+        code = str(error.args[0] if error.args else error).strip("'\"")
+        status = 404 if code in {
+            "project_not_found",
+            "episode_not_found",
+            "target_project_not_found",
+            "target_episode_not_found",
+        } else 400
+        return web.json_response({"error": code}, status=status)
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
     return web.json_response(res, headers={"Cache-Control": "no-store"})
 
 
@@ -778,17 +1064,20 @@ async def project_export(request: web.Request) -> web.Response:
 
 
 PROJECT_PAGE = """<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-waxa-auth-client="1">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="waxa-version" content="__WAXA_VERSION__">
 <title>Waxa Studio · 项目视图</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23007AFF' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='3' width='13' height='10' rx='1.6'/%3E%3Cpath d='M1.5 6.2h13M5.2 3v10M10.8 3v10'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css?v=0.8.1">
+<link rel="stylesheet" href="/waxa/static/waxa_project_v070.css?v=__WAXA_VERSION__">
+<script src="/waxa/static/waxa_auth_client_v081.js?v=__WAXA_VERSION__"></script>
 </head>
 <body>
 <div id="waxa-project-root" class="waxa-prj-app"></div>
-<script type="module" src="/waxa/static/waxa_project_v070.js?v=0.8.1"></script>
+<script type="module" src="/waxa/static/waxa_project_v070.js?v=__WAXA_VERSION__"></script>
 </body>
 </html>
 """
@@ -796,7 +1085,7 @@ PROJECT_PAGE = """<!doctype html>
 
 async def projects_page(_request: web.Request) -> web.Response:
     return web.Response(
-        text=PROJECT_PAGE,
+        text=waxa_version.render_page(PROJECT_PAGE),
         content_type="text/html",
         charset="utf-8",
         headers={"Cache-Control": "no-store"},
@@ -884,7 +1173,17 @@ async def ai_settings_post(request: web.Request) -> web.Response:
     payload = await _common().read_json_dict(request)
     if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
-    saved = await asyncio.to_thread(_ai().save_settings, payload)
+    try:
+        saved = await asyncio.to_thread(_ai().save_settings, payload)
+    except ValueError as error:
+        return web.json_response(
+            {
+                "error": "credential_rebind_required",
+                "code": "credential_rebind_required",
+                "message": str(error),
+            },
+            status=400,
+        )
     return web.json_response({"ok": True, **saved}, headers={"Cache-Control": "no-store"})
 
 
@@ -930,9 +1229,13 @@ async def static_asset(request: web.Request) -> web.Response:
     name = request.match_info.get("name", "")
     if not name or "/" in name or "\\" in name or ".." in name:
         return web.json_response({"error": "not_found"}, status=404)
-    web_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-    target = os.path.join(web_dir, name)
-    if not os.path.isfile(target):
+    web_dir = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))
+    target = os.path.realpath(os.path.join(web_dir, name))
+    try:
+        inside = os.path.commonpath([web_dir, target]) == web_dir
+    except ValueError:
+        inside = False
+    if not inside or not os.path.isfile(target):
         return web.json_response({"error": "not_found"}, status=404)
     return web.FileResponse(target, headers={"Cache-Control": "no-store"})
 
@@ -951,8 +1254,11 @@ def register_routes() -> None:
         return
     routes.get("/waxa")(projects_page)
     routes.get("/waxa/settings")(projects_page)
+    routes.get("/waxa/settings/")(projects_page)
     routes.get(ROUTE_PREFIX)(projects_page)
+    routes.get(f"{ROUTE_PREFIX}/")(projects_page)
     routes.get("/waxa/inspirations")(inspirations_list)
+    routes.get("/waxa/inspirations/")(inspirations_list)
     routes.post("/waxa/inspirations")(inspirations_create)
     routes.post("/waxa/inspirations/delete")(inspirations_delete)
     routes.post("/waxa/inspirations/promote")(inspirations_promote)
@@ -967,6 +1273,7 @@ def register_routes() -> None:
     routes.get(f"{ROUTE_PREFIX}/asset_choices")(studio_asset_choices)
     routes.get(f"{ROUTE_PREFIX}/audio_choices")(studio_audio_choices)
     routes.get(f"{ROUTE_PREFIX}/get")(project_get)
+    routes.get(f"{ROUTE_PREFIX}/summary")(project_summary)
     routes.get(f"{ROUTE_PREFIX}/plan")(project_plan)
     routes.post(f"{ROUTE_PREFIX}/create")(project_create)
     routes.post(f"{ROUTE_PREFIX}/update")(project_update)

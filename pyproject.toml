@@ -1,11 +1,26 @@
 [project]
 name = "comfyui-waxa-studio"
-version = "0.8.1"
+version = "0.8.2"
 description = "ComfyUI Waxa Studio: asset browser with ratings/tags/multi-version, storyboard timeline & NLE export, Civitai publishing, and output organizer."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = []
+
+[project.optional-dependencies]
+# ComfyUI already ships these; the extra exists for the standalone launcher
+# and for running the test suite outside a ComfyUI checkout.
+standalone = [
+    "aiohttp>=3.9",
+    "Pillow>=9.0",
+]
+video = [
+    "imageio-ffmpeg>=0.4",
+]
+test = [
+    "aiohttp>=3.9",
+    "Pillow>=9.0",
+]
 
 [project.urls]
 Repository = "https://github.com/kaerozhi/ComfyUI-Waxa-Studio"
