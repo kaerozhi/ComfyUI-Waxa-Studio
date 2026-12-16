@@ -2661,7 +2661,7 @@ STANDALONE_PAGE = """<!doctype html>
 </style>
 </head>
 <body>
-<script type="module" src="/waxa/static/waxa_assets_page_v026.js?v=0.8.0-dev"></script>
+<script type="module" src="/waxa/static/waxa_assets_page_v026.js?v=0.8.1"></script>
 </body>
 </html>
 """

@@ -2,7 +2,7 @@
 // Three focused views: Project List -> Project Workspace (Storyboard Timeline / Studio Assets / Cuts).
 
 import { openAssetChoiceModal, openConfirmModal, openPromptModal } from "./studio_dialogs.js";
-import { mountWaxaSidebar, openCreateDialog } from "./waxa_shell_v080.js?v=0.8.0-dev";
+import { mountWaxaSidebar, openCreateDialog } from "./waxa_shell_v080.js?v=0.8.1";
 
 function applyWaxaTheme() {
     let mode = "dark";
@@ -35,7 +35,7 @@ try {
     window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", () => applyWaxaTheme());
 } catch {}
 
-const PLUGIN_VERSION = "0.8.0-dev";
+const PLUGIN_VERSION = "0.8.1";
 
 const T = {
     title: "Waxa Studio",

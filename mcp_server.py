@@ -253,7 +253,7 @@ def handle_rpc_request(req: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "waxa-studio-mcp", "version": "0.8.0"},
+                "serverInfo": {"name": "waxa-studio-mcp", "version": "0.8.1"},
             },
         }
     if method == "tools/list":

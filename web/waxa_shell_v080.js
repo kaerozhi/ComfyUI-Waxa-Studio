@@ -14,7 +14,7 @@ function ensureShellCss() {
     if (document.querySelector('link[data-waxa-shell-css]')) return;
     const link = document.createElement("link");
     link.rel = "stylesheet";
-    link.href = "/waxa/static/waxa_shell_v080.css?v=0.8.0-dev";
+    link.href = "/waxa/static/waxa_shell_v080.css?v=0.8.1";
     link.dataset.waxaShellCss = "1";
     document.head.append(link);
 }

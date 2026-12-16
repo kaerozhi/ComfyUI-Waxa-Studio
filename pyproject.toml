@@ -1,6 +1,6 @@
 [project]
 name = "comfyui-waxa-studio"
-version = "0.7.2"
+version = "0.8.1"
 description = "ComfyUI Waxa Studio: asset browser with ratings/tags/multi-version, storyboard timeline & NLE export, Civitai publishing, and output organizer."
 readme = "README.md"
 requires-python = ">=3.9"

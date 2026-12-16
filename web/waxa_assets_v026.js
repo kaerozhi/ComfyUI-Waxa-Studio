@@ -76,7 +76,7 @@ const api = {
 };
 
 const EXTENSION_NAME = "Waxa.Assets";
-const PLUGIN_VERSION = "0.7.2";
+const PLUGIN_VERSION = "0.8.1";
 const TOPBAR_ID = "waxa-assets-launch";
 const RATING_PREFIX = "waxa:rating:";
 const RATING_META = "waxa_rating";
@@ -8727,7 +8727,7 @@ export async function bootStandalone() {
     installEscapeKey();
     applyStandaloneShell();
     try {
-        const shell = await import("./waxa_shell_v080.js?v=0.8.0-dev");
+        const shell = await import("./waxa_shell_v080.js?v=0.8.1");
         shell.mountWaxaSidebar({
             active: "assets",
             onSettings: () => void openSettingsDialog(),
