@@ -1,6 +1,10 @@
 import { app } from "../../scripts/app.js";
 
-const TARGET_NODES = new Set(["WaxaSaveImageToProject", "WaxaSaveVideoToProject"]);
+const TARGET_NODES = new Set([
+  "WaxaSaveImageToProject",
+  "WaxaSaveVideoToProject",
+  "WaxaSaveAudioToProject",
+]);
 const HIDDEN_MANAGED_WIDGETS = [
   "embed_workflow",
   "link_to_project",

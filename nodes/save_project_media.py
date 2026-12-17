@@ -488,6 +488,159 @@ class WaxaSaveVideoToProject(io.ComfyNode):
         )
 
 
+class WaxaSaveAudioToProject(io.ComfyNode):
+    """Save audio to output, index into ComfyUI assets, and optionally attach to a Waxa project."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="WaxaSaveAudioToProject",
+            display_name="Save Audio to Waxa Project",
+            category="Waxa Tools",
+            description=(
+                "Save audio to ComfyUI output, register it in the asset library, "
+                "and optionally attach it to a Waxa Studio project timeline."
+            ),
+            search_aliases=["Save Audio Waxa", "save audio to project", "waxa save audio"],
+            inputs=[
+                io.Audio.Input("audio", tooltip="Audio to save."),
+                *_system_default_inputs("audio/ComfyUI"),
+                io.Combo.Input(
+                    "format",
+                    options=["mp3", "flac", "opus"],
+                    default="mp3",
+                    tooltip="Audio output format.",
+                ),
+                io.Combo.Input(
+                    "quality",
+                    options=["128k", "192k", "320k"],
+                    default="192k",
+                    tooltip="Bitrate for compressed formats (mp3 / opus).",
+                ),
+                *_project_group_inputs(),
+            ],
+            hidden=[io.Hidden.prompt, io.Hidden.extra_pnginfo],
+            is_output_node=True,
+            outputs=[
+                io.Audio.Output("audio", tooltip="The input audio, unchanged."),
+                io.String.Output(
+                    "project_name",
+                    display_name="project_name",
+                    tooltip="Linked project name (empty when not linked).",
+                ),
+            ],
+        )
+
+    @classmethod
+    def validate_inputs(cls, **kwargs: Any) -> bool | str:
+        return _validate_project_inputs(**kwargs)
+
+    @classmethod
+    def execute(
+        cls,
+        audio: dict[str, Any],
+        filename_prefix: str = "audio/ComfyUI",
+        embed_workflow: bool = True,
+        link_to_project: bool = False,
+        project: str = "",
+        episode: str = "",
+        act: str = "",
+        scene: str = "",
+        clip: str = "",
+        clip_mode: str = "update",
+        save_to_project_dir: bool = False,
+        title: str = "",
+        description: str = "",
+        tags: str = "",
+        format: str = "mp3",
+        quality: str = "192k",
+    ) -> io.NodeOutput:
+        if audio is None:
+            raise ValueError("WaxaSaveAudioToProject: input audio is None.")
+
+        output_dir = folder_paths.get_output_directory()
+        prefix = (filename_prefix or "audio/ComfyUI").strip()
+        fmt = str(format or "mp3").strip().lower()
+        if fmt not in ("mp3", "flac", "opus"):
+            fmt = "mp3"
+
+        db = _studio_db()
+        target: dict[str, Any] | None = None
+        project_name = ""
+        if link_to_project:
+            target = db.resolve_node_save_target(
+                project,
+                episode_choice=episode,
+                act=act,
+                scene=scene,
+                clip=clip,
+                clip_mode=clip_mode,
+                title=title,
+                description=description,
+            )
+            if target.get("linked"):
+                project_name = str(target.get("project_title") or "")
+
+        if link_to_project and save_to_project_dir and target and target.get("linked"):
+            rel_dir = str(target["rel_dir"])
+            save_prefix = f"{rel_dir}/{target['filename_stem']}".replace("\\", "/")
+        else:
+            save_prefix = prefix
+
+        saved_results = ui.AudioSaveHelper.save_audio(
+            audio,
+            filename_prefix=save_prefix,
+            folder_type=io.FolderType.output,
+            cls=cls if embed_workflow else None,
+            format=fmt,
+            quality=str(quality or "192k"),
+        )
+
+        mime_map = {"mp3": "audio/mpeg", "flac": "audio/flac", "opus": "audio/ogg"}
+        mime = mime_map.get(fmt, "audio/mpeg")
+        extra_tags = _parse_tags(tags)
+        final_results: list[ui.SavedResult] = []
+        for idx_r, sr in enumerate(saved_results):
+            sub_dir = str(getattr(sr, "subfolder", "") or "")
+            fname = str(getattr(sr, "filename", "") or "")
+            cur_path = os.path.join(output_dir, sub_dir, fname) if sub_dir else os.path.join(output_dir, fname)
+            if link_to_project and save_to_project_dir and target and target.get("linked") and idx_r == 0 and os.path.isfile(cur_path):
+                target_dir = os.path.join(output_dir, str(target["rel_dir"]))
+                os.makedirs(target_dir, exist_ok=True)
+                clean_name = _unique_filename(target_dir, str(target["filename_stem"]), fmt)
+                clean_path = os.path.join(target_dir, clean_name)
+                if os.path.abspath(cur_path) != os.path.abspath(clean_path):
+                    os.replace(cur_path, clean_path)
+                    cur_path = clean_path
+                    fname = clean_name
+                    sub_dir = str(target["rel_dir"]).replace("\\", "/")
+            final_results.append(ui.SavedResult(fname, sub_dir, io.FolderType.output))
+
+            asset_id = _register_asset(cur_path, fname, mime, extra_tags=extra_tags)
+            if asset_id and (title.strip() or description.strip() or extra_tags):
+                db.sync_asset_attrs(
+                    asset_id,
+                    title=title.strip() or None,
+                    description=description.strip() or None,
+                    tags=extra_tags or None,
+                    merge_tags=True,
+                )
+            if link_to_project and target and target.get("linked") and asset_id:
+                try:
+                    refs = db.extract_project_asset_refs_from_prompt(
+                        cls.hidden.prompt, str(target.get("project_id") or "")
+                    )
+                    db.attach_node_saved_asset(target, asset_id, asset_refs=refs)
+                except Exception as error:  # noqa: BLE001
+                    print(f"[waxa-tools] attach audio to project failed: {error}")
+
+        return io.NodeOutput(
+            audio,
+            project_name,
+            ui=ui.PreviewAudio(final_results),
+        )
+
+
 def _all_studio_asset_options(*, audio_only: bool = False) -> list[str]:
     db = _studio_db()
     opts = ["<none>"]
@@ -893,6 +1046,7 @@ class WaxaLoadProjectVideo(io.ComfyNode):
 NODES = {
     "WaxaSaveImageToProject": WaxaSaveImageToProject,
     "WaxaSaveVideoToProject": WaxaSaveVideoToProject,
+    "WaxaSaveAudioToProject": WaxaSaveAudioToProject,
     "WaxaLoadProjectAsset": WaxaLoadProjectAsset,
     "WaxaLoadProjectAudio": WaxaLoadProjectAudio,
     "WaxaLoadProjectVideo": WaxaLoadProjectVideo,
@@ -901,6 +1055,7 @@ NODES = {
 DISPLAY_NAMES = {
     "WaxaSaveImageToProject": "Save Image to Waxa Project",
     "WaxaSaveVideoToProject": "Save Video to Waxa Project",
+    "WaxaSaveAudioToProject": "Save Audio to Waxa Project",
     "WaxaLoadProjectAsset": "Load Waxa Project Asset",
     "WaxaLoadProjectAudio": "Load Waxa Project Audio",
     "WaxaLoadProjectVideo": "Load Waxa Project Video",
