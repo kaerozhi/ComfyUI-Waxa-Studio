@@ -1559,7 +1559,70 @@ function paintUnifiedHome(host) {
         .then((r) => r.json())
         .then((data) => {
             recentFlow.replaceChildren();
+            let activeHomeAudio = null;
+            let activeHomeBtn = null;
+            const projCovers = new Map();
+            for (const p of state.projects || []) {
+                if (p?.title && p?.cover_media) {
+                    const cUrl = mediaThumbUrl(p.cover_media);
+                    if (cUrl) projCovers.set(p.title, cUrl);
+                }
+            }
             for (const a of data?.assets || []) {
+                if (a.kind === "audio") {
+                    const tile = element("div", "");
+                    tile.title = a.name || "";
+                    tile.style.cssText =
+                        "position:relative;display:flex;flex-direction:column;justify-content:flex-end;height:176px;flex:1 1 200px;border-radius:12px;overflow:hidden;cursor:pointer;padding:12px;background:linear-gradient(135deg, rgba(0,122,255,0.18), rgba(128,128,128,0.16));border:1px solid var(--waxa-prj-border);";
+                    const projBg = (a.project_names || []).map((n) => projCovers.get(n)).find(Boolean);
+                    if (projBg) {
+                        const bgImg = document.createElement("img");
+                        bgImg.loading = "lazy";
+                        bgImg.src = projBg;
+                        bgImg.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.42;filter:blur(1px);pointer-events:none;";
+                        tile.append(bgImg);
+                    }
+                    const playPill = element("button", "waxa-studio-btn is-accent-outline", "▶ 播放音频");
+                    playPill.type = "button";
+                    playPill.style.cssText = "position:relative;z-index:1;align-self:flex-start;margin-bottom:auto;padding:4px 10px;font-size:12px;";
+                    const label = element("div", "waxa-studio-proj-title", `♪ ${a.name || "音频"}`);
+                    label.style.cssText = "position:relative;z-index:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+                    const togglePlay = () => {
+                        const audioSrc = a.preview_url || `/waxa/media/file?id=${encodeURIComponent(a.id)}`;
+                        if (activeHomeAudio && activeHomeBtn === playPill) {
+                            if (activeHomeAudio.paused) {
+                                void activeHomeAudio.play().catch(() => {});
+                                playPill.textContent = "⏸ 暂停";
+                            } else {
+                                activeHomeAudio.pause();
+                                playPill.textContent = "▶ 播放音频";
+                            }
+                            return;
+                        }
+                        if (activeHomeAudio) {
+                            activeHomeAudio.pause();
+                            if (activeHomeBtn) activeHomeBtn.textContent = "▶ 播放音频";
+                        }
+                        const aud = new Audio(audioSrc);
+                        activeHomeAudio = aud;
+                        activeHomeBtn = playPill;
+                        playPill.textContent = "⏸ 暂停";
+                        aud.addEventListener("ended", () => {
+                            playPill.textContent = "▶ 播放音频";
+                        });
+                        void aud.play().catch(() => {
+                            playPill.textContent = "▶ 播放音频";
+                        });
+                    };
+                    playPill.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        togglePlay();
+                    });
+                    tile.addEventListener("click", () => togglePlay());
+                    tile.append(playPill, label);
+                    recentFlow.append(tile);
+                    continue;
+                }
                 const tile = document.createElement("a");
                 tile.href = `/waxa/assets?asset=${encodeURIComponent(a.id)}`;
                 tile.title = a.name || "";

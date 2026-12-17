@@ -3566,11 +3566,16 @@ def projects_for_asset(asset_id: str) -> list[dict[str, Any]]:
               JOIN projects p ON p.id = c.project_id
              WHERE p.lifecycle != 'archived' AND c.output_asset_id IN ({ph})
             UNION
+            SELECT p.id, p.title, eac.role AS ref_kind, eac.title AS target_name, eac.episode_id
+              FROM episode_audio_cues eac
+              JOIN projects p ON p.id = eac.project_id
+             WHERE p.lifecycle != 'archived' AND eac.asset_id IN ({ph})
+            UNION
             SELECT p.id, p.title, 'cover' AS ref_kind, '项目封面' AS target_name, '' AS episode_id
               FROM projects p
              WHERE p.lifecycle != 'archived' AND p.cover_asset_id IN ({ph})
             """,
-            [*all_ids, *all_ids, *all_ids, *all_ids, *all_ids, *all_ids],
+            [*all_ids, *all_ids, *all_ids, *all_ids, *all_ids, *all_ids, *all_ids],
         ).fetchall()
 
     by_project: dict[str, dict[str, Any]] = {}

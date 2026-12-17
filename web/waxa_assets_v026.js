@@ -4491,7 +4491,11 @@ function openLightbox(current, index) {
             audio.src = url;
             audio.controls = true;
             audio.autoplay = true;
+            audio.preload = "auto";
+            audio.style.width = "min(480px, 90%)";
+            audio.style.height = "54px";
             stage.append(audio);
+            void audio.play().catch(() => {});
         } else {
             const image = element("img");
             image.src = url;

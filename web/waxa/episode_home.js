@@ -291,6 +291,7 @@ function paintEpisodeHome(host) {
         const isArchived = ep.lifecycle === "archived";
         openCornerMenu(epMoreBtn, [
             { text: "编辑单集信息", onClick: () => openEditEpisodeModal() },
+            { text: "扫描 Cuts 目录", onClick: () => void openScanCutsModal() },
             { text: "设置封面", onClick: () => openEpisodeCoversModal() },
             {
                 text: isArchived ? "恢复启用" : "归档",
@@ -332,20 +333,8 @@ function paintEpisodeHome(host) {
     hero.append(heroLeft, heroBtns);
     wrap.append(hero);
 
-    // 1. 本集成片
-    const cutSec = element("section", "waxa-studio-home-section");
-    const cutHead = element("div", "waxa-studio-home-head");
-    const cutHeadLeft = element("div", "waxa-studio-home-head-left");
-    cutHeadLeft.append(
-        element("h3", "waxa-studio-home-title", "本集成片"),
-        element("span", "waxa-studio-home-sub", `共 ${epCuts.length} 个`),
-    );
-    cutHead.append(cutHeadLeft);
-    const cutBtns = element("div");
-    cutBtns.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";
-    const impCutBtn = element("button", "waxa-studio-btn is-accent-outline", "＋ 导入成片");
-    impCutBtn.type = "button";
-    impCutBtn.addEventListener("click", async () => {
+    // 1. 本集成片（无标题栏；无成片时显示 [ + ] 占位卡，有成片时直接展示卡片）
+    const pickAndImportCut = () => {
         openAssetPicker({
             kind: "video",
             title: `为「${ep.code}」选择成片视频`,
@@ -365,7 +354,9 @@ function paintEpisodeHome(host) {
                 await reloadProject();
             },
         });
-    });
+    };
+
+    const cutSec = element("section", "waxa-studio-home-section");
 
     const openScanCutsModal = async () => {
         const res = await call("/waxa/projects/cuts", {
@@ -515,26 +506,25 @@ function paintEpisodeHome(host) {
         document.body.append(backdrop);
     };
 
-    const cutMoreBtn = element("button", "waxa-studio-btn", "⋯");
-    cutMoreBtn.type = "button";
-    cutMoreBtn.title = "更多成片操作";
-    cutMoreBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        openCornerMenu(cutMoreBtn, [
-            { text: "扫描 Cuts 目录", onClick: () => void openScanCutsModal() },
-        ]);
-    });
-    cutBtns.append(impCutBtn, cutMoreBtn);
-    cutHead.append(cutBtns);
-    cutSec.append(cutHead);
     if (!epCuts.length) {
-        cutSec.append(element("div", "waxa-studio-empty-box", "本集暂无成片。可进入分镜时间轴「导出成片」，或将任意视频 / 音频放入 Cuts 目录后点击「⋯ → 扫描 Cuts 目录」确认导入。"));
+        const cGrid = element("div", "waxa-studio-proj-grid");
+        const addCutCard = element("article", "waxa-studio-proj-card waxa-studio-add-card");
+        const addInner = element("div", "waxa-studio-add-card-inner");
+        addInner.append(
+            element("span", "waxa-studio-add-plus", "+"),
+            element("span", "waxa-studio-add-text", "导入成片"),
+        );
+        addCutCard.append(addInner);
+        addCutCard.addEventListener("click", () => pickAndImportCut());
+        cGrid.append(addCutCard);
+        cutSec.append(cGrid);
     } else {
         const cGrid = element("div", "waxa-studio-proj-grid");
         for (const cut of epCuts) {
             const cCard = element("article", "waxa-studio-proj-card");
             const cover = element("div", "waxa-studio-proj-cover waxa-corner-host");
-            const thumb = mediaThumbUrl(cut.media);
+            const rawThumb = mediaThumbUrl(cut.media);
+            const thumb = rawThumb ? rawThumb.replace(/([?&])w=\d+/, "$1w=960") : "";
             if (thumb) {
                 const img = document.createElement("img");
                 img.src = thumb;

@@ -3950,3 +3950,12 @@ html, body {
     color: var(--waxa-prj-accent, #007aff);
     font-weight: 600;
 }
+
+/* Apple-like readable max-width for non-masonry pages */
+.waxa-ep-home,
+.waxa-studio-home-container {
+    max-width: 1120px;
+    width: 100%;
+    margin-left: auto;
+    margin-right: auto;
+}

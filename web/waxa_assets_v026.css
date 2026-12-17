@@ -1857,6 +1857,11 @@
     object-fit: contain;
     border-radius: 6px;
 }
+.waxa-assets-lightbox-stage audio {
+    width: min(480px, 90%);
+    height: 54px;
+    display: block;
+}
 
 .waxa-assets-lightbox-nav {
     flex: none;
@@ -2497,12 +2502,12 @@
     gap: 2px;
     max-width: 360px;
     padding: 12px 14px;
-    border: 1px solid var(--border-color, #3c3c3c);
+    border: 1px solid var(--waxa-border-subtle, var(--border-color, #3c3c3c));
     border-left: 3px solid var(--waxa-accent, #f34718);
     border-radius: 10px;
-    background: var(--comfy-menu-bg, #202020);
-    color: var(--fg-color, #e8e8e8);
-    box-shadow: 0 16px 48px rgb(0 0 0 / 0.5);
+    background: var(--waxa-surface-card, var(--comfy-menu-bg, #202020));
+    color: var(--waxa-text-primary, var(--fg-color, #e8e8e8));
+    box-shadow: 0 16px 40px rgb(0 0 0 / 0.22);
     font-family: var(--font-family, system-ui, sans-serif);
     font-size: 12px;
 }
@@ -2512,7 +2517,7 @@
 }
 
 .waxa-assets-toast span {
-    color: var(--descrip-text, #a0a0a0);
+    color: var(--waxa-text-secondary, var(--descrip-text, #a0a0a0));
     line-height: 1.5;
 }
 
@@ -3345,6 +3350,28 @@
 .waxa-assets-modal.waxa-assets-stitch {
     width: min(1360px, calc(100vw - 32px));
     height: min(860px, calc(100vh - 32px));
+    /* The stitching workspace is designed as a dark editing surface (white
+       overlays over a black stage). Pin its palette so the stage, settings
+       sheet and status line do not turn white-on-white in light mode. */
+    --waxa-surface-canvas: #0b0b0d;
+    --waxa-surface-chrome: rgb(28 28 32 / 0.88);
+    --waxa-surface-toolbar: #16161a;
+    --waxa-surface-sidebar: #131317;
+    --waxa-surface-card: #1c1c21;
+    --waxa-surface-control: rgb(255 255 255 / 0.06);
+    --waxa-surface-control-hover: rgb(255 255 255 / 0.11);
+    --waxa-border-subtle: rgb(255 255 255 / 0.08);
+    --waxa-border-strong: rgb(255 255 255 / 0.14);
+    --waxa-text-primary: #f5f5f7;
+    --waxa-text-secondary: #a1a1a6;
+    --waxa-text-tertiary: #6e6e73;
+    --comfy-menu-bg: var(--waxa-surface-card);
+    --comfy-input-bg: var(--waxa-surface-control);
+    --border-color: var(--waxa-border-subtle);
+    --fg-color: var(--waxa-text-primary);
+    --descrip-text: var(--waxa-text-secondary);
+    background: var(--waxa-surface-canvas);
+    color: var(--waxa-text-primary);
 }
 
 /* The output sheet lives in the strip's box, and on a short window that box is

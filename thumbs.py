@@ -28,7 +28,7 @@ CACHE_LIMIT = 6000
 PRUNE_INTERVAL = 900  # seconds between size checks
 DEFAULT_WIDTH = 320
 MIN_WIDTH = 96
-MAX_WIDTH = 640
+MAX_WIDTH = 1280
 
 _semaphores: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
 _inflight_locks: dict[str, tuple[asyncio.Lock, int]] = {}
