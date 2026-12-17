@@ -843,10 +843,31 @@ def _read_safetensors_meta(file_path: str) -> dict[str, Any]:
         return {}
 
 
-def _read_sidecar_lora_info(file_path: str) -> tuple[str, str]:
-    """Check sibling ``.civitai.info`` or ``.json`` for baseModel and trainedWords."""
+_LORA_COVER_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif")
+
+
+def _find_lora_cover_path(file_path: str, meta_preview_url: str = "") -> str:
     stem = os.path.splitext(file_path)[0]
-    for suffix in (".civitai.info", ".json"):
+    for suffix in (
+        *_LORA_COVER_EXTS,
+        *[f".preview{ext}" for ext in (".png", ".jpg", ".jpeg", ".webp")],
+    ):
+        cand = stem + suffix
+        if os.path.isfile(cand):
+            return os.path.abspath(cand)
+    pv = str(meta_preview_url or "").strip()
+    if pv and not pv.startswith(("http://", "https://")) and os.path.isfile(pv):
+        return os.path.abspath(pv)
+    return ""
+
+
+def _read_sidecar_lora_info(file_path: str) -> tuple[str, str, dict[str, Any]]:
+    """Check sibling ``.metadata.json``, ``.civitai.info`` or ``.json`` for baseModel, trainedWords & metadata."""
+    stem = os.path.splitext(file_path)[0]
+    base_res = ""
+    trig_res = ""
+    extra: dict[str, Any] = {}
+    for suffix in (".metadata.json", ".civitai.info", ".json"):
         cand = stem + suffix
         if not os.path.isfile(cand):
             continue
@@ -855,16 +876,44 @@ def _read_sidecar_lora_info(file_path: str) -> tuple[str, str]:
                 data = json.load(fh)
             if not isinstance(data, dict):
                 continue
-            base = str(data.get("baseModel") or data.get("base_model") or "").strip()
-            words = data.get("trainedWords") or data.get("trigger_words") or []
+            civ = data.get("civitai") if isinstance(data.get("civitai"), dict) else {}
+            raw_base = str(
+                data.get("baseModel") or data.get("base_model") or civ.get("baseModel") or ""
+            ).strip()
+            if raw_base.lower() in ("unknown", "none", "null", "-"):
+                raw_base = ""
+            if raw_base and not base_res:
+                base_res = infer_base_model(raw_base) or raw_base
+            words = (
+                data.get("trainedWords")
+                or data.get("trigger_words")
+                or civ.get("trainedWords")
+                or []
+            )
             if isinstance(words, list):
-                trig = ", ".join(str(w).strip() for w in words if str(w).strip())
+                t = ", ".join(str(w).strip() for w in words if str(w).strip())
             else:
-                trig = str(words or "").strip()
-            return infer_base_model(base) or base, trig
+                t = str(words or "").strip()
+            if t and not trig_res:
+                trig_res = t
+            if not extra:
+                desc = str(data.get("modelDescription") or data.get("description") or "").strip()
+                if desc:
+                    desc = re.sub(r"<[^>]+>", " ", desc)
+                    desc = re.sub(r"\s+", " ", desc).strip()[:400]
+                tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+                extra = {
+                    "model_name": str(data.get("model_name") or data.get("file_name") or "").strip(),
+                    "notes": str(data.get("notes") or "").strip()[:300],
+                    "description": desc,
+                    "tags": [str(tg).strip() for tg in tags if str(tg).strip()][:12],
+                    "preview_url": str(data.get("preview_url") or "").strip(),
+                    "usage_tips": str(data.get("usage_tips") or "").strip()[:200],
+                }
+                extra = {k: v for k, v in extra.items() if v}
         except Exception:  # noqa: BLE001
             continue
-    return "", ""
+    return base_res, trig_res, extra
 
 
 def _classify_lora_relpath(rel_path: str) -> tuple[str, str]:
@@ -881,56 +930,80 @@ def _classify_lora_relpath(rel_path: str) -> tuple[str, str]:
     return cat, ""
 
 
+def _parse_lora_roots(raw_value: str | None) -> list[str]:
+    raw = str(raw_value or "").strip()
+    if not raw:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[\r\n;]+", raw):
+        p = part.strip().strip('"').strip("'").strip()
+        if not p:
+            continue
+        abs_p = os.path.abspath(p)
+        nk = os.path.normcase(abs_p)
+        if nk not in seen and os.path.isdir(abs_p):
+            seen.add(nk)
+            out.append(abs_p)
+    return out
+
+
 def _default_lora_root() -> str:
     try:
         import folder_paths  # type: ignore
 
         paths = folder_paths.get_folder_paths("loras")
-        if paths and os.path.isdir(paths[0]):
-            return os.path.abspath(paths[0])
+        valid = [os.path.abspath(p) for p in (paths or []) if p and os.path.isdir(p)]
+        if valid:
+            return "\n".join(valid)
     except Exception:  # noqa: BLE001
         pass
     return ""
 
 
 def scan_loras_directory(lora_root: str | None = None) -> dict[str, Any]:
-    """Scan ``models/loras`` into ``tools_loras`` with category, sub_category, base_model & trigger words."""
+    """Scan one or more LoRA root directories into ``tools_loras`` with cover & metadata."""
     cfg = get_tools_settings()
-    target_root = str(lora_root if lora_root is not None else cfg.get("lora_root") or "").strip()
-    if not target_root:
-        target_root = _default_lora_root()
-    if not target_root or not os.path.isdir(target_root):
+    raw_root = str(lora_root if lora_root is not None else cfg.get("lora_root") or "").strip()
+    if not raw_root:
+        raw_root = _default_lora_root()
+    roots = _parse_lora_roots(raw_root)
+    if not roots:
         return {
             "ok": False,
             "error": "lora_root_missing",
-            "lora_root": target_root,
+            "lora_root": raw_root,
             "scanned": 0,
             "added": 0,
             "updated": 0,
             "removed": 0,
         }
 
-    abs_root = os.path.abspath(target_root)
+    multi_root = len(roots) > 1
     found: dict[str, dict[str, Any]] = {}
-    for rdir, _dirs, files in os.walk(abs_root):
-        for fname in sorted(files):
-            if os.path.splitext(fname)[1].lower() not in (".safetensors", ".ckpt", ".pt"):
-                continue
-            full = os.path.abspath(os.path.join(rdir, fname))
-            rel = os.path.relpath(full, abs_root).replace("\\", "/")
-            cat, sub = _classify_lora_relpath(rel)
-            try:
-                mtime_ns = os.stat(full).st_mtime_ns
-            except OSError:
-                mtime_ns = 0
-            found[os.path.normcase(full)] = {
-                "name": os.path.splitext(fname)[0].strip()[:120],
-                "file_path": full,
-                "rel_path": rel,
-                "category": cat,
-                "sub_category": sub,
-                "mtime_ns": mtime_ns,
-            }
+    for abs_root in roots:
+        root_tag = os.path.basename(abs_root.rstrip("\\/")) or abs_root
+        for rdir, _dirs, files in os.walk(abs_root):
+            for fname in sorted(files):
+                if os.path.splitext(fname)[1].lower() not in (".safetensors", ".ckpt", ".pt"):
+                    continue
+                full = os.path.abspath(os.path.join(rdir, fname))
+                rel = os.path.relpath(full, abs_root).replace("\\", "/")
+                cat, sub = _classify_lora_relpath(rel)
+                rel_disp = f"[{root_tag}]/{rel}" if multi_root else rel
+                try:
+                    mtime_ns = os.stat(full).st_mtime_ns
+                except OSError:
+                    mtime_ns = 0
+                found[os.path.normcase(full)] = {
+                    "name": os.path.splitext(fname)[0].strip()[:120],
+                    "file_path": full,
+                    "rel_path": rel_disp,
+                    "raw_rel_path": rel,
+                    "category": cat,
+                    "sub_category": sub,
+                    "mtime_ns": mtime_ns,
+                }
 
     now = _db()._now()
     added = 0
@@ -943,21 +1016,34 @@ def scan_loras_directory(lora_root: str | None = None) -> dict[str, Any]:
             if r["file_path"]
         }
         for norm_key, item in found.items():
+            side_base, trig, extra_meta = _read_sidecar_lora_info(item["file_path"])
+            cover_path = _find_lora_cover_path(
+                item["file_path"],
+                str(extra_meta.get("preview_url") or ""),
+            )
+            meta_json_str = json.dumps(extra_meta, ensure_ascii=False)
             ex = existing_by_path.get(norm_key)
-            if ex is not None and int(ex.get("mtime_ns") or 0) == item["mtime_ns"] and ex.get("category") == item["category"] and ex.get("sub_category") == item["sub_category"]:
+            if (
+                ex is not None
+                and int(ex.get("mtime_ns") or 0) == item["mtime_ns"]
+                and ex.get("category") == item["category"]
+                and ex.get("sub_category") == item["sub_category"]
+                and str(ex.get("rel_path") or "") == item["rel_path"]
+                and str(ex.get("cover_path") or "") == cover_path
+                and str(ex.get("meta_json") or "{}") == meta_json_str
+            ):
                 continue
-            side_base, trig = _read_sidecar_lora_info(item["file_path"])
             meta = _read_safetensors_meta(item["file_path"])
             meta_base = infer_base_model(
                 str(meta.get("ss_base_model_version") or meta.get("modelspec.architecture") or "")
             )
-            base_model = side_base or meta_base or infer_base_model(item["rel_path"])
+            base_model = side_base or meta_base or infer_base_model(item["raw_rel_path"])
             if ex is None:
                 lid = "lora_" + hashlib.sha1(norm_key.encode("utf-8")).hexdigest()[:12]
                 conn.execute(
                     """INSERT INTO tools_loras
-                       (id, name, file_path, rel_path, category, sub_category, base_model, trigger_words, mtime_ns, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (id, name, file_path, rel_path, category, sub_category, base_model, trigger_words, cover_path, meta_json, mtime_ns, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         lid,
                         item["name"],
@@ -967,6 +1053,8 @@ def scan_loras_directory(lora_root: str | None = None) -> dict[str, Any]:
                         item["sub_category"],
                         base_model,
                         trig,
+                        cover_path,
+                        meta_json_str,
                         item["mtime_ns"],
                         now,
                     ),
@@ -976,7 +1064,7 @@ def scan_loras_directory(lora_root: str | None = None) -> dict[str, Any]:
                 conn.execute(
                     """UPDATE tools_loras
                        SET name = ?, rel_path = ?, category = ?, sub_category = ?,
-                           base_model = ?, trigger_words = ?, mtime_ns = ?, updated_at = ?
+                           base_model = ?, trigger_words = ?, cover_path = ?, meta_json = ?, mtime_ns = ?, updated_at = ?
                        WHERE id = ?""",
                     (
                         item["name"],
@@ -985,6 +1073,8 @@ def scan_loras_directory(lora_root: str | None = None) -> dict[str, Any]:
                         item["sub_category"],
                         base_model or str(ex.get("base_model") or ""),
                         trig or str(ex.get("trigger_words") or ""),
+                        cover_path,
+                        meta_json_str,
                         item["mtime_ns"],
                         now,
                         ex["id"],
@@ -998,12 +1088,50 @@ def scan_loras_directory(lora_root: str | None = None) -> dict[str, Any]:
 
     return {
         "ok": True,
-        "lora_root": abs_root,
+        "lora_root": "\n".join(roots),
+        "roots": roots,
         "scanned": len(found),
         "added": added,
         "updated": updated,
         "removed": removed,
     }
+
+
+def _row_to_lora_dict(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    cover_path = str(d.get("cover_path") or "").strip()
+    has_cover = bool(cover_path and os.path.isfile(cover_path))
+    meta_obj = {}
+    try:
+        parsed = json.loads(d.pop("meta_json", "{}") or "{}")
+        if isinstance(parsed, dict):
+            meta_obj = parsed
+    except Exception:  # noqa: BLE001
+        meta_obj = {}
+    return {
+        **d,
+        "meta": meta_obj,
+        "has_cover": has_cover,
+        "cover_url": f"/waxa/tools/lora_cover?id={d['id']}" if has_cover else "",
+    }
+
+
+def get_lora_cover_path(lora_id: str) -> str:
+    lid = str(lora_id or "").strip()
+    if not lid:
+        return ""
+    with _db().connect() as conn:
+        row = conn.execute(
+            "SELECT cover_path, file_path FROM tools_loras WHERE id = ?",
+            (lid,),
+        ).fetchone()
+    if not row:
+        return ""
+    cp = str(row["cover_path"] or "").strip()
+    if cp and os.path.isfile(cp):
+        return cp
+    fp = str(row["file_path"] or "").strip()
+    return _find_lora_cover_path(fp) if fp else ""
 
 
 def list_tools_loras(
@@ -1031,7 +1159,7 @@ def list_tools_loras(
             f"SELECT * FROM tools_loras {where} ORDER BY category ASC, sub_category ASC, name ASC",
             params,
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [_row_to_lora_dict(r) for r in rows]
 
 
 def _json_arr(raw: Any) -> list[Any]:

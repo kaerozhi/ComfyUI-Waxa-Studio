@@ -160,6 +160,11 @@ def ensure_init(path: str | None = None) -> None:
             twcols = {r[1] for r in conn.execute("PRAGMA table_info(tools_workflows)").fetchall()}
             if twcols and "cover_asset_id" not in twcols:
                 conn.execute("ALTER TABLE tools_workflows ADD COLUMN cover_asset_id TEXT NOT NULL DEFAULT ''")
+            tlcols = {r[1] for r in conn.execute("PRAGMA table_info(tools_loras)").fetchall()}
+            if tlcols and "cover_path" not in tlcols:
+                conn.execute("ALTER TABLE tools_loras ADD COLUMN cover_path TEXT NOT NULL DEFAULT ''")
+            if tlcols and "meta_json" not in tlcols:
+                conn.execute("ALTER TABLE tools_loras ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
             conn.execute("UPDATE studio_assets SET type = 'style_ref' WHERE type = 'style'")
             conn.execute("UPDATE shots SET act = '第一幕' WHERE act IN ('起', 'ACT 1', '')")
             conn.execute(

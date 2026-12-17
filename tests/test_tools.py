@@ -148,19 +148,33 @@ class StudioToolsPhase1Tests(unittest.TestCase):
             os.path.join(lora_root, "Characters", "Krea2", "xiaowu_krea2.safetensors"),
             {"ss_base_model_version": "Krea2"},
         )
+        lora_root_2 = os.path.join(self._tmp.name, "loras_ssd")
+        _make_safetensors_with_meta(
+            os.path.join(lora_root_2, "Turbo", "fast_h3.safetensors"),
+            {"ss_base_model_version": "MinimaxH3"},
+        )
+        with open(os.path.join(lora_root_2, "Turbo", "fast_h3.png"), "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
+        with open(os.path.join(lora_root_2, "Turbo", "fast_h3.metadata.json"), "w", encoding="utf-8") as fh:
+            json.dump({"model_name": "FastH3 4-Step", "base_model": "Unknown", "notes": "SSD H3 turbo", "tags": ["h3", "fast"]}, fh)
 
-        studio_tools.save_tools_settings({"workflow_root": wf_root, "lora_root": lora_root})
+        studio_tools.save_tools_settings({"workflow_root": wf_root, "lora_root": f"{lora_root}\n{lora_root_2}"})
         studio_tools.scan_workflows_directory()
         lres = studio_tools.scan_loras_directory()
         self.assertTrue(lres["ok"])
-        self.assertEqual(lres["scanned"], 5)
+        self.assertEqual(lres["scanned"], 6)
+        self.assertEqual(len(lres["roots"]), 2)
 
         real_loras = studio_tools.list_tools_loras(category="realistic")
         self.assertEqual(len(real_loras), 1)
         action_loras = studio_tools.list_tools_loras(category="action")
         self.assertEqual(len(action_loras), 1)
         turbo_loras = studio_tools.list_tools_loras(category="turbo")
-        self.assertEqual(len(turbo_loras), 1)
+        self.assertEqual(len(turbo_loras), 2)
+        h3_lora = next(l for l in turbo_loras if l["name"] == "fast_h3")
+        self.assertTrue(h3_lora["has_cover"])
+        self.assertEqual(h3_lora["meta"]["model_name"], "FastH3 4-Step")
+        self.assertEqual(h3_lora["base_model"], "MinimaxH3")
         moss_chars = studio_tools.list_tools_loras(category="characters", base_model="Moss")
         self.assertEqual(len(moss_chars), 1)
         self.assertEqual(moss_chars[0]["trigger_words"], "xiaowu, hanfu")

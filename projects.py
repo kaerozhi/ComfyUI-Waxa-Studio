@@ -1339,6 +1339,14 @@ async def tools_cover_get(request: web.Request) -> web.Response:
     return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 
 
+async def tools_lora_cover_get(request: web.Request) -> web.Response:
+    lid = (request.query.get("id") or "").strip()
+    path = await asyncio.to_thread(_tools().get_lora_cover_path, lid)
+    if not path or not os.path.isfile(path):
+        return web.json_response({"error": "not_found"}, status=404)
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
 async def tools_loras_list(request: web.Request) -> web.Response:
     cat = (request.query.get("category") or "").strip()
     sub = (request.query.get("sub_category") or "").strip()
@@ -1445,6 +1453,7 @@ def register_routes() -> None:
     routes.post("/waxa/tools/reorder")(tools_reorder_post)
     routes.post("/waxa/tools/delete")(tools_delete_post)
     routes.get("/waxa/tools/cover")(tools_cover_get)
+    routes.get("/waxa/tools/lora_cover")(tools_lora_cover_get)
     routes.get("/waxa/tools/loras")(tools_loras_list)
     routes.post("/waxa/tools/loras/scan")(tools_loras_scan_post)
     routes.get("/waxa/tools/bindings")(tools_bindings_get)

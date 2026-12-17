@@ -31,6 +31,7 @@ export function createToolsPage(ctx) {
     let cachedData = null;
     let activeCap = "all";
     let activeLoraCat = "all";
+    let activeLoraBase = "all";
 
     function formatSlotsSummary(slots) {
         if (!slots || typeof slots !== "object") return "";
@@ -64,12 +65,14 @@ export function createToolsPage(ctx) {
             element("label", "", "工作流根目录（子目录：图片生成 / 图片编辑 / 视频生成 / 视频编辑 / 音频生成）"),
             rootInp,
         );
-        const loraInp = element("input", "waxa-studio-input");
-        loraInp.placeholder = "例如：D:\\AI\\models\\loras（留空则自动读取 ComfyUI loras 目录）";
+        const loraInp = element("textarea", "waxa-studio-input");
+        loraInp.rows = 4;
+        loraInp.style.cssText = "resize:vertical;min-height:84px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;";
+        loraInp.placeholder = "每行一个 LoRA 根目录路径（支持多盘符/多目录），例如：\nD:\\AI\\ComfyUI\\models\\loras\nE:\\AI\\loras\n留空则自动读取 ComfyUI loras 目录";
         loraInp.value = settings?.lora_root || "";
         const fLora = element("div", "waxa-studio-field");
         fLora.append(
-            element("label", "", "LoRA 根目录（推荐分类：加速 / 风格/<子分类> / 功能/<子分类> / 角色）"),
+            element("label", "", "LoRA 根目录（支持换行填写多个目录；推荐分类：Action / Art / Characters / Edit / NSFW / Realistic / Semi-Realistic / Turbo）"),
             loraInp,
         );
 
@@ -408,11 +411,11 @@ export function createToolsPage(ctx) {
                 const loraCats = cachedLoras?.categories || [];
                 const catMap = new Map(loraCats.map((c) => [c.id, c.label]));
                 const lCatBar = element("div", "");
-                lCatBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;";
-                const catTabs = [["all", `全部 (${lorasList.length})`]];
+                lCatBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;";
+                const catTabs = [["all", `全部分类 (${lorasList.length})`]];
                 for (const c of loraCats) {
                     const cnt = lorasList.filter((l) => l.category === c.id).length;
-                    if (cnt > 0) catTabs.push([c.id, `${c.label} (${cnt})`]);
+                    if (cnt > 0) catTabs.push([c.id, `${c.label.split(" · ")[0]} (${cnt})`]);
                 }
                 const otherCnt = lorasList.filter((l) => !catMap.has(l.category)).length;
                 if (otherCnt > 0) catTabs.push(["other", `未分类 (${otherCnt})`]);
@@ -425,26 +428,164 @@ export function createToolsPage(ctx) {
                     });
                     lCatBar.append(cp);
                 }
-                listHost.append(lCatBar);
 
-                const shownLoras = activeLoraCat === "all"
-                    ? lorasList
-                    : activeLoraCat === "other"
-                    ? lorasList.filter((l) => !catMap.has(l.category))
-                    : lorasList.filter((l) => l.category === activeLoraCat);
-                const lGrid = element("div", "waxa-ep-pub-list");
-                for (const lr of shownLoras) {
-                    const row = element("div", "waxa-ep-pub-row");
-                    const left = element("div", "");
+                // Base-model filter bar
+                const baseCounts = new Map();
+                let unbaseCount = 0;
+                for (const l of lorasList) {
+                    const bm = String(l.base_model || "").trim();
+                    if (bm) baseCounts.set(bm, (baseCounts.get(bm) || 0) + 1);
+                    else unbaseCount += 1;
+                }
+                const lBaseBar = element("div", "");
+                lBaseBar.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:14px;";
+                const baseLbl = element("span", "waxa-studio-hint", "底模：");
+                baseLbl.style.marginRight = "2px";
+                lBaseBar.append(baseLbl);
+                const baseTabs = [["all", `全部底模 (${lorasList.length})`]];
+                for (const [bm, cnt] of [...baseCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+                    baseTabs.push([bm, `${bm} (${cnt})`]);
+                }
+                if (unbaseCount > 0) baseTabs.push(["__none__", `未识别 (${unbaseCount})`]);
+                for (const [bid, blbl] of baseTabs) {
+                    const bp = element("button", `waxa-create-pill${activeLoraBase === bid ? " is-accent" : ""}`, blbl);
+                    bp.type = "button";
+                    bp.addEventListener("click", () => {
+                        activeLoraBase = bid;
+                        renderBody();
+                    });
+                    lBaseBar.append(bp);
+                }
+                listHost.append(lCatBar, lBaseBar);
+
+                const shownLoras = lorasList.filter((l) => {
+                    const catOk = activeLoraCat === "all"
+                        ? true
+                        : activeLoraCat === "other"
+                        ? !catMap.has(l.category)
+                        : l.category === activeLoraCat;
+                    const bm = String(l.base_model || "").trim();
+                    const baseOk = activeLoraBase === "all"
+                        ? true
+                        : activeLoraBase === "__none__"
+                        ? !bm
+                        : bm.toLowerCase() === activeLoraBase.toLowerCase();
+                    return catOk && baseOk;
+                });
+
+                if (!shownLoras.length) {
+                    listHost.append(element("div", "waxa-studio-empty-box", "当前分类与底模筛选下暂无匹配的 LoRA。"));
+                    return;
+                }
+
+                const openLoraDetailModal = (lr) => {
+                    const backdrop = element("div", "waxa-studio-modal-back");
+                    const modal = element("div", "waxa-studio-modal");
+                    modal.style.maxWidth = "600px";
+                    const hd = element("div", "waxa-studio-modal-head");
+                    hd.append(element("h3", "", lr.meta?.model_name || lr.name));
+                    const closeX = element("button", "waxa-studio-btn", "×");
+                    closeX.type = "button";
+                    closeX.addEventListener("click", () => backdrop.remove());
+                    hd.append(closeX);
+
+                    const mBody = element("div", "waxa-studio-modal-body");
+                    mBody.style.cssText = "display:flex;flex-direction:column;gap:10px;max-height:70vh;overflow:auto;";
+                    if (lr.cover_url) {
+                        const cov = document.createElement("img");
+                        cov.src = lr.cover_url;
+                        cov.alt = lr.name;
+                        cov.style.cssText = "width:100%;max-height:280px;object-fit:contain;border-radius:8px;background:rgba(0,0,0,0.2);";
+                        mBody.append(cov);
+                    }
                     const catLbl = catMap.get(lr.category) || lr.category || "未分类";
-                    left.append(
-                        element("div", "waxa-studio-proj-title", lr.name),
-                        element("div", "waxa-studio-hint", `${catLbl}${lr.base_model ? ` · 底模 ${lr.base_model}` : ""}${lr.trigger_words ? ` · 触发词：${lr.trigger_words}` : ""}`),
+                    mBody.append(
+                        element("div", "waxa-studio-hint", `分类：${catLbl}${lr.base_model ? ` · 底模：${lr.base_model}` : ""}`),
                     );
-                    const right = element("div", "");
-                    right.append(element("span", "waxa-corner-tag", lr.rel_path || lr.name));
-                    row.append(left, right);
-                    lGrid.append(row);
+                    if (lr.trigger_words) {
+                        const trigRow = element("div", "");
+                        trigRow.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
+                        const trigTxt = element("span", "waxa-studio-hint", `触发词：${lr.trigger_words}`);
+                        const copyTrig = element("button", "waxa-studio-btn is-subtle", "复制触发词");
+                        copyTrig.type = "button";
+                        copyTrig.addEventListener("click", async () => {
+                            try {
+                                await navigator.clipboard.writeText(lr.trigger_words);
+                                flash("已复制触发词", "success");
+                            } catch {
+                                flash("复制失败", "error");
+                            }
+                        });
+                        trigRow.append(trigTxt, copyTrig);
+                        mBody.append(trigRow);
+                    }
+                    if (Array.isArray(lr.meta?.tags) && lr.meta.tags.length) {
+                        const tRow = element("div", "waxa-ep-tag-row");
+                        for (const tg of lr.meta.tags) tRow.append(element("span", "waxa-ep-tag-chip", tg));
+                        mBody.append(tRow);
+                    }
+                    if (lr.meta?.notes) mBody.append(element("div", "waxa-studio-hint", `备注：${lr.meta.notes}`));
+                    if (lr.meta?.description) mBody.append(element("div", "waxa-studio-hint", `说明：${lr.meta.description}`));
+                    const pathEl = element("div", "waxa-studio-hint", `文件：${lr.file_path}`);
+                    pathEl.style.wordBreak = "break-all";
+                    mBody.append(pathEl);
+
+                    const ft = element("div", "waxa-studio-modal-foot");
+                    const okBtn = element("button", "waxa-studio-btn", "关闭");
+                    okBtn.type = "button";
+                    okBtn.addEventListener("click", () => backdrop.remove());
+                    ft.append(okBtn);
+                    modal.append(hd, mBody, ft);
+                    backdrop.append(modal);
+                    backdrop.addEventListener("click", (ev) => {
+                        if (ev.target === backdrop) backdrop.remove();
+                    });
+                    document.body.append(backdrop);
+                };
+
+                const lGrid = element("div", "waxa-studio-proj-grid");
+                for (const lr of shownLoras) {
+                    const card = element("article", "waxa-studio-proj-card");
+                    const cover = element("div", "waxa-studio-proj-cover waxa-corner-host");
+                    if (lr.cover_url) {
+                        const img = document.createElement("img");
+                        img.src = lr.cover_url;
+                        img.alt = lr.name || "";
+                        img.loading = "lazy";
+                        cover.append(img);
+                    } else {
+                        cover.append(element("div", "waxa-studio-proj-placeholder", "LORA"));
+                    }
+
+                    const catShort = (catMap.get(lr.category) || lr.category || "未分类").split(" · ")[0];
+                    const tl = element("div", "waxa-corner-tl");
+                    tl.append(element("span", "waxa-corner-title-text", catShort));
+
+                    const bl = element("div", "waxa-corner-bl");
+                    if (lr.base_model) bl.append(element("span", "waxa-corner-tag is-accent", lr.base_model));
+                    if (lr.trigger_words) bl.append(element("span", "waxa-corner-tag", "触发词"));
+                    if (lr.meta?.notes || lr.meta?.description || (lr.meta?.tags && lr.meta.tags.length)) {
+                        bl.append(element("span", "waxa-corner-tag", "Meta"));
+                    }
+
+                    cover.append(tl, bl);
+                    cover.addEventListener("click", () => openLoraDetailModal(lr));
+
+                    const bottom = element("div", "waxa-ep-card-bottom");
+                    const info = element("div", "waxa-ep-card-info");
+                    const dispName = lr.meta?.model_name || lr.name;
+                    info.append(element("div", "waxa-studio-proj-title", dispName));
+                    const subText = lr.trigger_words || lr.meta?.notes || lr.meta?.description || lr.rel_path || "";
+                    if (subText) {
+                        const descEl = element("div", "waxa-ep-card-desc", subText);
+                        descEl.title = subText;
+                        info.append(descEl);
+                    }
+                    bottom.append(info);
+                    bottom.addEventListener("click", () => openLoraDetailModal(lr));
+
+                    card.append(cover, bottom);
+                    lGrid.append(card);
                 }
                 listHost.append(lGrid);
                 return;

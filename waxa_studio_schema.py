@@ -252,6 +252,8 @@ CREATE TABLE IF NOT EXISTS tools_loras (
     sub_category TEXT NOT NULL DEFAULT '',
     base_model TEXT NOT NULL DEFAULT '',
     trigger_words TEXT NOT NULL DEFAULT '',
+    cover_path TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
     mtime_ns INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
