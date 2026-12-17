@@ -32,6 +32,13 @@ def _make_png_with_prompt(path: str, prompt_obj: dict) -> None:
         fh.write(sig + chunk(b"IHDR", ihdr) + chunk(b"tEXt", text) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
 
 
+def _make_safetensors_with_meta(path: str, meta: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    header = json.dumps({"__metadata__": meta}, ensure_ascii=False).encode("utf-8")
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<Q", len(header)) + header)
+
+
 class StudioToolsPhase1Tests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -108,6 +115,114 @@ class StudioToolsPhase1Tests(unittest.TestCase):
         self.assertTrue(studio_tools.reorder_tools("image_gen", [krea_wf["id"], moss_wf["id"]]))
         reordered = studio_tools.list_tools_workflows(capability="image_gen")
         self.assertEqual([w["id"] for w in reordered], [krea_wf["id"], moss_wf["id"]])
+
+    def test_lora_scan_scope_inheritance_and_base_model_character_recipes(self) -> None:
+        wf_root = os.path.join(self._tmp.name, "Workflows")
+        img_dir = os.path.join(wf_root, "图片生成")
+        os.makedirs(img_dir, exist_ok=True)
+        with open(os.path.join(img_dir, "moss_wf.json"), "w", encoding="utf-8") as fh:
+            json.dump({"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "Moss/v1.safetensors"}}}, fh)
+        with open(os.path.join(img_dir, "krea2_wf.json"), "w", encoding="utf-8") as fh:
+            json.dump({"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "krea2.safetensors"}}}, fh)
+
+        lora_root = os.path.join(self._tmp.name, "loras")
+        _make_safetensors_with_meta(
+            os.path.join(lora_root, "加速", "moss_turbo.safetensors"),
+            {"ss_base_model_version": "Moss"},
+        )
+        _make_safetensors_with_meta(
+            os.path.join(lora_root, "风格", "写实", "film_real.safetensors"),
+            {"ss_base_model_version": "Moss"},
+        )
+        _make_safetensors_with_meta(
+            os.path.join(lora_root, "功能", "动作", "walk_pose.safetensors"),
+            {"ss_base_model_version": "Moss"},
+        )
+        _make_safetensors_with_meta(
+            os.path.join(lora_root, "角色", "Moss", "xiaowu_moss.safetensors"),
+            {"ss_base_model_version": "Moss"},
+        )
+        with open(os.path.join(lora_root, "角色", "Moss", "xiaowu_moss.civitai.info"), "w", encoding="utf-8") as fh:
+            json.dump({"baseModel": "Moss", "trainedWords": ["xiaowu", "hanfu"]}, fh)
+        _make_safetensors_with_meta(
+            os.path.join(lora_root, "角色", "Krea2", "xiaowu_krea2.safetensors"),
+            {"ss_base_model_version": "Krea2"},
+        )
+
+        studio_tools.save_tools_settings({"workflow_root": wf_root, "lora_root": lora_root})
+        studio_tools.scan_workflows_directory()
+        lres = studio_tools.scan_loras_directory()
+        self.assertTrue(lres["ok"])
+        self.assertEqual(lres["scanned"], 5)
+
+        style_loras = studio_tools.list_tools_loras(category="style", sub_category="写实")
+        self.assertEqual(len(style_loras), 1)
+        func_loras = studio_tools.list_tools_loras(category="function", sub_category="动作")
+        self.assertEqual(len(func_loras), 1)
+        moss_chars = studio_tools.list_tools_loras(category="character", base_model="Moss")
+        self.assertEqual(len(moss_chars), 1)
+        self.assertEqual(moss_chars[0]["trigger_words"], "xiaowu, hanfu")
+
+        wfs = studio_tools.list_tools_workflows(capability="image_gen")
+        moss_wf = next(w for w in wfs if w["base_model"] == "Moss")
+        krea2_wf = next(w for w in wfs if w["base_model"] == "Krea2")
+
+        proj = studio_db.create_project({"title": "ToolsResolveTest"})
+        pid = proj["id"]
+        ep_id = proj["episodes"][0]["id"]
+        char_sa = studio_db.create_studio_asset(pid, {"type": "character", "name": "小吴"})
+
+        studio_tools.save_asset_lora_recipe({
+            "studio_asset_id": char_sa["id"],
+            "base_model": "Moss",
+            "loras": [{"lora_id": moss_chars[0]["id"], "name": "xiaowu_moss", "model_weight": 0.85}],
+            "trigger_words": "xiaowu, hanfu",
+        })
+        studio_tools.save_asset_lora_recipe({
+            "studio_asset_id": char_sa["id"],
+            "base_model": "Krea2",
+            "loras": [{"lora_id": "k2", "name": "xiaowu_krea2", "model_weight": 0.9}],
+            "trigger_words": "xiaowu_k2",
+        })
+
+        # Global binds Moss + accel; Project binds style; Episode overrides to Krea2
+        studio_tools.save_scope_binding({
+            "scope_type": "global",
+            "capability": "image_gen",
+            "workflow_id": moss_wf["id"],
+            "accel_loras": [{"name": "moss_turbo", "weight": 1.0}],
+        })
+        studio_tools.save_scope_binding({
+            "scope_type": "project",
+            "scope_id": pid,
+            "capability": "image_gen",
+            "style_loras": [{"name": "film_real", "weight": 0.6}],
+        })
+        # Without episode workflow override: inherits Global (Moss) + Project (style) + Global (accel)
+        res_proj = studio_tools.resolve_effective_tools(
+            "image_gen", project_id=pid, episode_id=ep_id, studio_asset_ids=[char_sa["id"]]
+        )
+        self.assertEqual(res_proj["selected_workflow"]["id"], moss_wf["id"])
+        self.assertEqual(res_proj["workflow_source"], "global")
+        self.assertEqual(res_proj["default_loras"]["accel_source"], "global")
+        self.assertEqual(res_proj["default_loras"]["style_source"], "project")
+        self.assertEqual(len(res_proj["character_recipes"]), 1)
+        self.assertEqual(res_proj["character_recipes"][0]["base_model"], "Moss")
+
+        # Episode overrides workflow to Krea2 -> character recipe switches strictly to Krea2
+        studio_tools.save_scope_binding({
+            "scope_type": "episode",
+            "scope_id": ep_id,
+            "capability": "image_gen",
+            "workflow_id": krea2_wf["id"],
+        })
+        res_ep = studio_tools.resolve_effective_tools(
+            "image_gen", project_id=pid, episode_id=ep_id, studio_asset_ids=[char_sa["id"]]
+        )
+        self.assertEqual(res_ep["selected_workflow"]["id"], krea2_wf["id"])
+        self.assertEqual(res_ep["workflow_source"], "episode")
+        self.assertEqual(len(res_ep["character_recipes"]), 1)
+        self.assertEqual(res_ep["character_recipes"][0]["base_model"], "Krea2")
 
 
 if __name__ == "__main__":

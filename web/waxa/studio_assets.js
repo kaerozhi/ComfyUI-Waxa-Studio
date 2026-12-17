@@ -2,6 +2,7 @@
 
 import { openAssetChoiceModal, openConfirmModal, openPromptModal } from "../studio_dialogs.js";
 import { mediaKindShortCode, mediaThumbUrl } from "./project_utils.js";
+import { openScopeBindingsModal } from "./tools_page.js";
 
 export function createStudioAssets(ctx) {
     const {
@@ -479,6 +480,178 @@ function openStudioAssetDetailModal(proj, item) {
 
     renderVersionState();
     body.append(verBar, previewBox, verActionRow, metaRow, mkF("设定说明", sumIn), mkF("参考提示词 / 特征", promptIn), colBox);
+
+    if (item.type === "character") {
+        const recipeBox = element("div", "waxa-studio-collection-box");
+        const recHead = element("div", "waxa-studio-collection-head");
+        recHead.append(element("span", "", "角色 LoRA 配方（按工作流底模严格匹配）"));
+        const recList = element("div", "");
+        recList.style.cssText = "display:flex;flex-direction:column;gap:8px;margin-top:8px;";
+        recipeBox.append(recHead, recList);
+        body.append(recipeBox);
+
+        void (async () => {
+            try {
+                const [recRes, wfRes, loraRes] = await Promise.all([
+                    call(`/waxa/projects/asset_recipes?studio_asset_id=${encodeURIComponent(item.id)}`),
+                    call("/waxa/tools/list"),
+                    call("/waxa/tools/loras"),
+                ]);
+                const recipes = recRes?.recipes || [];
+                const workflows = wfRes?.workflows || [];
+                const allLoras = loraRes?.loras || [];
+                const baseModels = [...new Set([
+                    ...workflows.map((w) => String(w.base_model || "").trim()).filter(Boolean),
+                    ...allLoras.map((l) => String(l.base_model || "").trim()).filter(Boolean),
+                    ...recipes.map((r) => String(r.base_model || "").trim()).filter(Boolean),
+                ])];
+
+                const renderRecipes = () => {
+                    recList.replaceChildren();
+                    if (!recipes.length) {
+                        recList.append(element("div", "waxa-studio-hint", "暂未配置角色 LoRA 配方。可按工作流底模（如 Moss / Krea2）分别指定角色 LoRA 搭配与触发词。"));
+                    } else {
+                        for (const r of recipes) {
+                            const row = element("div", "waxa-ep-pub-row");
+                            const left = element("div", "");
+                            const lDesc = (r.loras || []).map((l) => `${l.name}(${l.model_weight ?? 1})`).join(" + ") || "未选 LoRA";
+                            left.append(
+                                element("div", "waxa-studio-proj-title", `底模：${r.base_model}`),
+                                element("div", "waxa-studio-hint", `${lDesc}${r.trigger_words ? ` · 触发词：${r.trigger_words}` : ""}`),
+                            );
+                            const delBtn = element("button", "waxa-studio-btn is-danger", "删除");
+                            delBtn.type = "button";
+                            delBtn.addEventListener("click", async () => {
+                                await call("/waxa/projects/asset_recipes", {
+                                    json: { action: "delete", id: r.id },
+                                });
+                                const idx = recipes.findIndex((x) => x.id === r.id);
+                                if (idx >= 0) recipes.splice(idx, 1);
+                                renderRecipes();
+                            });
+                            row.append(left, delBtn);
+                            recList.append(row);
+                        }
+                    }
+
+                    // Inline add/update recipe builder
+                    const builder = element("div", "");
+                    builder.style.cssText = "display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--waxa-prj-line);";
+                    const topRow = element("div", "");
+                    topRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap;";
+                    const bmSel = element("select", "waxa-studio-select");
+                    bmSel.style.width = "auto";
+                    for (const bm of baseModels.length ? baseModels : ["Moss", "Krea2", "Flux", "SDXL"]) {
+                        const opt = element("option", "", `底模：${bm}`);
+                        opt.value = bm;
+                        bmSel.append(opt);
+                    }
+                    const loraSel = element("select", "waxa-studio-select");
+                    loraSel.style.flex = "1";
+                    const wInp = element("input", "waxa-studio-input");
+                    wInp.type = "number";
+                    wInp.step = "0.05";
+                    wInp.value = "0.8";
+                    wInp.style.width = "74px";
+                    const addLoraBtn = element("button", "waxa-studio-btn is-subtle", "＋ 加入配方");
+                    addLoraBtn.type = "button";
+
+                    const pickedLoras = [];
+                    const pickedChips = element("div", "waxa-ep-tag-row");
+                    const trigInp = element("input", "waxa-studio-input");
+                    trigInp.placeholder = "角色触发词（可选，逗号分隔）";
+
+                    const syncFilteredLoras = () => {
+                        loraSel.replaceChildren();
+                        const curBm = (bmSel.value || "").toLowerCase();
+                        const matched = allLoras.filter(
+                            (l) => !curBm || String(l.base_model || "").toLowerCase() === curBm,
+                        );
+                        const ph = element("option", "", matched.length ? `选择 ${bmSel.value} 角色 LoRA…` : `暂无底模为 ${bmSel.value} 的 LoRA`);
+                        ph.value = "";
+                        loraSel.append(ph);
+                        for (const l of matched) {
+                            const opt = element("option", "", `${l.category === "character" ? "[角色] " : ""}${l.name}`);
+                            opt.value = l.id;
+                            loraSel.append(opt);
+                        }
+                    };
+                    const syncChips = () => {
+                        pickedChips.replaceChildren();
+                        pickedLoras.forEach((pl, idx) => {
+                            const ch = element("span", "waxa-ep-tag-chip", `${pl.name} (${pl.model_weight})`);
+                            const x = element("button", "waxa-studio-btn", "×");
+                            x.type = "button";
+                            x.style.cssText = "padding:0 4px;margin-left:4px;border:none;background:transparent;";
+                            x.addEventListener("click", () => {
+                                pickedLoras.splice(idx, 1);
+                                syncChips();
+                            });
+                            ch.append(x);
+                            pickedChips.append(ch);
+                        });
+                    };
+                    bmSel.addEventListener("change", () => {
+                        pickedLoras.length = 0;
+                        syncChips();
+                        syncFilteredLoras();
+                    });
+                    addLoraBtn.addEventListener("click", () => {
+                        const found = allLoras.find((l) => l.id === loraSel.value);
+                        if (!found) return;
+                        pickedLoras.push({
+                            lora_id: found.id,
+                            name: found.name,
+                            rel_path: found.rel_path,
+                            model_weight: Number(wInp.value || 0.8),
+                            clip_weight: Number(wInp.value || 0.8),
+                        });
+                        if (found.trigger_words && !trigInp.value.trim()) {
+                            trigInp.value = found.trigger_words;
+                        }
+                        syncChips();
+                    });
+                    syncFilteredLoras();
+
+                    const saveRecBtn = element("button", "waxa-studio-btn is-accent-outline", "保存配方");
+                    saveRecBtn.type = "button";
+                    saveRecBtn.addEventListener("click", async () => {
+                        if (!pickedLoras.length && !trigInp.value.trim()) {
+                            flash("请先添加至少一个 LoRA 或填写触发词", "info");
+                            return;
+                        }
+                        const res = await call("/waxa/projects/asset_recipes", {
+                            json: {
+                                action: "save",
+                                studio_asset_id: item.id,
+                                base_model: bmSel.value,
+                                loras: pickedLoras,
+                                trigger_words: trigInp.value.trim(),
+                            },
+                        });
+                        const idx = recipes.findIndex((x) => x.base_model.toLowerCase() === bmSel.value.toLowerCase());
+                        if (idx >= 0) recipes[idx] = res.recipe;
+                        else recipes.push(res.recipe);
+                        pickedLoras.length = 0;
+                        trigInp.value = "";
+                        flash(`已保存 ${bmSel.value} 角色 LoRA 配方`, "success");
+                        renderRecipes();
+                    });
+
+                    topRow.append(bmSel, loraSel, wInp, addLoraBtn);
+                    const btmRow = element("div", "");
+                    btmRow.style.cssText = "display:flex;gap:8px;align-items:center;";
+                    trigInp.style.flex = "1";
+                    btmRow.append(trigInp, saveRecBtn);
+                    builder.append(topRow, pickedChips, btmRow);
+                    recList.append(builder);
+                };
+                renderRecipes();
+            } catch {
+                recList.append(element("div", "waxa-studio-hint", "加载角色 LoRA 配方失败"));
+            }
+        })();
+    }
 
     const foot = element("div", "waxa-studio-modal-foot");
     const delBtn = element("button", "waxa-studio-btn is-danger", "删除资产");
@@ -965,7 +1138,19 @@ function paintEpisodesTab(host) {
 
     const multiToggleBtn = element("button", "waxa-studio-btn", "多选");
     multiToggleBtn.type = "button";
-    assetHeadRight.append(multiToggleBtn, addAssetBtn);
+    const projToolsBtn = element("button", "waxa-studio-btn", "工作流与 LoRA");
+    projToolsBtn.type = "button";
+    projToolsBtn.addEventListener("click", () => {
+        void openScopeBindingsModal({
+            scopeType: "project",
+            scopeId: proj.id,
+            title: `${proj.title} · 项目工作流与默认 LoRA`,
+            call,
+            element,
+            flash,
+        });
+    });
+    assetHeadRight.append(projToolsBtn, multiToggleBtn, addAssetBtn);
     assetHead.append(assetHeadRight);
     assetSection.append(assetHead);
 

@@ -2,6 +2,7 @@
 
 import { openConfirmModal } from "../studio_dialogs.js";
 import { mediaThumbUrl, safeExternalHttpUrl } from "./project_utils.js";
+import { openScopeBindingsModal } from "./tools_page.js";
 
 function extractHashTags(text) {
     const out = [];
@@ -293,6 +294,17 @@ function paintEpisodeHome(host) {
             { text: "编辑单集信息", onClick: () => openEditEpisodeModal() },
             { text: "扫描 Cuts 目录", onClick: () => void openScanCutsModal() },
             { text: "设置封面", onClick: () => openEpisodeCoversModal() },
+            {
+                text: "工作流与 LoRA",
+                onClick: () => void openScopeBindingsModal({
+                    scopeType: "episode",
+                    scopeId: ep.id,
+                    title: `${ep.code} · 工作流与默认 LoRA（覆盖项目/全局）`,
+                    call,
+                    element,
+                    flash,
+                }),
+            },
             {
                 text: isArchived ? "恢复启用" : "归档",
                 onClick: async () => {

@@ -1339,6 +1339,90 @@ async def tools_cover_get(request: web.Request) -> web.Response:
     return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 
 
+async def tools_loras_list(request: web.Request) -> web.Response:
+    cat = (request.query.get("category") or "").strip()
+    sub = (request.query.get("sub_category") or "").strip()
+    base = (request.query.get("base_model") or "").strip()
+    t = _tools()
+    items = await asyncio.to_thread(
+        t.list_tools_loras,
+        category=cat,
+        sub_category=sub,
+        base_model=base,
+    )
+    settings = await asyncio.to_thread(t.get_tools_settings)
+    return web.json_response({
+        "ok": True,
+        "loras": items,
+        "categories": t.LORA_CATEGORIES,
+        "lora_root": settings.get("lora_root", ""),
+    })
+
+
+async def tools_loras_scan_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request) or {}
+    lora_root = payload.get("lora_root") if "lora_root" in payload else None
+    res = await asyncio.to_thread(_tools().scan_loras_directory, lora_root)
+    return web.json_response(res, status=200 if res.get("ok") else 400)
+
+
+async def tools_bindings_get(request: web.Request) -> web.Response:
+    st = (request.query.get("scope_type") or "global").strip()
+    sid = (request.query.get("scope_id") or "").strip()
+    bindings = await asyncio.to_thread(_tools().get_scope_bindings, st, sid)
+    return web.json_response({"ok": True, "bindings": bindings})
+
+
+async def tools_bindings_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    try:
+        saved = await asyncio.to_thread(_tools().save_scope_binding, payload)
+    except ValueError as err:
+        return web.json_response({"error": str(err)}, status=400)
+    return web.json_response({"ok": True, "binding": saved})
+
+
+async def tools_resolve_get(request: web.Request) -> web.Response:
+    cap = (request.query.get("capability") or "image_gen").strip()
+    pid = (request.query.get("project_id") or "").strip()
+    epid = (request.query.get("episode_id") or "").strip()
+    raw_sa = (request.query.get("asset_ids") or "").strip()
+    sa_ids = [s.strip() for s in raw_sa.split(",") if s.strip()] if raw_sa else []
+    res = await asyncio.to_thread(
+        _tools().resolve_effective_tools,
+        cap,
+        project_id=pid,
+        episode_id=epid,
+        studio_asset_ids=sa_ids,
+    )
+    return web.json_response(res)
+
+
+async def asset_recipes_get(request: web.Request) -> web.Response:
+    sa_id = (request.query.get("studio_asset_id") or "").strip()
+    if not sa_id:
+        return web.json_response({"error": "studio_asset_id_required"}, status=400)
+    items = await asyncio.to_thread(_tools().list_asset_lora_recipes, sa_id)
+    return web.json_response({"ok": True, "recipes": items})
+
+
+async def asset_recipes_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    action = str(payload.get("action") or "save").lower()
+    if action == "delete":
+        ok = await asyncio.to_thread(_tools().delete_asset_lora_recipe, str(payload.get("id") or ""))
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+    try:
+        item = await asyncio.to_thread(_tools().save_asset_lora_recipe, payload)
+    except ValueError as err:
+        return web.json_response({"error": str(err)}, status=400)
+    return web.json_response({"ok": True, "recipe": item})
+
+
 def register_routes() -> None:
     global _ROUTES_REGISTERED
     if _ROUTES_REGISTERED or os.environ.get("WAXA_DISABLE_ROUTES") == "1":
@@ -1361,6 +1445,13 @@ def register_routes() -> None:
     routes.post("/waxa/tools/reorder")(tools_reorder_post)
     routes.post("/waxa/tools/delete")(tools_delete_post)
     routes.get("/waxa/tools/cover")(tools_cover_get)
+    routes.get("/waxa/tools/loras")(tools_loras_list)
+    routes.post("/waxa/tools/loras/scan")(tools_loras_scan_post)
+    routes.get("/waxa/tools/bindings")(tools_bindings_get)
+    routes.post("/waxa/tools/bindings")(tools_bindings_post)
+    routes.get("/waxa/tools/resolve")(tools_resolve_get)
+    routes.get(f"{ROUTE_PREFIX}/asset_recipes")(asset_recipes_get)
+    routes.post(f"{ROUTE_PREFIX}/asset_recipes")(asset_recipes_post)
     routes.get("/waxa/settings")(projects_page)
     routes.get("/waxa/settings/")(projects_page)
     routes.get(ROUTE_PREFIX)(projects_page)

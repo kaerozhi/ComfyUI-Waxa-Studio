@@ -242,6 +242,41 @@ CREATE TABLE IF NOT EXISTS tools_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS tools_loras (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    file_path TEXT NOT NULL UNIQUE,
+    rel_path TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'other',
+    sub_category TEXT NOT NULL DEFAULT '',
+    base_model TEXT NOT NULL DEFAULT '',
+    trigger_words TEXT NOT NULL DEFAULT '',
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tools_loras_cat ON tools_loras(category, sub_category, base_model);
+CREATE TABLE IF NOT EXISTS tools_bindings (
+    scope_type TEXT NOT NULL,
+    scope_id TEXT NOT NULL DEFAULT '',
+    capability TEXT NOT NULL,
+    workflow_id TEXT NOT NULL DEFAULT '',
+    accel_loras_json TEXT NOT NULL DEFAULT '[]',
+    style_loras_json TEXT NOT NULL DEFAULT '[]',
+    func_loras_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope_type, scope_id, capability)
+);
+CREATE TABLE IF NOT EXISTS studio_asset_lora_recipes (
+    id TEXT PRIMARY KEY,
+    studio_asset_id TEXT NOT NULL REFERENCES studio_assets(id) ON DELETE CASCADE,
+    base_model TEXT NOT NULL,
+    loras_json TEXT NOT NULL DEFAULT '[]',
+    trigger_words TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE (studio_asset_id, base_model)
+);
+CREATE INDEX IF NOT EXISTS idx_asset_lora_recipes_sa ON studio_asset_lora_recipes(studio_asset_id);
 """
 
 

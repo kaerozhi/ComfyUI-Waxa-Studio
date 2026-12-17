@@ -658,3 +658,474 @@ def startup_auto_scan() -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+# ------------------------------------------------------------------ Phase 2: LoRA Scanner, Scope Bindings & Character Recipes
+
+LORA_CATEGORIES: list[dict[str, Any]] = [
+    {"id": "accel", "label": "加速", "subs": []},
+    {"id": "style", "label": "风格", "subs": ["写实", "3DCG", "半写实", "动漫", "艺术"]},
+    {"id": "function", "label": "功能", "subs": ["NSFW", "动作", "身体"]},
+    {"id": "character", "label": "角色", "subs": []},
+]
+
+_LORA_CAT_ALIASES: dict[str, str] = {
+    "加速": "accel",
+    "accel": "accel",
+    "turbo": "accel",
+    "lightning": "accel",
+    "lcm": "accel",
+    "风格": "style",
+    "style": "style",
+    "功能": "function",
+    "function": "function",
+    "func": "function",
+    "角色": "character",
+    "character": "character",
+    "char": "character",
+}
+
+_LORA_SUB_ALIASES: dict[str, tuple[str, str]] = {
+    "写实": ("style", "写实"),
+    "realistic": ("style", "写实"),
+    "3dcg": ("style", "3DCG"),
+    "3d": ("style", "3DCG"),
+    "半写实": ("style", "半写实"),
+    "semi": ("style", "半写实"),
+    "动漫": ("style", "动漫"),
+    "anime": ("style", "动漫"),
+    "艺术": ("style", "艺术"),
+    "art": ("style", "艺术"),
+    "nsfw": ("function", "NSFW"),
+    "动作": ("function", "动作"),
+    "action": ("function", "动作"),
+    "pose": ("function", "动作"),
+    "身体": ("function", "身体"),
+    "body": ("function", "身体"),
+}
+
+
+def _read_safetensors_meta(file_path: str) -> dict[str, Any]:
+    """Read only the JSON header of a ``.safetensors`` file without loading tensor data."""
+    if os.path.splitext(file_path)[1].lower() != ".safetensors":
+        return {}
+    try:
+        with open(file_path, "rb") as fh:
+            hdr_len = struct.unpack("<Q", fh.read(8))[0]
+            if hdr_len <= 0 or hdr_len > 8 * 1024 * 1024:
+                return {}
+            raw = fh.read(hdr_len)
+        obj = json.loads(raw.decode("utf-8", "ignore"))
+        meta = obj.get("__metadata__") if isinstance(obj, dict) else None
+        return meta if isinstance(meta, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _read_sidecar_lora_info(file_path: str) -> tuple[str, str]:
+    """Check sibling ``.civitai.info`` or ``.json`` for baseModel and trainedWords."""
+    stem = os.path.splitext(file_path)[0]
+    for suffix in (".civitai.info", ".json"):
+        cand = stem + suffix
+        if not os.path.isfile(cand):
+            continue
+        try:
+            with open(cand, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                continue
+            base = str(data.get("baseModel") or data.get("base_model") or "").strip()
+            words = data.get("trainedWords") or data.get("trigger_words") or []
+            if isinstance(words, list):
+                trig = ", ".join(str(w).strip() for w in words if str(w).strip())
+            else:
+                trig = str(words or "").strip()
+            return infer_base_model(base) or base, trig
+        except Exception:  # noqa: BLE001
+            continue
+    return "", ""
+
+
+def _classify_lora_relpath(rel_path: str) -> tuple[str, str]:
+    parts = [p.strip() for p in re.split(r"[\\/]+", rel_path) if p.strip()]
+    cat = "other"
+    sub = ""
+    for seg in parts[:-1]:
+        low = seg.lower()
+        if seg in _LORA_SUB_ALIASES:
+            cat, sub = _LORA_SUB_ALIASES[seg]
+            continue
+        if low in _LORA_SUB_ALIASES:
+            cat, sub = _LORA_SUB_ALIASES[low]
+            continue
+        if seg in _LORA_CAT_ALIASES:
+            cat = _LORA_CAT_ALIASES[seg]
+        elif low in _LORA_CAT_ALIASES:
+            cat = _LORA_CAT_ALIASES[low]
+    return cat, sub
+
+
+def _default_lora_root() -> str:
+    try:
+        import folder_paths  # type: ignore
+
+        paths = folder_paths.get_folder_paths("loras")
+        if paths and os.path.isdir(paths[0]):
+            return os.path.abspath(paths[0])
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def scan_loras_directory(lora_root: str | None = None) -> dict[str, Any]:
+    """Scan ``models/loras`` into ``tools_loras`` with category, sub_category, base_model & trigger words."""
+    cfg = get_tools_settings()
+    target_root = str(lora_root if lora_root is not None else cfg.get("lora_root") or "").strip()
+    if not target_root:
+        target_root = _default_lora_root()
+    if not target_root or not os.path.isdir(target_root):
+        return {
+            "ok": False,
+            "error": "lora_root_missing",
+            "lora_root": target_root,
+            "scanned": 0,
+            "added": 0,
+            "updated": 0,
+            "removed": 0,
+        }
+
+    abs_root = os.path.abspath(target_root)
+    found: dict[str, dict[str, Any]] = {}
+    for rdir, _dirs, files in os.walk(abs_root):
+        for fname in sorted(files):
+            if os.path.splitext(fname)[1].lower() not in (".safetensors", ".ckpt", ".pt"):
+                continue
+            full = os.path.abspath(os.path.join(rdir, fname))
+            rel = os.path.relpath(full, abs_root).replace("\\", "/")
+            cat, sub = _classify_lora_relpath(rel)
+            try:
+                mtime_ns = os.stat(full).st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            found[os.path.normcase(full)] = {
+                "name": os.path.splitext(fname)[0].strip()[:120],
+                "file_path": full,
+                "rel_path": rel,
+                "category": cat,
+                "sub_category": sub,
+                "mtime_ns": mtime_ns,
+            }
+
+    now = _db()._now()
+    added = 0
+    updated = 0
+    removed = 0
+    with _db().connect() as conn:
+        existing_by_path = {
+            os.path.normcase(os.path.abspath(str(r["file_path"]))): dict(r)
+            for r in conn.execute("SELECT * FROM tools_loras").fetchall()
+            if r["file_path"]
+        }
+        for norm_key, item in found.items():
+            ex = existing_by_path.get(norm_key)
+            if ex is not None and int(ex.get("mtime_ns") or 0) == item["mtime_ns"] and ex.get("category") == item["category"] and ex.get("sub_category") == item["sub_category"]:
+                continue
+            side_base, trig = _read_sidecar_lora_info(item["file_path"])
+            meta = _read_safetensors_meta(item["file_path"])
+            meta_base = infer_base_model(
+                str(meta.get("ss_base_model_version") or meta.get("modelspec.architecture") or "")
+            )
+            base_model = side_base or meta_base or infer_base_model(item["rel_path"])
+            if ex is None:
+                lid = "lora_" + hashlib.sha1(norm_key.encode("utf-8")).hexdigest()[:12]
+                conn.execute(
+                    """INSERT INTO tools_loras
+                       (id, name, file_path, rel_path, category, sub_category, base_model, trigger_words, mtime_ns, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        lid,
+                        item["name"],
+                        item["file_path"],
+                        item["rel_path"],
+                        item["category"],
+                        item["sub_category"],
+                        base_model,
+                        trig,
+                        item["mtime_ns"],
+                        now,
+                    ),
+                )
+                added += 1
+            else:
+                conn.execute(
+                    """UPDATE tools_loras
+                       SET name = ?, rel_path = ?, category = ?, sub_category = ?,
+                           base_model = ?, trigger_words = ?, mtime_ns = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (
+                        item["name"],
+                        item["rel_path"],
+                        item["category"],
+                        item["sub_category"],
+                        base_model or str(ex.get("base_model") or ""),
+                        trig or str(ex.get("trigger_words") or ""),
+                        item["mtime_ns"],
+                        now,
+                        ex["id"],
+                    ),
+                )
+                updated += 1
+        for norm_key, ex in existing_by_path.items():
+            if norm_key not in found and not os.path.isfile(str(ex["file_path"])):
+                conn.execute("DELETE FROM tools_loras WHERE id = ?", (ex["id"],))
+                removed += 1
+
+    return {
+        "ok": True,
+        "lora_root": abs_root,
+        "scanned": len(found),
+        "added": added,
+        "updated": updated,
+        "removed": removed,
+    }
+
+
+def list_tools_loras(
+    *,
+    category: str = "",
+    sub_category: str = "",
+    base_model: str = "",
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if category and category != "all":
+        clauses.append("category = ?")
+        params.append(str(category).strip())
+    if sub_category and sub_category != "all":
+        clauses.append("sub_category = ?")
+        params.append(str(sub_category).strip())
+    if base_model and base_model != "all":
+        clauses.append("LOWER(base_model) = LOWER(?)")
+        params.append(str(base_model).strip())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _db().connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM tools_loras {where} ORDER BY category ASC, sub_category ASC, name ASC",
+            params,
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _json_arr(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    try:
+        val = json.loads(raw or "[]")
+        return val if isinstance(val, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def get_scope_bindings(scope_type: str, scope_id: str = "") -> dict[str, dict[str, Any]]:
+    st = str(scope_type or "global").strip().lower()
+    sid = "" if st == "global" else str(scope_id or "").strip()
+    out: dict[str, dict[str, Any]] = {}
+    with _db().connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM tools_bindings WHERE scope_type = ? AND scope_id = ?",
+            (st, sid),
+        ).fetchall()
+    for r in rows:
+        d = dict(r)
+        out[str(d["capability"])] = {
+            "scope_type": st,
+            "scope_id": sid,
+            "capability": str(d["capability"]),
+            "workflow_id": str(d.get("workflow_id") or ""),
+            "accel_loras": _json_arr(d.get("accel_loras_json")),
+            "style_loras": _json_arr(d.get("style_loras_json")),
+            "func_loras": _json_arr(d.get("func_loras_json")),
+            "updated_at": str(d.get("updated_at") or ""),
+        }
+    return out
+
+
+def save_scope_binding(payload: dict[str, Any]) -> dict[str, Any]:
+    st = str(payload.get("scope_type") or "global").strip().lower()
+    if st not in ("global", "project", "episode"):
+        raise ValueError("invalid_scope_type")
+    sid = "" if st == "global" else str(payload.get("scope_id") or "").strip()
+    if st != "global" and not sid:
+        raise ValueError("scope_id_required")
+    cap = normalize_capability(str(payload.get("capability") or "image_gen"))
+    wf_id = str(payload.get("workflow_id") or "").strip()
+    accel = _json_arr(payload.get("accel_loras"))
+    style = _json_arr(payload.get("style_loras"))
+    func = _json_arr(payload.get("func_loras"))
+    now = _db()._now()
+    with _db().connect() as conn:
+        conn.execute(
+            """INSERT INTO tools_bindings
+               (scope_type, scope_id, capability, workflow_id, accel_loras_json, style_loras_json, func_loras_json, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(scope_type, scope_id, capability) DO UPDATE SET
+                   workflow_id = excluded.workflow_id,
+                   accel_loras_json = excluded.accel_loras_json,
+                   style_loras_json = excluded.style_loras_json,
+                   func_loras_json = excluded.func_loras_json,
+                   updated_at = excluded.updated_at""",
+            (
+                st,
+                sid,
+                cap,
+                wf_id,
+                json.dumps(accel, ensure_ascii=False),
+                json.dumps(style, ensure_ascii=False),
+                json.dumps(func, ensure_ascii=False),
+                now,
+            ),
+        )
+    return get_scope_bindings(st, sid).get(cap, {})
+
+
+def list_asset_lora_recipes(studio_asset_id: str) -> list[dict[str, Any]]:
+    aid = str(studio_asset_id or "").strip()
+    if not aid:
+        return []
+    with _db().connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM studio_asset_lora_recipes WHERE studio_asset_id = ? ORDER BY base_model ASC",
+            (aid,),
+        ).fetchall()
+    return [
+        {
+            "id": str(r["id"]),
+            "studio_asset_id": str(r["studio_asset_id"]),
+            "base_model": str(r["base_model"]),
+            "loras": _json_arr(r["loras_json"]),
+            "trigger_words": str(r["trigger_words"] or ""),
+            "notes": str(r["notes"] or ""),
+            "updated_at": str(r["updated_at"] or ""),
+        }
+        for r in rows
+    ]
+
+
+def save_asset_lora_recipe(payload: dict[str, Any]) -> dict[str, Any]:
+    sa_id = str(payload.get("studio_asset_id") or "").strip()
+    base_model = str(payload.get("base_model") or "").strip()
+    if not sa_id or not base_model:
+        raise ValueError("studio_asset_id_and_base_model_required")
+    loras = _json_arr(payload.get("loras"))
+    trig = str(payload.get("trigger_words") or "").strip()[:500]
+    notes = str(payload.get("notes") or "").strip()[:500]
+    now = _db()._now()
+    rid = _db()._new_id("lrec")
+    with _db().connect() as conn:
+        conn.execute(
+            """INSERT INTO studio_asset_lora_recipes
+               (id, studio_asset_id, base_model, loras_json, trigger_words, notes, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(studio_asset_id, base_model) DO UPDATE SET
+                   loras_json = excluded.loras_json,
+                   trigger_words = excluded.trigger_words,
+                   notes = excluded.notes,
+                   updated_at = excluded.updated_at""",
+            (rid, sa_id, base_model, json.dumps(loras, ensure_ascii=False), trig, notes, now),
+        )
+        row = conn.execute(
+            "SELECT * FROM studio_asset_lora_recipes WHERE studio_asset_id = ? AND base_model = ?",
+            (sa_id, base_model),
+        ).fetchone()
+    return {
+        "id": str(row["id"]),
+        "studio_asset_id": str(row["studio_asset_id"]),
+        "base_model": str(row["base_model"]),
+        "loras": _json_arr(row["loras_json"]),
+        "trigger_words": str(row["trigger_words"] or ""),
+        "notes": str(row["notes"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def delete_asset_lora_recipe(recipe_id: str) -> bool:
+    rid = str(recipe_id or "").strip()
+    if not rid:
+        return False
+    with _db().connect() as conn:
+        cur = conn.execute("DELETE FROM studio_asset_lora_recipes WHERE id = ?", (rid,))
+        return cur.rowcount > 0
+
+
+def resolve_effective_tools(
+    capability: str,
+    *,
+    project_id: str = "",
+    episode_id: str = "",
+    studio_asset_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Resolve effective workflow, priority fallback list, LoRAs (Episode > Project > Global), and base-model-matched character recipes."""
+    cap = normalize_capability(capability)
+    candidates = list_tools_workflows(capability=cap, include_disabled=False)
+    by_id = {w["id"]: w for w in candidates}
+
+    global_b = get_scope_bindings("global", "").get(cap, {})
+    proj_b = get_scope_bindings("project", project_id).get(cap, {}) if project_id else {}
+    ep_b = get_scope_bindings("episode", episode_id).get(cap, {}) if episode_id else {}
+
+    # Workflow inheritance: Episode > Project > Global > highest-priority enabled workflow
+    chosen_wf_id = ""
+    wf_source = "priority_default"
+    for src_name, b in (("episode", ep_b), ("project", proj_b), ("global", global_b)):
+        wid = str(b.get("workflow_id") or "").strip()
+        if wid and wid in by_id:
+            chosen_wf_id = wid
+            wf_source = src_name
+            break
+    if not chosen_wf_id and candidates:
+        chosen_wf_id = candidates[0]["id"]
+
+    selected_wf = by_id.get(chosen_wf_id)
+    ordered_candidates = (
+        [selected_wf, *[w for w in candidates if w["id"] != chosen_wf_id]]
+        if selected_wf
+        else candidates
+    )
+
+    def _inherit_list(field: str) -> tuple[list[Any], str]:
+        for src_name, b in (("episode", ep_b), ("project", proj_b), ("global", global_b)):
+            val = b.get(field)
+            if isinstance(val, list) and len(val) > 0:
+                return val, src_name
+        return [], "none"
+
+    accel_loras, accel_src = _inherit_list("accel_loras")
+    style_loras, style_src = _inherit_list("style_loras")
+    func_loras, func_src = _inherit_list("func_loras")
+
+    base_model = str((selected_wf or {}).get("base_model") or "").strip()
+    character_recipes: list[dict[str, Any]] = []
+    if studio_asset_ids and base_model:
+        for sa_id in dict.fromkeys(str(i).strip() for i in studio_asset_ids if str(i).strip()):
+            for rec in list_asset_lora_recipes(sa_id):
+                if rec["base_model"].strip().lower() == base_model.lower():
+                    character_recipes.append(rec)
+
+    return {
+        "ok": True,
+        "capability": cap,
+        "project_id": project_id,
+        "episode_id": episode_id,
+        "selected_workflow": selected_wf,
+        "workflow_source": wf_source,
+        "priority_candidates": ordered_candidates,
+        "default_loras": {
+            "accel": accel_loras,
+            "accel_source": accel_src,
+            "style": style_loras,
+            "style_source": style_src,
+            "function": func_loras,
+            "function_source": func_src,
+        },
+        "character_recipes": character_recipes,
+    }

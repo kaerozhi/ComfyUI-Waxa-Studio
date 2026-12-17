@@ -61,6 +61,14 @@ export function createToolsPage(ctx) {
             element("label", "", "工作流根目录（子目录：图片生成 / 图片编辑 / 视频生成 / 视频编辑 / 音频生成）"),
             rootInp,
         );
+        const loraInp = element("input", "waxa-studio-input");
+        loraInp.placeholder = "例如：D:\\AI\\models\\loras（留空则自动读取 ComfyUI loras 目录）";
+        loraInp.value = settings?.lora_root || "";
+        const fLora = element("div", "waxa-studio-field");
+        fLora.append(
+            element("label", "", "LoRA 根目录（推荐分类：加速 / 风格/<子分类> / 功能/<子分类> / 角色）"),
+            loraInp,
+        );
 
         const autoCb = document.createElement("input");
         autoCb.type = "checkbox";
@@ -73,7 +81,7 @@ export function createToolsPage(ctx) {
             "waxa-studio-hint",
             `支持 .json 与内含工作流的 .png 图片。${settings?.last_scan_at ? `上次扫描：${settings.last_scan_at}` : ""}`,
         );
-        body.append(fRoot, autoLbl, hint);
+        body.append(fRoot, fLora, autoLbl, hint);
 
         const ft = element("div", "waxa-studio-modal-foot");
         const cancelBtn = element("button", "waxa-studio-btn", "取消");
@@ -87,17 +95,21 @@ export function createToolsPage(ctx) {
                 await call("/waxa/tools/settings", {
                     json: {
                         workflow_root: rootInp.value.trim(),
+                        lora_root: loraInp.value.trim(),
                         auto_scan_on_start: autoCb.checked,
                     },
                 });
-                const scan = await call("/waxa/tools/scan", {
-                    json: { workflow_root: rootInp.value.trim() },
-                });
+                let msg = "设置已保存";
+                if (rootInp.value.trim()) {
+                    const scan = await call("/waxa/tools/scan", { json: { workflow_root: rootInp.value.trim() } });
+                    msg = `工作流 ${scan.scanned || 0} 个`;
+                }
+                if (loraInp.value.trim()) {
+                    const lscan = await call("/waxa/tools/loras/scan", { json: { lora_root: loraInp.value.trim() } });
+                    msg += `，LoRA ${lscan.scanned || 0} 个`;
+                }
                 backdrop.remove();
-                flash(
-                    `扫描完成：共 ${scan.scanned || 0} 个，新增 ${scan.added || 0}，更新 ${scan.updated || 0}`,
-                    "success",
-                );
+                flash(`扫描完成：${msg}`, "success");
                 await onDone();
             } finally {
                 saveBtn.disabled = false;
@@ -258,8 +270,14 @@ export function createToolsPage(ctx) {
         const scroller = element("div", "waxa-studio-home-scroll");
         const wrap = element("div", "waxa-studio-home-container");
 
+        let cachedLoras = null;
         const refreshData = async () => {
-            cachedData = await call("/waxa/tools/list");
+            const [wfRes, loraRes] = await Promise.all([
+                call("/waxa/tools/list"),
+                call("/waxa/tools/loras"),
+            ]);
+            cachedData = wfRes;
+            cachedLoras = loraRes;
             renderBody();
         };
 
@@ -292,7 +310,30 @@ export function createToolsPage(ctx) {
                     },
                 },
                 {
-                    text: "设置工作流目录",
+                    text: "立即扫描 LoRA",
+                    onClick: async () => {
+                        try {
+                            const res = await call("/waxa/tools/loras/scan", { json: {} });
+                            flash(`LoRA 扫描完成：共 ${res.scanned || 0} 个，新增 ${res.added || 0}`, "success");
+                            await refreshData();
+                        } catch {
+                            openWorkflowDirModal(settings, refreshData);
+                        }
+                    },
+                },
+                {
+                    text: "全局默认工作流与 LoRA",
+                    onClick: () => void openScopeBindingsModal({
+                        scopeType: "global",
+                        scopeId: "",
+                        title: "全局默认工作流与 LoRA",
+                        call,
+                        element,
+                        flash,
+                    }),
+                },
+                {
+                    text: "设置工作流 / LoRA 目录",
                     onClick: () => openWorkflowDirModal(settings, refreshData),
                 },
             ]);
@@ -344,6 +385,8 @@ export function createToolsPage(ctx) {
                 const cnt = workflows.filter((w) => w.capability === c.id).length;
                 tabs.push([c.id, `${c.label} (${cnt})`]);
             }
+            const lorasList = cachedLoras?.loras || [];
+            tabs.push(["loras", `LoRA 库 (${lorasList.length})`]);
             for (const [key, lbl] of tabs) {
                 const pill = element("button", `waxa-create-pill${activeCap === key ? " is-accent" : ""}`, lbl);
                 pill.type = "button";
@@ -352,6 +395,32 @@ export function createToolsPage(ctx) {
                     renderBody();
                 });
                 filterBar.append(pill);
+            }
+
+            if (activeCap === "loras") {
+                if (!lorasList.length) {
+                    listHost.append(element("div", "waxa-studio-empty-box", "暂无 LoRA 记录，请点击右上角「⋯ → 设置工作流 / LoRA 目录」或「立即扫描 LoRA」。"));
+                    return;
+                }
+                const loraCats = cachedLoras?.categories || [];
+                const catMap = new Map(loraCats.map((c) => [c.id, c.label]));
+                const lGrid = element("div", "waxa-ep-pub-list");
+                for (const lr of lorasList) {
+                    const row = element("div", "waxa-ep-pub-row");
+                    const left = element("div", "");
+                    const catLbl = catMap.get(lr.category) || lr.category || "未分类";
+                    const subLbl = lr.sub_category ? ` / ${lr.sub_category}` : "";
+                    left.append(
+                        element("div", "waxa-studio-proj-title", lr.name),
+                        element("div", "waxa-studio-hint", `${catLbl}${subLbl}${lr.base_model ? ` · 底模 ${lr.base_model}` : ""}${lr.trigger_words ? ` · 触发词：${lr.trigger_words}` : ""}`),
+                    );
+                    const right = element("div", "");
+                    right.append(element("span", "waxa-corner-tag", lr.rel_path || lr.name));
+                    row.append(left, right);
+                    lGrid.append(row);
+                }
+                listHost.append(lGrid);
+                return;
             }
 
             const shown = activeCap === "all"
@@ -498,4 +567,165 @@ export function createToolsPage(ctx) {
     }
 
     return { paintToolsPage };
+}
+
+
+export async function openScopeBindingsModal({ scopeType, scopeId = "", title = "工作流与默认 LoRA", call, element, flash }) {
+    const backdrop = element("div", "waxa-studio-modal-back");
+    const modal = element("div", "waxa-studio-modal");
+    modal.style.maxWidth = "680px";
+    const hd = element("div", "waxa-studio-modal-head");
+    hd.append(element("h3", "", title));
+    const closeX = element("button", "waxa-studio-btn", "×");
+    closeX.type = "button";
+    closeX.addEventListener("click", () => backdrop.remove());
+    hd.append(closeX);
+
+    const body = element("div", "waxa-studio-modal-body");
+    body.style.cssText = "display:flex;flex-direction:column;gap:12px;max-height:68vh;overflow:auto;";
+    body.append(element("div", "waxa-studio-hint", "加载中…"));
+
+    const ft = element("div", "waxa-studio-modal-foot");
+    const closeBtn = element("button", "waxa-studio-btn", "关闭");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", () => backdrop.remove());
+    ft.append(closeBtn);
+    modal.append(hd, body, ft);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) backdrop.remove();
+    });
+    document.body.append(backdrop);
+
+    const [toolsRes, lorasRes, bindRes] = await Promise.all([
+        call("/waxa/tools/list"),
+        call("/waxa/tools/loras"),
+        call(`/waxa/tools/bindings?scope_type=${encodeURIComponent(scopeType)}&scope_id=${encodeURIComponent(scopeId)}`),
+    ]);
+    const caps = toolsRes?.capabilities || [];
+    const workflows = toolsRes?.workflows || [];
+    const loras = lorasRes?.loras || [];
+    const bindings = bindRes?.bindings || {};
+
+    let curCap = caps[0]?.id || "image_gen";
+    const renderCap = () => {
+        body.replaceChildren();
+        const capTabs = element("div", "waxa-studio-filter-bar");
+        for (const c of caps) {
+            const p = element("button", `waxa-create-pill${curCap === c.id ? " is-accent" : ""}`, c.label);
+            p.type = "button";
+            p.addEventListener("click", () => {
+                curCap = c.id;
+                renderCap();
+            });
+            capTabs.append(p);
+        }
+        body.append(capTabs);
+
+        const curB = bindings[curCap] || {};
+        const capWfs = workflows.filter((w) => w.capability === curCap && w.enabled);
+
+        const wfSel = element("select", "waxa-studio-select");
+        const inhOpt = element("option", "", scopeType === "global" ? "按优先级自动选择（默认）" : "继承上一级配置（默认）");
+        inhOpt.value = "";
+        wfSel.append(inhOpt);
+        for (const w of capWfs) {
+            const opt = element("option", "", `${w.name}${w.base_model ? ` [${w.base_model}]` : ""}`);
+            opt.value = w.id;
+            wfSel.append(opt);
+        }
+        wfSel.value = curB.workflow_id || "";
+        const fWf = element("div", "waxa-studio-field");
+        fWf.append(element("label", "", "指定工作流 / 接口（优先级：单集 > 项目 > 全局）"), wfSel);
+        body.append(fWf);
+
+        const buildLoraPicker = (labelText, catId, initialList) => {
+            const box = element("div", "waxa-studio-field");
+            box.append(element("label", "", labelText));
+            const selected = Array.isArray(initialList) ? [...initialList] : [];
+            const chips = element("div", "waxa-ep-tag-row");
+            const renderChips = () => {
+                chips.replaceChildren();
+                for (let idx = 0; idx < selected.length; idx++) {
+                    const item = selected[idx];
+                    const chip = element("span", "waxa-ep-tag-chip", `${item.name} (${item.weight ?? 1.0})`);
+                    const rm = element("button", "waxa-studio-btn", "×");
+                    rm.type = "button";
+                    rm.style.cssText = "padding:0 4px;margin-left:4px;border:none;background:transparent;";
+                    rm.addEventListener("click", () => {
+                        selected.splice(idx, 1);
+                        renderChips();
+                    });
+                    chip.append(rm);
+                    chips.append(chip);
+                }
+            };
+            renderChips();
+
+            const addRow = element("div", "");
+            addRow.style.cssText = "display:flex;gap:8px;align-items:center;margin-top:6px;";
+            const sel = element("select", "waxa-studio-select");
+            sel.style.flex = "1";
+            const catLoras = loras.filter((l) => l.category === catId);
+            const ph = element("option", "", catLoras.length ? "选择 LoRA 添加…" : "暂无该分类 LoRA（请先在 Tools 扫描 LoRA 目录）");
+            ph.value = "";
+            sel.append(ph);
+            for (const l of catLoras) {
+                const sub = l.sub_category ? `[${l.sub_category}] ` : "";
+                const bm = l.base_model ? ` (${l.base_model})` : "";
+                const opt = element("option", "", `${sub}${l.name}${bm}`);
+                opt.value = l.id;
+                sel.append(opt);
+            }
+            const wInp = element("input", "waxa-studio-input");
+            wInp.type = "number";
+            wInp.step = "0.1";
+            wInp.value = "1.0";
+            wInp.style.width = "76px";
+            const addBtn = element("button", "waxa-studio-btn is-subtle", "添加");
+            addBtn.type = "button";
+            addBtn.addEventListener("click", () => {
+                const found = catLoras.find((l) => l.id === sel.value);
+                if (!found) return;
+                selected.push({
+                    lora_id: found.id,
+                    name: found.name,
+                    rel_path: found.rel_path,
+                    base_model: found.base_model,
+                    sub_category: found.sub_category,
+                    weight: Number(wInp.value || 1.0),
+                });
+                renderChips();
+            });
+            addRow.append(sel, wInp, addBtn);
+            box.append(chips, addRow);
+            return { box, getValue: () => selected };
+        };
+
+        const accelPicker = buildLoraPicker("默认加速 LoRA", "accel", curB.accel_loras);
+        const stylePicker = buildLoraPicker("默认风格 LoRA（写实 / 3DCG / 半写实 / 动漫 / 艺术）", "style", curB.style_loras);
+        const funcPicker = buildLoraPicker("默认功能 LoRA（NSFW / 动作 / 身体）", "function", curB.func_loras);
+        body.append(accelPicker.box, stylePicker.box, funcPicker.box);
+
+        const saveCapBtn = element("button", "waxa-studio-btn is-primary", `保存「${caps.find((c) => c.id === curCap)?.label || curCap}」配置`);
+        saveCapBtn.type = "button";
+        saveCapBtn.style.alignSelf = "flex-end";
+        saveCapBtn.addEventListener("click", async () => {
+            const res = await call("/waxa/tools/bindings", {
+                json: {
+                    scope_type: scopeType,
+                    scope_id: scopeId,
+                    capability: curCap,
+                    workflow_id: wfSel.value,
+                    accel_loras: accelPicker.getValue(),
+                    style_loras: stylePicker.getValue(),
+                    func_loras: funcPicker.getValue(),
+                },
+            });
+            bindings[curCap] = res.binding;
+            flash("已保存工作流与 LoRA 配置", "success");
+        });
+        body.append(saveCapBtn);
+    };
+    renderCap();
 }

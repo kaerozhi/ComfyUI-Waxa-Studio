@@ -45,3 +45,11 @@ If files were generated or moved manually under `Output/Projects/<Project>/<Epis
 ### 6. Audio Cues & Publishing
 - `POST /waxa/projects/audio_cues` — attach BGM / SFX / dialogue cues at `episode`, `act`, `scene`, or `shot` scope.
 - `POST /waxa/projects/episodes` — update episode cover crops (`3:4`, `16:9`, `4:3`, `9:16`), synopsis, tags, and finalized cut (`record_cut`).
+
+### 7. Tools Registry, Workflow Priority & LoRA Resolution (`/waxa/tools/*`)
+Before generating images, videos, or audio for a project/episode, always query Waxa Studio's Tools registry instead of hardcoding workflows or LoRAs:
+- `GET /waxa/tools/resolve?capability=<image_gen|image_edit|video_gen|video_edit|audio_gen>&project_id=<id>&episode_id=<id>&asset_ids=<sa_1,sa_2>`
+  - Resolves the effective workflow/remote API following **`episode > project > global > priority`** inheritance.
+  - Returns `selected_workflow` (with `file_path`, `file_format`, `base_model`, `slots`, or remote API `endpoint_url`/`api_model`), `priority_candidates` (ordered fallback list), `default_loras` (`accel`, `style`, `function`), and `character_recipes` strictly filtered to match `selected_workflow.base_model` (including `trigger_words` and weights).
+- `GET /waxa/tools/list?capability=...` — list all scanned workflows and remote APIs in priority order.
+- `GET /waxa/tools/loras?category=<accel|style|function|character>&base_model=...` — inspect available categorized LoRAs.
