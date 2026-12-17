@@ -88,7 +88,18 @@ def create_standalone_app() -> web.Application:
         path = str(info.get("path") or "")
         if not path or not os.path.isfile(path):
             return web.json_response({"error": "not_found"}, status=404)
-        return web.FileResponse(path)
+        try:
+            target = Path(path).resolve()
+            allowed_roots = [
+                Path(r).resolve()
+                for r in (waxa_common.output_dir(), waxa_common.input_dir(), os.environ.get("WAXA_TEMP_DIR") or "")
+                if r
+            ]
+            if allowed_roots and not any(target.is_relative_to(root) for root in allowed_roots):
+                return web.json_response({"error": "forbidden"}, status=403)
+        except Exception:  # noqa: BLE001
+            return web.json_response({"error": "forbidden"}, status=403)
+        return web.FileResponse(target)
 
     async def standalone_assets_list(request: web.Request) -> web.Response:
         kind = (request.query.get("kind") or "all").strip()

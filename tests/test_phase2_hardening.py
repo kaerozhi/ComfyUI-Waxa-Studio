@@ -67,8 +67,8 @@ class _IsolationMixin:
         self.user_dir = os.path.join(base, "user")
         os.makedirs(self.out_dir, exist_ok=True)
         os.makedirs(self.user_dir, exist_ok=True)
-        for key in ("WAXA_ASSETS_DB", "WAXA_OPERATION_LOG"):
-            os.environ.pop(key, None)
+        os.environ.pop("WAXA_OPERATION_LOG", None)
+        os.environ["WAXA_ASSETS_DB"] = os.path.join(self.user_dir, "missing_assets.db")
         os.environ["WAXA_STUDIO_DB"] = os.path.join(base, "waxa_studio.db")
         os.environ["WAXA_OUTPUT_DIR"] = self.out_dir
         os.environ["WAXA_USER_DIR"] = self.user_dir
