@@ -515,8 +515,8 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
 /* Dedicated /waxa/settings page layout */
 .waxa-settings-page {
     width: 100%;
-    max-width: 880px;
-    margin: 0;
+    max-width: 1120px;
+    margin: 0 auto;
     padding: 0 28px 60px;
     box-sizing: border-box;
     display: flex;
