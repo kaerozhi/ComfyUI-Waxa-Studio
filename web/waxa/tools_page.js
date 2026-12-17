@@ -776,7 +776,7 @@ export async function openScopeBindingsModal({ scopeType, scopeId = "", title = 
 
         const accelPicker = buildLoraPicker("默认加速 LoRA (Turbo)", ["turbo"], curB.accel_loras);
         const stylePicker = buildLoraPicker("默认风格 LoRA (Realistic / Semi-Realistic / Art)", ["realistic", "semi_realistic", "art"], curB.style_loras);
-        const funcPicker = buildLoraPicker("默认功能 LoRA (Action / Body / Edit / NSFW)", ["action", "body", "edit", "nsfw"], curB.func_loras);
+        const funcPicker = buildLoraPicker("默认功能 LoRA (Action / Edit / NSFW)", ["action", "edit", "nsfw"], curB.func_loras);
         body.append(accelPicker.box, stylePicker.box, funcPicker.box);
 
         const saveCapBtn = element("button", "waxa-studio-btn is-primary", `保存「${caps.find((c) => c.id === curCap)?.label || curCap}」配置`);
