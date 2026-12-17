@@ -3108,9 +3108,14 @@ STANDALONE_PAGE = """<!doctype html>
 <meta name="waxa-version" content="__WAXA_VERSION__">
 <title>Waxa 管理器</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235b9dff' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='1.5' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3C/svg%3E">
+<script>
+(function(){try{var m=localStorage.getItem("waxa_theme_mode")||"dark";if(m==="system"){m=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-waxa-theme",m==="light"?"light":"dark");}catch(e){}})();
+</script>
+<link rel="stylesheet" href="/waxa/static/waxa_assets_v026.css?v=__WAXA_VERSION__">
 <style>
     html, body { height: 100%; }
     :root { color-scheme: dark; }
+    :root[data-waxa-theme="light"] { color-scheme: light; }
     body {
         margin: 0;
         background: #1b1b1b;
@@ -3119,6 +3124,10 @@ STANDALONE_PAGE = """<!doctype html>
         /* Everything scrolls inside the manager; a page-level gutter would just
            shift the layout and add a second scrollbar. */
         overflow: hidden;
+    }
+    :root[data-waxa-theme="light"] body {
+        background: #ffffff;
+        color: #1d1d1f;
     }
 </style>
 <script src="/waxa/static/waxa_auth_client_v081.js?v=__WAXA_VERSION__"></script>
