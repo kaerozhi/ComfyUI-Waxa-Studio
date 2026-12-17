@@ -20,14 +20,18 @@ export function createStudioAssets(ctx) {
         studioTypeLabel,
     } = ctx;
 
-function openCreateStudioAssetModal(proj, defaultParentId = "") {
+function openCreateStudioAssetModal(proj, defaultParentId = "", defaultEpisodeId = "") {
     const defaultCat = defaultParentId
         ? "prop"
         : (state.studioAssetFilter && state.studioAssetFilter !== "all" ? state.studioAssetFilter : "character");
     openAssetPicker({
         kind: "all",
         multiple: true,
-        title: defaultParentId ? "选择素材新建附属资产（支持多选，导入后可改名）" : "选择素材新建项目资产（支持多选，导入后可改名）",
+        title: defaultParentId
+            ? "选择素材新建附属资产（支持多选，导入后可改名）"
+            : defaultEpisodeId
+              ? "选择素材新建本集资产（仅当前单集可见，支持多选）"
+              : "选择素材新建项目资产（支持多选，导入后可改名）",
         categoryOptions: STUDIO_ASSET_TYPES,
         defaultCategory: defaultCat,
         onPick: async (assets, pickedCat) => {
@@ -46,10 +50,11 @@ function openCreateStudioAssetModal(proj, defaultParentId = "") {
                         summary: "",
                         active_asset_id: asset.id,
                         parent_id: defaultParentId || "",
+                        episode_id: defaultEpisodeId || "",
                     },
                 });
             }
-            flash(`已导入 ${list.length} 个${defaultParentId ? "附属" : "项目"}资产（点击卡片可修改名称）`, "success");
+            flash(`已导入 ${list.length} 个${defaultParentId ? "附属" : defaultEpisodeId ? "本集" : "项目"}资产（点击卡片可修改名称）`, "success");
             await reloadProject();
         },
     });
@@ -976,7 +981,7 @@ function paintEpisodesTab(host) {
         _studioAssetMasonryGrid = null;
         _studioAssetMasonryWidth = 0;
 
-        const allAssets = proj.assets || [];
+        const allAssets = (proj.assets || []).filter((a) => !a.episode_id);
         const childrenByParent = new Map();
         for (const a of allAssets) {
             if (a.parent_id) {

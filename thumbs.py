@@ -245,6 +245,16 @@ def _asset_path(asset_id: str) -> tuple[str, str]:
     row = rows.get(asset_id) or {}
     path = row.get("path") or ""
     if not path or not os.path.isfile(path):
+        try:
+            try:
+                from . import studio_db  # type: ignore
+            except ImportError:
+                import studio_db  # type: ignore
+            resolved = studio_db.resolve_media_map([asset_id]).get(asset_id) or {}
+            path = str(resolved.get("path") or "")
+        except Exception:  # noqa: BLE001
+            path = ""
+    if not path or not os.path.isfile(path):
         return "", ""
     return path, projects._suffix_kind(path)
 

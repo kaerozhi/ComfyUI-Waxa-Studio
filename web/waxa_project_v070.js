@@ -930,7 +930,9 @@ function _studioAssets() {
     }
     return _studioAssetsApi;
 }
-function openCreateStudioAssetModal(proj, defaultParentId = "") { return _studioAssets().openCreateStudioAssetModal(proj, defaultParentId); }
+function openCreateStudioAssetModal(proj, defaultParentId = "", defaultEpisodeId = "") {
+    return _studioAssets().openCreateStudioAssetModal(proj, defaultParentId, defaultEpisodeId);
+}
 function openStudioAssetDetailModal(proj, item) { return _studioAssets().openStudioAssetDetailModal(proj, item); }
 function closeCornerMenu() { return _studioAssets().closeCornerMenu(); }
 function openCornerMenu(anchorBtn, items) { return _studioAssets().openCornerMenu(anchorBtn, items); }
@@ -2215,9 +2217,13 @@ function paintEpisodeHome(host) {
             openAssetPicker,
             openAudioCueModal,
             openCornerMenu,
+            openCreateStudioAssetModal,
             openCutPlayerModal,
+            openStudioAssetDetailModal,
+            paint,
             reloadProject,
             state,
+            studioTypeLabel,
         });
     }
     return _episodeHomeApi.paintEpisodeHome(host);

@@ -151,6 +151,12 @@ def ensure_init(path: str | None = None) -> None:
                 conn.execute(
                     "ALTER TABLE studio_assets ADD COLUMN default_child_id TEXT NOT NULL DEFAULT ''"
                 )
+            if "episode_id" not in sacols:
+                conn.execute("ALTER TABLE studio_assets ADD COLUMN episode_id TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_studio_assets_ep ON studio_assets(project_id, episode_id)")
+            cutcols = {r[1] for r in conn.execute("PRAGMA table_info(cuts)").fetchall()}
+            if "versions_json" not in cutcols:
+                conn.execute("ALTER TABLE cuts ADD COLUMN versions_json TEXT NOT NULL DEFAULT '[]'")
             conn.execute("UPDATE studio_assets SET type = 'style_ref' WHERE type = 'style'")
             conn.execute("UPDATE shots SET act = '第一幕' WHERE act IN ('起', 'ACT 1', '')")
             conn.execute(
@@ -804,9 +810,29 @@ def get_project_full(
         for av in av_by_asset.get(a["id"], []):
             if av["asset_id"]:
                 all_media_ids.append(av["asset_id"])
+    cut_versions_raw: dict[str, list[dict[str, Any]]] = {}
     for c in cuts:
         if c["output_asset_id"]:
             all_media_ids.append(c["output_asset_id"])
+        raw_vjson = c["versions_json"] if "versions_json" in c.keys() else "[]"
+        vlist = _json_list(raw_vjson)
+        norm_vlist: list[dict[str, Any]] = []
+        for idx_v, v in enumerate(vlist, 1):
+            if not isinstance(v, dict):
+                continue
+            vaid = str(v.get("asset_id") or "").strip()
+            if not vaid:
+                continue
+            all_media_ids.append(vaid)
+            norm_vlist.append({
+                "asset_id": vaid,
+                "version": int(v.get("version") or idx_v),
+                "label": str(v.get("label") or f"v{int(v.get('version') or idx_v)}"),
+                "filename": str(v.get("filename") or ""),
+            })
+        if not norm_vlist and c["output_asset_id"]:
+            norm_vlist.append({"asset_id": str(c["output_asset_id"]), "version": 1, "label": "v1", "filename": ""})
+        cut_versions_raw[str(c["id"])] = norm_vlist
     for cue in audio_cues:
         aid = str(cue["asset_id"] or "") or sa_active_by_id.get(str(cue["studio_asset_id"] or ""), "")
         if aid:
@@ -922,6 +948,7 @@ def get_project_full(
                 "default_child_id": (
                     a["default_child_id"] if "default_child_id" in a.keys() else ""
                 ) or "",
+                "episode_id": (a["episode_id"] if "episode_id" in a.keys() else "") or "",
                 "lifecycle": (a["lifecycle"] if "lifecycle" in a.keys() else "active") or "active",
                 "media": media.get(a["active_asset_id"] or ""),
                 "versions": [
@@ -940,6 +967,10 @@ def get_project_full(
                 "stage": c["stage"],
                 "output_asset_id": c["output_asset_id"],
                 "media": media.get(c["output_asset_id"] or ""),
+                "versions": [
+                    {**v, "media": media.get(v["asset_id"])}
+                    for v in cut_versions_raw.get(str(c["id"]), [])
+                ],
                 "duration_sec": float(c["duration_sec"] or 0.0),
                 "notes": c["notes"],
                 "created_at": c["created_at"],
@@ -2029,6 +2060,22 @@ def delete_cut(project_id: str, cut_id: str) -> bool:
     return False
 
 
+def set_cut_active_version(project_id: str, cut_id: str, asset_id: str) -> bool:
+    aid = str(asset_id or "").strip()
+    if not aid:
+        return False
+    now = _now()
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE cuts SET output_asset_id = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+            (aid, now, cut_id, project_id),
+        )
+        if cur.rowcount > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            return True
+    return False
+
+
 _CUT_FILENAME_RE = re.compile(r"^v(\d+)(?:_(.+?))?$", re.IGNORECASE)
 _CUT_PREFIX_VER_RE = re.compile(r"^(.+?)[_\-\s]+v(\d+)(?:[_\-\s]+(.+?))?$", re.IGNORECASE)
 _CUT_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
@@ -2442,7 +2489,18 @@ def confirm_scanned_cuts(
             raw_title = str(item.get("title") or "成片").strip()[:80]
             ver_suffix = f" v{len(raw_aids)}" if len(raw_aids) >= 2 else ""
             cut_title = f"{ep_code} · {raw_title}{ver_suffix}" if ep_code else f"{raw_title}{ver_suffix}"
-            record_cut(project_id, episode_id, cut_title, main_aid, 0.0)
+            ver_entries = item.get("versions") if isinstance(item.get("versions"), list) else None
+            if not ver_entries:
+                ver_entries = [
+                    {"asset_id": aid_v, "version": i_v, "label": f"v{i_v}"}
+                    for i_v, aid_v in enumerate(raw_aids, 1)
+                ]
+            created_cut = record_cut(project_id, episode_id, cut_title, main_aid, 0.0)
+            with connect() as conn:
+                conn.execute(
+                    "UPDATE cuts SET versions_json = ? WHERE id = ?",
+                    (json.dumps(ver_entries, ensure_ascii=False), created_cut["id"]),
+                )
             existing_cut_aids.update(raw_aids)
             imported_cuts += 1
         elif role in ("bgm", "dialogue", "sfx"):

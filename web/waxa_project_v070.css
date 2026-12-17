@@ -3874,3 +3874,79 @@ html, body {
     border-color: var(--waxa-border);
     color: var(--waxa-text-soft);
 }
+
+
+/* Episode Home — Apple minimal header, #hashtag chips & cut version pills */
+.waxa-ep-apple-hero {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 8px 0 18px;
+    border: none;
+    background: transparent;
+}
+.waxa-ep-apple-hero-left {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+}
+.waxa-ep-apple-code {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--waxa-prj-accent, #007aff);
+}
+.waxa-ep-apple-title {
+    margin: 0;
+    font-size: 30px;
+    line-height: 1.18;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--waxa-prj-text);
+}
+.waxa-ep-apple-synopsis {
+    margin: 4px 0 0;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--waxa-prj-muted);
+    white-space: pre-wrap;
+}
+.waxa-ep-tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+}
+.waxa-ep-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: var(--waxa-prj-surface-2, rgba(128, 128, 128, 0.12));
+    color: var(--waxa-prj-text);
+}
+.waxa-cut-ver-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+.waxa-cut-ver-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--waxa-prj-border);
+    background: transparent;
+    color: var(--waxa-prj-muted);
+    font-size: 11px;
+    cursor: pointer;
+}
+.waxa-cut-ver-pill.is-active {
+    border-color: var(--waxa-prj-accent, #007aff);
+    color: var(--waxa-prj-accent, #007aff);
+    font-weight: 600;
+}

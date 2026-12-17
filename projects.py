@@ -510,6 +510,10 @@ async def project_cuts(request: web.Request) -> web.Response:
     if action == "delete":
         ok = await asyncio.to_thread(_db().delete_cut, project_id, cut_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "set_active_version":
+        asset_id = str(payload.get("asset_id") or "").strip()
+        ok = await asyncio.to_thread(_db().set_cut_active_version, project_id, cut_id, asset_id)
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
     return web.json_response({"error": "unknown_action"}, status=400)
 
 

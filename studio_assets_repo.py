@@ -29,6 +29,7 @@ def create_studio_asset(project_id: str, payload: dict[str, Any]) -> dict[str, A
     prompt = str(payload.get("appearance_prompt") or "").strip()[:2000]
     active_asset_id = str(payload.get("active_asset_id") or "").strip()
     parent_id = str(payload.get("parent_id") or "").strip()
+    episode_id = str(payload.get("episode_id") or "").strip()
     state_label = str(payload.get("state_label") or "默认").strip()[:40] or "默认"
     version_asset_ids: list[str] = []
     if active_asset_id:
@@ -40,9 +41,9 @@ def create_studio_asset(project_id: str, payload: dict[str, Any]) -> dict[str, A
     with _db().connect() as conn:
         conn.execute(
             """INSERT INTO studio_assets
-               (id, project_id, type, name, summary, appearance_prompt, active_asset_id, parent_id, lifecycle, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
-            (aid, project_id, kind, name, summary, prompt, active_asset_id, parent_id, now, now),
+               (id, project_id, type, name, summary, appearance_prompt, active_asset_id, parent_id, episode_id, lifecycle, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+            (aid, project_id, kind, name, summary, prompt, active_asset_id, parent_id, episode_id, now, now),
         )
         for version_idx, version_asset_id in enumerate(version_asset_ids, start=1):
             avid = _db()._new_id("sav")
@@ -59,7 +60,7 @@ def create_studio_asset(project_id: str, payload: dict[str, Any]) -> dict[str, A
             )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
     _db()._persist_asset_ids(version_asset_ids)
-    return {"id": aid, "type": kind, "name": name, "active_asset_id": active_asset_id}
+    return {"id": aid, "type": kind, "name": name, "active_asset_id": active_asset_id, "episode_id": episode_id}
 
 
 def add_studio_asset_version(
@@ -542,26 +543,30 @@ _STUDIO_TYPE_LABELS = {
 _AUDIO_ASSET_TYPES = ("bgm", "sfx", "dialogue", "voice_ref")
 
 
-def list_studio_asset_choices(project_choice: str, *, audio_only: bool = False) -> list[str]:
+def list_studio_asset_choices(
+    project_choice: str, *, audio_only: bool = False, episode_id: str = ""
+) -> list[str]:
     """Formatted project asset choices for WaxaLoadProjectAsset / WaxaLoadProjectAudio node dropdowns."""
     choices = ["<none>"]
     project_id = _db().parse_project_choice(project_choice)
     if not project_id:
         return choices
+    ep_filter = "AND (episode_id = '' OR episode_id = ?)" if episode_id else "AND episode_id = ''"
+    ep_params: tuple[Any, ...] = (episode_id,) if episode_id else ()
     try:
         with _db().connect() as conn:
             if audio_only:
                 ph = ",".join("?" * len(_AUDIO_ASSET_TYPES))
                 rows = conn.execute(
                     f"SELECT id, type, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived' "
-                    f"AND type IN ({ph}) ORDER BY type ASC, created_at ASC",
-                    (project_id, *_AUDIO_ASSET_TYPES),
+                    f"{ep_filter} AND type IN ({ph}) ORDER BY type ASC, created_at ASC",
+                    (project_id, *ep_params, *_AUDIO_ASSET_TYPES),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, type, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived' "
-                    "ORDER BY type ASC, created_at ASC",
-                    (project_id,),
+                    f"SELECT id, type, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived' "
+                    f"{ep_filter} ORDER BY type ASC, created_at ASC",
+                    (project_id, *ep_params),
                 ).fetchall()
         for r in rows:
             t = _db()._normalize_studio_asset_type(r["type"], default="style_ref")
@@ -577,17 +582,21 @@ def list_studio_audio_choices(project_choice: str) -> list[str]:
     return list_studio_asset_choices(project_choice, audio_only=True)
 
 
-def list_studio_assets_structured(project_choice: str, *, media_kind: str = "all") -> list[dict[str, Any]]:
+def list_studio_assets_structured(
+    project_choice: str, *, media_kind: str = "all", episode_id: str = ""
+) -> list[dict[str, Any]]:
     """Return structured studio assets with resolved media metadata for ComfyUI Load node panels."""
     project_id = _db().parse_project_choice(project_choice)
     if not project_id:
         return []
+    ep_filter = "AND (episode_id = '' OR episode_id = ?)" if episode_id else "AND episode_id = ''"
+    ep_params: tuple[Any, ...] = (episode_id,) if episode_id else ()
     try:
         with _db().connect() as conn:
             rows = conn.execute(
-                "SELECT id, type, name, active_asset_id FROM studio_assets "
-                "WHERE project_id = ? AND lifecycle != 'archived' ORDER BY type ASC, created_at ASC",
-                (project_id,),
+                f"SELECT id, type, name, active_asset_id, episode_id FROM studio_assets "
+                f"WHERE project_id = ? AND lifecycle != 'archived' {ep_filter} ORDER BY type ASC, created_at ASC",
+                (project_id, *ep_params),
             ).fetchall()
     except Exception:  # noqa: BLE001
         return []
