@@ -150,6 +150,10 @@ function paintEpisodeHome(host) {
                 );
                 row.append(cb, info, tag);
                 body.append(row);
+                const pathsMap = {};
+                for (const v of g.versions || []) {
+                    if (v.asset_id && v.path) pathsMap[v.asset_id] = v.path;
+                }
                 checks.push({
                     cb,
                     payload: {
@@ -157,6 +161,7 @@ function paintEpisodeHome(host) {
                         title: g.title,
                         asset_id: g.latest?.asset_id || "",
                         asset_ids: (g.versions || []).map((v) => v.asset_id),
+                        paths: pathsMap,
                     },
                 });
             }
@@ -190,6 +195,7 @@ function paintEpisodeHome(host) {
                         role: "bgm",
                         title: a.title || a.filename,
                         asset_id: a.asset_id,
+                        path: a.path || "",
                     },
                 });
             }

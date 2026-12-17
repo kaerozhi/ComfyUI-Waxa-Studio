@@ -2282,66 +2282,70 @@ def scan_episode_cuts_directory(
     groups_map: dict[str, dict[str, Any]] = {}
     audio_files: list[dict[str, Any]] = []
 
+    def _local_aid(abs_file: str) -> str:
+        import hashlib
+
+        digest = hashlib.sha1(os.path.normcase(abs_file).encode("utf-8")).hexdigest()[:16]
+        return f"local_{digest}"
+
     for cdir in cuts_dirs:
-        try:
-            names = sorted(os.listdir(cdir))
-        except OSError:
+        if not os.path.isdir(cdir):
             continue
-        for name in names:
-            full = os.path.join(cdir, name)
-            fkey = os.path.normcase(os.path.abspath(full))
-            if fkey in seen_files or not os.path.isfile(full):
-                continue
-            ext = os.path.splitext(name)[1].lower()
-            is_video = ext in _CUT_VIDEO_EXTS
-            is_audio = ext in _CUT_AUDIO_EXTS
-            if not is_video and not is_audio:
-                continue
-            seen_files.add(fkey)
-            aid = str(resolver(full) or "").strip()
-            if not aid:
-                continue
-            size_bytes = 0
-            try:
-                size_bytes = os.path.getsize(full)
-            except OSError:
-                pass
-            if is_video:
-                parsed = parse_cut_version_group(name)
-                gkey = parsed["group_key"]
-                grp = groups_map.setdefault(
-                    gkey,
-                    {
-                        "group_key": gkey,
-                        "title": parsed["title"],
-                        "versions": [],
-                    },
-                )
-                grp["versions"].append(
-                    {
-                        "asset_id": aid,
-                        "filename": name,
-                        "path": full,
-                        "version": parsed["version"],
-                        "note": parsed["note"],
-                        "size_bytes": size_bytes,
-                        "thumb_url": f"/waxa/media/thumb?id={quote(aid)}&w=320",
-                        "already_cut": aid in existing_cut_aids,
-                    }
-                )
-            else:
-                stem = os.path.splitext(name)[0].strip()
-                audio_files.append(
-                    {
-                        "asset_id": aid,
-                        "filename": name,
-                        "title": stem or name,
-                        "path": full,
-                        "size_bytes": size_bytes,
-                        "url": view_url(full),
-                        "already_bgm": aid in existing_bgm_aids,
-                    }
-                )
+        for root_dir, _dirs, names in os.walk(cdir):
+            for name in sorted(names):
+                full = os.path.join(root_dir, name)
+                abs_full = os.path.abspath(full)
+                fkey = os.path.normcase(abs_full)
+                if fkey in seen_files or not os.path.isfile(full):
+                    continue
+                ext = os.path.splitext(name)[1].lower()
+                is_video = ext in _CUT_VIDEO_EXTS
+                is_audio = ext in _CUT_AUDIO_EXTS
+                if not is_video and not is_audio:
+                    continue
+                seen_files.add(fkey)
+                aid = str(resolver(abs_full) or "").strip() or _local_aid(abs_full)
+                size_bytes = 0
+                try:
+                    size_bytes = os.path.getsize(full)
+                except OSError:
+                    pass
+                if is_video:
+                    parsed = parse_cut_version_group(name)
+                    gkey = parsed["group_key"]
+                    grp = groups_map.setdefault(
+                        gkey,
+                        {
+                            "group_key": gkey,
+                            "title": parsed["title"],
+                            "versions": [],
+                        },
+                    )
+                    grp["versions"].append(
+                        {
+                            "asset_id": aid,
+                            "filename": name,
+                            "path": abs_full,
+                            "version": parsed["version"],
+                            "note": parsed["note"],
+                            "size_bytes": size_bytes,
+                            "thumb_url": f"/waxa/media/thumb?id={quote(aid)}&w=320",
+                            "already_cut": aid in existing_cut_aids,
+                        }
+                    )
+                else:
+                    stem = os.path.splitext(name)[0].strip()
+                    audio_files.append(
+                        {
+                            "asset_id": aid,
+                            "filename": name,
+                            "title": stem or name,
+                            "path": abs_full,
+                            "size_bytes": size_bytes,
+                            "url": view_url(abs_full),
+                            "already_bgm": aid in existing_bgm_aids,
+                        }
+                    )
 
     video_groups: list[dict[str, Any]] = []
     for grp in groups_map.values():
@@ -2396,6 +2400,16 @@ def confirm_scanned_cuts(
 
     imported_cuts = 0
     imported_bgm = 0
+    path_records: dict[str, str] = {}
+    for item in items or []:
+        for k, v in (item.get("paths") or {}).items():
+            if str(k).strip() and str(v).strip():
+                path_records[str(k).strip()] = str(v).strip()
+        if item.get("asset_id") and item.get("path"):
+            path_records[str(item["asset_id"]).strip()] = str(item["path"]).strip()
+    if path_records:
+        _record_asset_paths(path_records)
+
     for item in items or []:
         role = str(item.get("role") or "").strip().lower()
         if role == "cut":
