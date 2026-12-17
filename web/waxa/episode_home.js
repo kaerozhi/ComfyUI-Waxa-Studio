@@ -168,35 +168,46 @@ function paintEpisodeHome(host) {
         }
 
         if (audioFiles.length) {
-            body.append(element("div", "waxa-studio-proj-title", `音频文件（${audioFiles.length} 个 · 可确认为整集 BGM）`));
+            body.append(element("div", "waxa-studio-proj-title", `音频文件（${audioFiles.length} 个 · 可选择分类并挂载）`));
             for (const a of audioFiles) {
+                const already = Boolean(a.already_audio ?? a.already_bgm);
                 const row = element("label", "waxa-ep-pub-row");
                 row.style.cssText = "display:flex;align-items:center;gap:10px;cursor:pointer;";
                 const cb = document.createElement("input");
                 cb.type = "checkbox";
-                cb.checked = !a.already_bgm;
-                cb.disabled = Boolean(a.already_bgm);
+                cb.checked = !already;
+                cb.disabled = already;
                 const info = element("div", "");
                 info.style.flex = "1";
                 info.append(
                     element("div", "waxa-studio-proj-title", a.title || a.filename),
                     element("div", "waxa-studio-hint", a.filename),
                 );
-                const tag = element(
-                    "span",
-                    "waxa-corner-tag",
-                    a.already_bgm ? "已挂载 BGM" : "确认为 BGM",
-                );
-                row.append(cb, info, tag);
+                const roleSel = document.createElement("select");
+                roleSel.className = "waxa-studio-input";
+                roleSel.style.cssText = "width:auto;min-width:88px;padding:4px 8px;height:30px;";
+                for (const [rv, rlabel] of [["bgm", "BGM"], ["dialogue", "台词"], ["sfx", "音效"]]) {
+                    const opt = document.createElement("option");
+                    opt.value = rv;
+                    opt.textContent = rlabel;
+                    roleSel.append(opt);
+                }
+                roleSel.value = a.existing_role || a.suggested_role || "bgm";
+                roleSel.disabled = already;
+                roleSel.addEventListener("click", (ev) => ev.stopPropagation());
+                row.append(cb, info, roleSel);
+                if (already) {
+                    row.append(element("span", "waxa-corner-tag", "已挂载"));
+                }
                 body.append(row);
                 checks.push({
                     cb,
-                    payload: {
-                        role: "bgm",
+                    getPayload: () => ({
+                        role: roleSel.value || "bgm",
                         title: a.title || a.filename,
                         asset_id: a.asset_id,
                         path: a.path || "",
-                    },
+                    }),
                 });
             }
         }
@@ -207,8 +218,11 @@ function paintEpisodeHome(host) {
         cancelBtn.addEventListener("click", () => backdrop.remove());
         const confirmBtn = element("button", "waxa-studio-btn is-primary", "确认导入");
         confirmBtn.type = "button";
+        cancelBtn.disabled = false;
         confirmBtn.addEventListener("click", async () => {
-            const selected = checks.filter((c) => !c.cb.disabled && c.cb.checked).map((c) => c.payload);
+            const selected = checks
+                .filter((c) => !c.cb.disabled && c.cb.checked)
+                .map((c) => (c.getPayload ? c.getPayload() : c.payload));
             if (!selected.length) {
                 backdrop.remove();
                 return;
@@ -219,7 +233,7 @@ function paintEpisodeHome(host) {
                     json: { action: "confirm_scan", project_id: proj.id, episode_id: ep.id, items: selected },
                 });
                 backdrop.remove();
-                flash(`已确认 ${done.imported_cuts || 0} 条成片、${done.imported_bgm || 0} 条 BGM`, "success");
+                flash(`已确认 ${done.imported_cuts || 0} 条成片、${done.imported_audio ?? done.imported_bgm ?? 0} 条音频`, "success");
                 await reloadProject();
             } finally {
                 confirmBtn.disabled = false;

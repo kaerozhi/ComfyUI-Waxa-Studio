@@ -2268,14 +2268,23 @@ def scan_episode_cuts_directory(
                 (project_id, episode_id),
             ).fetchall()
         }
-        existing_bgm_aids = {
-            str(r["asset_id"])
-            for r in conn.execute(
-                "SELECT asset_id FROM episode_audio_cues "
-                "WHERE project_id = ? AND episode_id = ? AND scope_type = 'episode' AND role = 'bgm' AND asset_id != ''",
-                (project_id, episode_id),
-            ).fetchall()
-        }
+        existing_audio_roles: dict[str, str] = {}
+        for r in conn.execute(
+            "SELECT asset_id, role FROM episode_audio_cues "
+            "WHERE project_id = ? AND episode_id = ? AND scope_type = 'episode' AND asset_id != ''",
+            (project_id, episode_id),
+        ).fetchall():
+            existing_audio_roles[str(r["asset_id"])] = str(r["role"] or "bgm")
+
+    def _guess_audio_role(rel_or_name: str) -> str:
+        low = rel_or_name.lower()
+        if any(k in low for k in ("dialogue", "voice", "dub", "台词", "配音", "旁白")):
+            return "dialogue"
+        if any(k in low for k in ("sfx", "音效", "effect", "foley")):
+            return "sfx"
+        if any(k in low for k in ("bgm", "music", "theme", "配乐", "背景音乐", "aria")):
+            return "bgm"
+        return "bgm"
 
     resolver = asset_resolver or _find_or_register_asset_id
     seen_files: set[str] = set()
@@ -2335,6 +2344,7 @@ def scan_episode_cuts_directory(
                     )
                 else:
                     stem = os.path.splitext(name)[0].strip()
+                    ex_role = existing_audio_roles.get(aid, "")
                     audio_files.append(
                         {
                             "asset_id": aid,
@@ -2343,7 +2353,10 @@ def scan_episode_cuts_directory(
                             "path": abs_full,
                             "size_bytes": size_bytes,
                             "url": view_url(abs_full),
-                            "already_bgm": aid in existing_bgm_aids,
+                            "suggested_role": ex_role or _guess_audio_role(full),
+                            "existing_role": ex_role,
+                            "already_bgm": bool(ex_role),
+                            "already_audio": bool(ex_role),
                         }
                     )
 
@@ -2389,11 +2402,11 @@ def confirm_scanned_cuts(
                 (project_id, episode_id),
             ).fetchall()
         }
-        existing_bgm_aids = {
-            str(r["asset_id"])
+        existing_audio_pairs = {
+            (str(r["asset_id"]), str(r["role"] or "bgm"))
             for r in conn.execute(
-                "SELECT asset_id FROM episode_audio_cues "
-                "WHERE project_id = ? AND episode_id = ? AND scope_type = 'episode' AND role = 'bgm' AND asset_id != ''",
+                "SELECT asset_id, role FROM episode_audio_cues "
+                "WHERE project_id = ? AND episode_id = ? AND scope_type = 'episode' AND asset_id != ''",
                 (project_id, episode_id),
             ).fetchall()
         }
@@ -2432,26 +2445,31 @@ def confirm_scanned_cuts(
             record_cut(project_id, episode_id, cut_title, main_aid, 0.0)
             existing_cut_aids.update(raw_aids)
             imported_cuts += 1
-        elif role == "bgm":
+        elif role in ("bgm", "dialogue", "sfx"):
             aid = str(item.get("asset_id") or "").strip()
-            if not aid or aid in existing_bgm_aids:
+            if not aid or (aid, role) in existing_audio_pairs:
                 continue
-            title = str(item.get("title") or "BGM").strip()[:120]
+            title = str(item.get("title") or role.upper()).strip()[:120]
             add_episode_audio_cue(
                 project_id,
                 episode_id,
                 {
                     "scope_type": "episode",
                     "scope_key": episode_id,
-                    "role": "bgm",
+                    "role": role,
                     "title": title,
                     "asset_id": aid,
                 },
             )
-            existing_bgm_aids.add(aid)
+            existing_audio_pairs.add((aid, role))
             imported_bgm += 1
 
-    return {"ok": True, "imported_cuts": imported_cuts, "imported_bgm": imported_bgm}
+    return {
+        "ok": True,
+        "imported_cuts": imported_cuts,
+        "imported_bgm": imported_bgm,
+        "imported_audio": imported_bgm,
+    }
 
 
 
