@@ -1260,6 +1260,85 @@ async def static_asset(request: web.Request) -> web.Response:
     return web.FileResponse(target, headers={"Cache-Control": "no-store"})
 
 
+def _tools():
+    try:
+        from . import studio_tools
+    except ImportError:
+        import studio_tools  # type: ignore
+    return studio_tools
+
+
+async def tools_list(request: web.Request) -> web.Response:
+    cap = (request.query.get("capability") or "").strip()
+    include_disabled = (request.query.get("include_disabled") or "1").strip() != "0"
+    t = _tools()
+    settings = await asyncio.to_thread(t.get_tools_settings)
+    workflows = await asyncio.to_thread(
+        t.list_tools_workflows,
+        capability=cap,
+        include_disabled=include_disabled,
+    )
+    return web.json_response({
+        "ok": True,
+        "settings": settings,
+        "workflows": workflows,
+        "capabilities": t.CAPABILITIES,
+    })
+
+
+async def tools_settings_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    settings = await asyncio.to_thread(_tools().save_tools_settings, payload)
+    return web.json_response({"ok": True, "settings": settings})
+
+
+async def tools_scan_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request) or {}
+    root_dir = payload.get("workflow_root") if "workflow_root" in payload else None
+    res = await asyncio.to_thread(_tools().scan_workflows_directory, root_dir)
+    return web.json_response(res, status=200 if res.get("ok") else 400)
+
+
+async def tools_save_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    try:
+        item = await asyncio.to_thread(_tools().save_tool_entry, payload)
+    except ValueError as err:
+        return web.json_response({"error": str(err)}, status=400)
+    return web.json_response({"ok": True, "workflow": item})
+
+
+async def tools_reorder_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    cap = str(payload.get("capability") or "").strip()
+    ids = payload.get("ordered_ids") if isinstance(payload.get("ordered_ids"), list) else []
+    ok = await asyncio.to_thread(_tools().reorder_tools, cap, ids)
+    return web.json_response({"ok": ok}, status=200 if ok else 400)
+
+
+async def tools_delete_post(request: web.Request) -> web.Response:
+    payload = await _common().read_json_dict(request)
+    if payload is None:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    tid = str(payload.get("id") or "").strip()
+    ok = await asyncio.to_thread(_tools().delete_tool_entry, tid)
+    return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+
+async def tools_cover_get(request: web.Request) -> web.Response:
+    tid = (request.query.get("id") or "").strip()
+    path = await asyncio.to_thread(_tools().get_tool_cover_path, tid)
+    if not path or not os.path.isfile(path):
+        return web.json_response({"error": "not_found"}, status=404)
+    return web.FileResponse(path, headers={"Cache-Control": "no-store"})
+
+
 def register_routes() -> None:
     global _ROUTES_REGISTERED
     if _ROUTES_REGISTERED or os.environ.get("WAXA_DISABLE_ROUTES") == "1":
@@ -1273,6 +1352,15 @@ def register_routes() -> None:
     if routes is None:
         return
     routes.get("/waxa")(projects_page)
+    routes.get("/waxa/tools")(projects_page)
+    routes.get("/waxa/tools/")(projects_page)
+    routes.get("/waxa/tools/list")(tools_list)
+    routes.post("/waxa/tools/settings")(tools_settings_post)
+    routes.post("/waxa/tools/scan")(tools_scan_post)
+    routes.post("/waxa/tools/save")(tools_save_post)
+    routes.post("/waxa/tools/reorder")(tools_reorder_post)
+    routes.post("/waxa/tools/delete")(tools_delete_post)
+    routes.get("/waxa/tools/cover")(tools_cover_get)
     routes.get("/waxa/settings")(projects_page)
     routes.get("/waxa/settings/")(projects_page)
     routes.get(ROUTE_PREFIX)(projects_page)
@@ -1295,6 +1383,8 @@ def register_routes() -> None:
     routes.get(f"{ROUTE_PREFIX}/get")(project_get)
     routes.get(f"{ROUTE_PREFIX}/summary")(project_summary)
     routes.get(f"{ROUTE_PREFIX}/plan")(project_plan)
+    import threading
+    threading.Thread(target=_tools().startup_auto_scan, daemon=True).start()
     routes.post(f"{ROUTE_PREFIX}/create")(project_create)
     routes.post(f"{ROUTE_PREFIX}/update")(project_update)
     routes.post(f"{ROUTE_PREFIX}/episodes")(project_episodes)

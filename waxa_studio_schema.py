@@ -214,6 +214,34 @@ CREATE TABLE IF NOT EXISTS project_revisions (
     revision INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS tools_workflows (
+    id TEXT PRIMARY KEY,
+    capability TEXT NOT NULL DEFAULT 'image_gen',
+    source_kind TEXT NOT NULL DEFAULT 'comfyui',
+    name TEXT NOT NULL,
+    file_path TEXT NOT NULL DEFAULT '',
+    file_format TEXT NOT NULL DEFAULT 'api_json',
+    base_model TEXT NOT NULL DEFAULT '',
+    cover_path TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    slots_json TEXT NOT NULL DEFAULT '{}',
+    endpoint_url TEXT NOT NULL DEFAULT '',
+    api_provider TEXT NOT NULL DEFAULT '',
+    api_model TEXT NOT NULL DEFAULT '',
+    api_key_enc TEXT NOT NULL DEFAULT '',
+    default_params_json TEXT NOT NULL DEFAULT '{}',
+    priority INTEGER NOT NULL DEFAULT 100,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tools_wf_cap ON tools_workflows(capability, priority);
+CREATE INDEX IF NOT EXISTS idx_tools_wf_path ON tools_workflows(file_path);
+CREATE TABLE IF NOT EXISTS tools_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 """
 
 

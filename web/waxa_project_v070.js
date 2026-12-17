@@ -19,6 +19,7 @@ import { createStoryboard } from "./waxa/storyboard.js";
 import { createAssetPicker } from "./waxa/asset_picker.js";
 import { createEpisodeHome } from "./waxa/episode_home.js";
 import { createStudioAssets } from "./waxa/studio_assets.js";
+import { createToolsPage } from "./waxa/tools_page.js";
 
 installWaxaThemeRuntime();
 
@@ -1230,6 +1231,10 @@ function paint() {
         paintSettingsPage(main);
         return;
     }
+    if (window.location.pathname.startsWith("/waxa/tools")) {
+        void paintToolsPage(main);
+        return;
+    }
     if (!state.project) {
         if (/^\/waxa\/?$/.test(window.location.pathname)) {
             paintUnifiedHome(main);
@@ -2351,6 +2356,21 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     return _shotDetailApi.paintShotDetail(host, proj, ep, shot, shots);
 }
 
+// Tools page extracted to ./waxa/tools_page.js
+let _toolsPageApi = null;
+function paintToolsPage(host) {
+    if (!_toolsPageApi) {
+        _toolsPageApi = createToolsPage({
+            call,
+            element,
+            flash,
+            openCornerMenu,
+            paintAppleHeader,
+        });
+    }
+    return _toolsPageApi.paintToolsPage(host);
+}
+
 installLiveSync({ call, state, loadList, paint, currentShots, projectGetUrl });
 
 async function loadGeneralPreferences() {
@@ -2368,7 +2388,9 @@ mountWaxaSidebar({
         ? "home"
         : window.location.pathname.startsWith("/waxa/settings")
           ? "settings"
-          : "studio",
+          : window.location.pathname.startsWith("/waxa/tools")
+            ? "tools"
+            : "studio",
     onSettings: () => {
         window.location.href = "/waxa/assets?settings=1";
     },

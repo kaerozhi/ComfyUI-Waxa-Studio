@@ -110,11 +110,13 @@ export function mountWaxaSidebar(options = {}) {
         options.active ||
         (path.startsWith("/waxa/settings")
             ? "settings"
-            : path.startsWith("/waxa/assets")
-              ? "assets"
-              : path.startsWith("/waxa/projects")
-                ? "studio"
-                : "home");
+            : path.startsWith("/waxa/tools")
+              ? "tools"
+              : path.startsWith("/waxa/assets")
+                ? "assets"
+                : path.startsWith("/waxa/projects")
+                  ? "studio"
+                  : "home");
 
     const rail = el("aside", "waxa-rail");
     rail.setAttribute("aria-label", "Waxa 主导航");
@@ -157,7 +159,7 @@ export function mountWaxaSidebar(options = {}) {
         makeLink("home", "Waxa Studio · 首页", "/waxa", "is-logo"),
         makeLink("assets", "Assets · 资产管理", "/waxa/assets"),
         makeLink("studio", "Studio · 项目工作台", "/waxa/projects"),
-        makeBtn("tools", "Tools · 工具箱", () => void openToolsDialog()),
+        makeLink("tools", "Tools · 工具箱", "/waxa/tools"),
     );
 
     bottom.append(

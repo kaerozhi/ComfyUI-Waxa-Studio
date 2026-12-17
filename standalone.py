@@ -661,6 +661,15 @@ def create_standalone_app() -> web.Application:
 
     prefix = projects.ROUTE_PREFIX
     app.router.add_get("/waxa", projects.projects_page)
+    app.router.add_get("/waxa/tools", projects.projects_page)
+    app.router.add_get("/waxa/tools/", projects.projects_page)
+    app.router.add_get("/waxa/tools/list", projects.tools_list)
+    app.router.add_post("/waxa/tools/settings", projects.tools_settings_post)
+    app.router.add_post("/waxa/tools/scan", projects.tools_scan_post)
+    app.router.add_post("/waxa/tools/save", projects.tools_save_post)
+    app.router.add_post("/waxa/tools/reorder", projects.tools_reorder_post)
+    app.router.add_post("/waxa/tools/delete", projects.tools_delete_post)
+    app.router.add_get("/waxa/tools/cover", projects.tools_cover_get)
     app.router.add_get("/waxa/settings", projects.projects_page)
     app.router.add_get("/waxa/settings/", projects.projects_page)
     app.router.add_get("/waxa/inspirations", projects.inspirations_list)
@@ -809,6 +818,8 @@ def main() -> None:
         os.environ["WAXA_COMFYUI_URL"] = args.comfyui_url
 
     app = create_standalone_app()
+    import threading
+    threading.Thread(target=projects._tools().startup_auto_scan, daemon=True).start()
     security = app.get(waxa_security.STATE_KEY)
     if isinstance(security, waxa_security.WaxaSecurity):
         code = security.manager.ensure_initialized()

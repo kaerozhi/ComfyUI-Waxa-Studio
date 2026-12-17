@@ -1,0 +1,501 @@
+// Waxa Studio — Tools Page (Unified ComfyUI / External Workflows & Remote APIs).
+
+import { openConfirmModal } from "../studio_dialogs.js";
+
+const FORMAT_LABELS = {
+    api_json: "API JSON",
+    ui_json: "UI JSON",
+    png_embedded: "PNG 工作流",
+    remote: "远程 API",
+};
+
+const CAP_SHORT = {
+    image_gen: "图片生成",
+    image_edit: "图片编辑",
+    video_gen: "视频生成",
+    video_edit: "视频编辑",
+    audio_gen: "音频生成",
+};
+
+export function createToolsPage(ctx) {
+    const {
+        call,
+        element,
+        flash,
+        openCornerMenu,
+        paintAppleHeader,
+    } = ctx;
+
+    let cachedData = null;
+    let activeCap = "all";
+
+    function formatSlotsSummary(slots) {
+        if (!slots || typeof slots !== "object") return "";
+        const parts = [];
+        if (slots.prompts?.length) parts.push(`Prompt(${slots.prompts.length})`);
+        if (slots.loras?.length) parts.push(`LoRA(${slots.loras.length})`);
+        if (slots.waxa_loads?.length) parts.push(`WaxaLoad(${slots.waxa_loads.length})`);
+        if (slots.waxa_saves?.length) parts.push(`WaxaSave(${slots.waxa_saves.length})`);
+        if (slots.image_loads?.length) parts.push(`Input(${slots.image_loads.length})`);
+        return parts.join(" · ");
+    }
+
+    function openWorkflowDirModal(settings, onDone) {
+        const backdrop = element("div", "waxa-studio-modal-back");
+        const modal = element("div", "waxa-studio-modal");
+        modal.style.maxWidth = "560px";
+        const hd = element("div", "waxa-studio-modal-head");
+        hd.append(element("h3", "", "工作流目录与扫描设置"));
+        const closeX = element("button", "waxa-studio-btn", "×");
+        closeX.type = "button";
+        closeX.addEventListener("click", () => backdrop.remove());
+        hd.append(closeX);
+
+        const body = element("div", "waxa-studio-modal-body");
+        body.style.cssText = "display:flex;flex-direction:column;gap:12px;";
+        const rootInp = element("input", "waxa-studio-input");
+        rootInp.placeholder = "例如：D:\\AI\\Workflows";
+        rootInp.value = settings?.workflow_root || "";
+        const fRoot = element("div", "waxa-studio-field");
+        fRoot.append(
+            element("label", "", "工作流根目录（子目录：图片生成 / 图片编辑 / 视频生成 / 视频编辑 / 音频生成）"),
+            rootInp,
+        );
+
+        const autoCb = document.createElement("input");
+        autoCb.type = "checkbox";
+        autoCb.checked = settings?.auto_scan_on_start !== false;
+        const autoLbl = element("label", "waxa-create-bar");
+        autoLbl.append(autoCb, element("span", "", "每次启动自动扫描工作流文件夹"));
+
+        const hint = element(
+            "div",
+            "waxa-studio-hint",
+            `支持 .json 与内含工作流的 .png 图片。${settings?.last_scan_at ? `上次扫描：${settings.last_scan_at}` : ""}`,
+        );
+        body.append(fRoot, autoLbl, hint);
+
+        const ft = element("div", "waxa-studio-modal-foot");
+        const cancelBtn = element("button", "waxa-studio-btn", "取消");
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => backdrop.remove());
+        const saveBtn = element("button", "waxa-studio-btn is-primary", "保存并立即扫描");
+        saveBtn.type = "button";
+        saveBtn.addEventListener("click", async () => {
+            saveBtn.disabled = true;
+            try {
+                await call("/waxa/tools/settings", {
+                    json: {
+                        workflow_root: rootInp.value.trim(),
+                        auto_scan_on_start: autoCb.checked,
+                    },
+                });
+                const scan = await call("/waxa/tools/scan", {
+                    json: { workflow_root: rootInp.value.trim() },
+                });
+                backdrop.remove();
+                flash(
+                    `扫描完成：共 ${scan.scanned || 0} 个，新增 ${scan.added || 0}，更新 ${scan.updated || 0}`,
+                    "success",
+                );
+                await onDone();
+            } finally {
+                saveBtn.disabled = false;
+            }
+        });
+        ft.append(cancelBtn, saveBtn);
+        modal.append(hd, body, ft);
+        backdrop.append(modal);
+        backdrop.addEventListener("click", (ev) => {
+            if (ev.target === backdrop) backdrop.remove();
+        });
+        document.body.append(backdrop);
+    }
+
+    function openToolEditModal(existing, caps, onDone) {
+        const isEdit = Boolean(existing?.id);
+        const isWorkflowFile = existing?.source_kind === "comfyui";
+        const backdrop = element("div", "waxa-studio-modal-back");
+        const modal = element("div", "waxa-studio-modal");
+        modal.style.maxWidth = "560px";
+        const hd = element("div", "waxa-studio-modal-head");
+        hd.append(
+            element(
+                "h3",
+                "",
+                isWorkflowFile ? `工作流配置 · ${existing.name}` : isEdit ? `编辑接口 · ${existing.name}` : "添加远程 API / 外部应用",
+            ),
+        );
+        const closeX = element("button", "waxa-studio-btn", "×");
+        closeX.type = "button";
+        closeX.addEventListener("click", () => backdrop.remove());
+        hd.append(closeX);
+
+        const body = element("div", "waxa-studio-modal-body");
+        body.style.cssText = "display:flex;flex-direction:column;gap:10px;max-height:68vh;overflow:auto;";
+
+        const capSel = element("select", "waxa-studio-select");
+        for (const c of caps || []) {
+            const opt = element("option", "", c.label);
+            opt.value = c.id;
+            capSel.append(opt);
+        }
+        capSel.value = existing?.capability || (activeCap !== "all" ? activeCap : "image_gen");
+
+        const nameInp = element("input", "waxa-studio-input");
+        nameInp.placeholder = "例如：Suno v4 / Seedance 1.0 / Moss 文生图";
+        nameInp.value = existing?.name || "";
+
+        const baseInp = element("input", "waxa-studio-input");
+        baseInp.placeholder = "例如：Moss / Krea2 / Suno / Seedance";
+        baseInp.value = existing?.base_model || "";
+
+        const sumInp = element("input", "waxa-studio-input");
+        sumInp.placeholder = "用途说明或适用场景";
+        sumInp.value = existing?.summary || "";
+
+        const fCap = element("div", "waxa-studio-field");
+        fCap.append(element("label", "", "使用范围（分类）"), capSel);
+        const fName = element("div", "waxa-studio-field");
+        fName.append(element("label", "", "名称"), nameInp);
+        const fBase = element("div", "waxa-studio-field");
+        fBase.append(element("label", "", "底模 / 模型家族（用于角色 LoRA 匹配）"), baseInp);
+        const fSum = element("div", "waxa-studio-field");
+        fSum.append(element("label", "", "说明"), sumInp);
+        body.append(fCap, fName, fBase, fSum);
+
+        let provInp = null;
+        let urlInp = null;
+        let modelInp = null;
+        let keyInp = null;
+        if (!isWorkflowFile) {
+            provInp = element("select", "waxa-studio-select");
+            for (const [pv, pl] of [["suno", "Suno"], ["seedance", "Seedance"], ["comfyui", "外部 ComfyUI / App"], ["custom", "自定义 REST API"]]) {
+                const opt = element("option", "", pl);
+                opt.value = pv;
+                provInp.append(opt);
+            }
+            provInp.value = existing?.api_provider || "suno";
+
+            urlInp = element("input", "waxa-studio-input");
+            urlInp.placeholder = "https://api.example.com/v1/...";
+            urlInp.value = existing?.endpoint_url || "";
+
+            modelInp = element("input", "waxa-studio-input");
+            modelInp.placeholder = "例如：chirp-v4 / seedance-1-0-pro";
+            modelInp.value = existing?.api_model || "";
+
+            keyInp = element("input", "waxa-studio-input");
+            keyInp.type = "password";
+            keyInp.autocomplete = "off";
+            keyInp.placeholder = existing?.has_key ? `已保存（${existing.key_hint}），留空保持不变` : "输入 API Key / Bearer Token";
+
+            const fProv = element("div", "waxa-studio-field");
+            fProv.append(element("label", "", "服务商类型"), provInp);
+            const fUrl = element("div", "waxa-studio-field");
+            fUrl.append(element("label", "", "Endpoint URL"), urlInp);
+            const fModel = element("div", "waxa-studio-field");
+            fModel.append(element("label", "", "模型 ID"), modelInp);
+            const fKey = element("div", "waxa-studio-field");
+            fKey.append(element("label", "", "API Key"), keyInp);
+            body.append(fProv, fUrl, fModel, fKey);
+        } else if (existing?.file_path) {
+            const pathHint = element("div", "waxa-studio-hint", `文件路径：${existing.file_path}`);
+            pathHint.style.wordBreak = "break-all";
+            body.append(pathHint);
+            const slotsText = formatSlotsSummary(existing.slots);
+            if (slotsText) {
+                body.append(element("div", "waxa-studio-hint", `识别节点槽位：${slotsText}`));
+            }
+        }
+
+        const ft = element("div", "waxa-studio-modal-foot");
+        const cancelBtn = element("button", "waxa-studio-btn", "取消");
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => backdrop.remove());
+        const saveBtn = element("button", "waxa-studio-btn is-primary", "保存");
+        saveBtn.type = "button";
+        saveBtn.addEventListener("click", async () => {
+            const payload = {
+                id: existing?.id || "",
+                source_kind: existing?.source_kind || "remote_api",
+                capability: capSel.value,
+                name: nameInp.value.trim(),
+                base_model: baseInp.value.trim(),
+                summary: sumInp.value.trim(),
+                enabled: existing ? existing.enabled : true,
+            };
+            if (!isWorkflowFile) {
+                payload.api_provider = provInp.value;
+                payload.endpoint_url = urlInp.value.trim();
+                payload.api_model = modelInp.value.trim();
+                if (keyInp.value.trim()) payload.api_key = keyInp.value.trim();
+            }
+            if (!payload.name) {
+                flash("请输入名称", "error");
+                return;
+            }
+            saveBtn.disabled = true;
+            try {
+                await call("/waxa/tools/save", { json: payload });
+                backdrop.remove();
+                flash("已保存接口配置", "success");
+                await onDone();
+            } finally {
+                saveBtn.disabled = false;
+            }
+        });
+        ft.append(cancelBtn, saveBtn);
+        modal.append(hd, body, ft);
+        backdrop.append(modal);
+        backdrop.addEventListener("click", (ev) => {
+            if (ev.target === backdrop) backdrop.remove();
+        });
+        document.body.append(backdrop);
+    }
+
+    async function paintToolsPage(host) {
+        const scroller = element("div", "waxa-studio-home-scroll");
+        const wrap = element("div", "waxa-studio-home-container");
+
+        const refreshData = async () => {
+            cachedData = await call("/waxa/tools/list");
+            renderBody();
+        };
+
+        const addApiBtn = element("button", "waxa-studio-btn is-accent-outline", "＋ 添加远程 API");
+        addApiBtn.type = "button";
+        addApiBtn.addEventListener("click", () => {
+            openToolEditModal(null, cachedData?.capabilities || [], refreshData);
+        });
+
+        const moreBtn = element("button", "waxa-studio-btn", "⋯");
+        moreBtn.type = "button";
+        moreBtn.title = "更多操作";
+        moreBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const settings = cachedData?.settings || {};
+            openCornerMenu(moreBtn, [
+                {
+                    text: "立即扫描工作流",
+                    onClick: async () => {
+                        if (!settings.workflow_root) {
+                            openWorkflowDirModal(settings, refreshData);
+                            return;
+                        }
+                        const res = await call("/waxa/tools/scan", { json: {} });
+                        flash(
+                            `扫描完成：共 ${res.scanned || 0} 个，新增 ${res.added || 0}，更新 ${res.updated || 0}`,
+                            "success",
+                        );
+                        await refreshData();
+                    },
+                },
+                {
+                    text: "设置工作流目录",
+                    onClick: () => openWorkflowDirModal(settings, refreshData),
+                },
+            ]);
+        });
+
+        const rightActions = element("div", "");
+        rightActions.style.cssText = "display:flex;gap:8px;align-items:center;";
+        rightActions.append(addApiBtn, moreBtn);
+
+        paintAppleHeader(
+            host,
+            "Tools",
+            "工作流接口、远程 API 与优先级调度",
+            rightActions,
+        );
+
+        const filterBar = element("div", "waxa-studio-filter-bar");
+        const listHost = element("div", "");
+        wrap.append(filterBar, listHost);
+        scroller.append(wrap);
+        host.append(scroller);
+
+        const movePriority = async (item, delta) => {
+            const all = (cachedData?.workflows || []).filter((w) => w.capability === item.capability);
+            const idx = all.findIndex((w) => w.id === item.id);
+            const targetIdx = idx + delta;
+            if (idx < 0 || targetIdx < 0 || targetIdx >= all.length) return;
+            const reordered = [...all];
+            const [moved] = reordered.splice(idx, 1);
+            reordered.splice(targetIdx, 0, moved);
+            await call("/waxa/tools/reorder", {
+                json: {
+                    capability: item.capability,
+                    ordered_ids: reordered.map((w) => w.id),
+                },
+            });
+            await refreshData();
+        };
+
+        const renderBody = () => {
+            filterBar.replaceChildren();
+            listHost.replaceChildren();
+            const workflows = cachedData?.workflows || [];
+            const caps = cachedData?.capabilities || [];
+            const settings = cachedData?.settings || {};
+
+            const tabs = [["all", `全部 (${workflows.length})`]];
+            for (const c of caps) {
+                const cnt = workflows.filter((w) => w.capability === c.id).length;
+                tabs.push([c.id, `${c.label} (${cnt})`]);
+            }
+            for (const [key, lbl] of tabs) {
+                const pill = element("button", `waxa-create-pill${activeCap === key ? " is-accent" : ""}`, lbl);
+                pill.type = "button";
+                pill.addEventListener("click", () => {
+                    activeCap = key;
+                    renderBody();
+                });
+                filterBar.append(pill);
+            }
+
+            const shown = activeCap === "all"
+                ? workflows
+                : workflows.filter((w) => w.capability === activeCap);
+
+            if (!shown.length) {
+                const empty = element(
+                    "div",
+                    "waxa-studio-empty-box",
+                    settings.workflow_root
+                        ? `当前分类暂无接口（工作流目录：${settings.workflow_root}）。点击右上角「⋯ → 立即扫描工作流」或「＋ 添加远程 API」。`
+                        : "尚未配置工作流目录，也没有添加远程 API。请点击右上角「⋯ → 设置工作流目录」或「＋ 添加远程 API」。",
+                );
+                listHost.append(empty);
+                return;
+            }
+
+            const grid = element("div", "waxa-studio-proj-grid");
+            for (const item of shown) {
+                const card = element("article", "waxa-studio-proj-card");
+                if (!item.enabled) card.style.opacity = "0.55";
+
+                const cover = element("div", "waxa-studio-proj-cover waxa-corner-host");
+                if (item.cover_url) {
+                    const img = document.createElement("img");
+                    img.src = item.cover_url;
+                    img.alt = item.name || "";
+                    img.loading = "lazy";
+                    cover.append(img);
+                } else {
+                    cover.append(
+                        element(
+                            "div",
+                            "waxa-studio-proj-placeholder",
+                            item.source_kind === "remote_api"
+                                ? (item.api_provider || "API").toUpperCase()
+                                : (FORMAT_LABELS[item.file_format] || "JSON"),
+                        ),
+                    );
+                }
+
+                // Top-Right: "..." menu
+                const cardMore = element("button", "waxa-corner-tr waxa-corner-icon", "⋯");
+                cardMore.type = "button";
+                cardMore.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    const menuItems = [
+                        { text: "编辑 / 参数配置", onClick: () => openToolEditModal(item, caps, refreshData) },
+                        { text: "上移优先级", onClick: () => void movePriority(item, -1) },
+                        { text: "下移优先级", onClick: () => void movePriority(item, 1) },
+                        {
+                            text: item.enabled ? "停用接口" : "启用接口",
+                            onClick: async () => {
+                                await call("/waxa/tools/save", {
+                                    json: { id: item.id, enabled: !item.enabled },
+                                });
+                                await refreshData();
+                            },
+                        },
+                    ];
+                    if (item.source_kind !== "comfyui") {
+                        menuItems.push({
+                            text: "删除接口",
+                            danger: true,
+                            onClick: async () => {
+                                const ok = await openConfirmModal({
+                                    title: "删除接口",
+                                    message: `确认删除「${item.name}」？`,
+                                    confirmLabel: "删除",
+                                    danger: true,
+                                });
+                                if (!ok) return;
+                                await call("/waxa/tools/delete", { json: { id: item.id } });
+                                await refreshData();
+                            },
+                        });
+                    }
+                    openCornerMenu(cardMore, menuItems);
+                });
+
+                // Bottom-Left: capability / format / base model badges
+                const bl = element("div", "waxa-corner-bl");
+                bl.append(element("span", "waxa-corner-tag", CAP_SHORT[item.capability] || item.capability));
+                bl.append(element("span", "waxa-corner-tag", FORMAT_LABELS[item.file_format] || item.file_format));
+                if (item.base_model) {
+                    bl.append(element("span", "waxa-corner-tag is-accent", item.base_model));
+                }
+                if (!item.enabled) {
+                    bl.append(element("span", "waxa-corner-tag", "已停用"));
+                }
+
+                // Bottom-Right: quick priority arrows (hover-revealed)
+                const br = element("div", "waxa-corner-br");
+                br.style.cssText = "display:flex;gap:4px;";
+                const upBtn = element("button", "waxa-corner-action", "↑");
+                upBtn.type = "button";
+                upBtn.title = "提高优先级";
+                upBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    void movePriority(item, -1);
+                });
+                const dnBtn = element("button", "waxa-corner-action", "↓");
+                dnBtn.type = "button";
+                dnBtn.title = "降低优先级";
+                dnBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    void movePriority(item, 1);
+                });
+                br.append(upBtn, dnBtn);
+
+                cover.append(cardMore, bl, br);
+                cover.addEventListener("click", (e) => {
+                    if (!e.target.closest("button")) openToolEditModal(item, caps, refreshData);
+                });
+
+                const bottom = element("div", "waxa-ep-card-bottom");
+                const info = element("div", "waxa-ep-card-info");
+                info.append(element("div", "waxa-studio-proj-title", item.name));
+                const subText =
+                    item.summary ||
+                    (item.source_kind === "remote_api" ? item.endpoint_url : formatSlotsSummary(item.slots)) ||
+                    item.api_model ||
+                    "";
+                if (subText) {
+                    const descEl = element("div", "waxa-ep-card-desc", subText);
+                    descEl.title = subText;
+                    info.append(descEl);
+                }
+                bottom.append(info);
+                bottom.addEventListener("click", () => openToolEditModal(item, caps, refreshData));
+
+                card.append(cover, bottom);
+                grid.append(card);
+            }
+            listHost.append(grid);
+        };
+
+        try {
+            await refreshData();
+        } catch (err) {
+            flash(err.message || "加载 Tools 列表失败", "error");
+        }
+    }
+
+    return { paintToolsPage };
+}
