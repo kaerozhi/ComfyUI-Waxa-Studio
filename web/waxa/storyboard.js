@@ -1567,7 +1567,13 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                 shotCardMap.set(shot.id, card);
                 if (inLtGroup) {
                     if (!activeLtGroupEl || activeLtGid !== gid) {
+                        let spanCount = 1;
+                        for (let k = itemPos + 1; k < sceneGroup.items.length; k += 1) {
+                            if (String(sceneGroup.items[k].shot.long_take_group_id || "") === gid) spanCount += 1;
+                            else break;
+                        }
                         activeLtGroupEl = element("div", "waxa-lt-group");
+                        activeLtGroupEl.style.setProperty("--lt-span", String(spanCount));
                         activeLtGid = gid;
                         grid.append(activeLtGroupEl);
                     }
@@ -1762,16 +1768,9 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                         bar.append(insertEmptyBtn, insertBtn, linkBtn, splitScnBtn, splitActBtn);
                     }
                     splitter.append(railPlus, bar);
-                    if (linkedRight && activeLtGroupEl) {
-                        activeLtGroupEl.append(splitter);
-                    } else {
-                        if (!linkedRight) {
-                            activeLtGroupEl = null;
-                            activeLtGid = "";
-                        }
-                        grid.append(splitter);
-                    }
-                } else {
+                    card.append(splitter);
+                }
+                if (!linkedRight) {
                     activeLtGroupEl = null;
                     activeLtGid = "";
                 }

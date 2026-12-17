@@ -1378,8 +1378,9 @@ html, body {
 
 /* Continuous long-take group: ( | | | ) zero-gap joined capsule */
 .waxa-lt-group {
-    display: inline-flex;
-    align-items: stretch;
+    grid-column: span var(--lt-span, 2);
+    display: grid;
+    grid-template-columns: repeat(var(--lt-span, 2), minmax(0, 1fr));
     gap: 0;
     border: 1.5px solid rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.72);
     border-radius: 12px;
@@ -1392,6 +1393,10 @@ html, body {
     border-radius: 0 !important;
     margin: 0 !important;
     background: transparent;
+}
+.waxa-lt-group .waxa-studio-shot-card.is-lt-mid,
+.waxa-lt-group .waxa-studio-shot-card.is-lt-end {
+    border-left: 1px solid rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.35) !important;
 }
 .waxa-lt-group .waxa-studio-shot-card.is-selected {
     box-shadow: inset 0 0 0 2px var(--waxa-prj-accent);
@@ -1411,22 +1416,15 @@ html, body {
     border-top-right-radius: 10.5px;
 }
 .waxa-lt-group .waxa-studio-splitter.is-lt-inner {
-    width: 1px;
-    flex: 0 0 1px;
-    margin: 0;
-    background: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.35);
-    overflow: visible;
+    right: -7px;
+    width: 14px;
 }
 .waxa-lt-group .waxa-studio-splitter.is-lt-inner::before {
-    display: none;
+    background: transparent;
+    height: 100%;
 }
-.waxa-lt-group .waxa-studio-splitter.is-lt-inner::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: -6px;
-    right: -6px;
+.waxa-lt-group .waxa-studio-splitter.is-lt-inner:hover::before {
+    background: var(--waxa-accent, #007aff);
 }
 
 .waxa-studio-more-btn {
