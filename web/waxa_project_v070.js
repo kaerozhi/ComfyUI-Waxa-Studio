@@ -2,7 +2,7 @@
 // Three focused views: Project List -> Project Workspace (Storyboard Timeline / Studio Assets / Cuts).
 
 import { openAssetChoiceModal, openConfirmModal, openPromptModal } from "./studio_dialogs.js";
-import { mountWaxaSidebar, openCreateDialog } from "./waxa_shell_v080.js";
+import { mountWaxaSidebar } from "./waxa_shell_v080.js";
 import { installLiveSync } from "./waxa/live_sync.js";
 import { applyWaxaTheme, installWaxaThemeRuntime } from "./waxa/theme_runtime.js";
 import { PLUGIN_VERSION } from "./waxa/version.js";
@@ -1267,9 +1267,9 @@ function attachChromeScroll(scrollEl) {
 
 function paintSettingsPage(host) {
     const page = element("div", "waxa-settings-page");
-    paintAppleHeader(page, "Settings", "系统配置、API 接入与媒体管理");
+    paintAppleHeader(page, "Settings", "系统配置与媒体管理");
     const urlTab = new URLSearchParams(window.location.search).get("tab");
-    let activeTab = ["appearance", "api", "folders", "security", "publish"].includes(urlTab) ? urlTab : "appearance";
+    let activeTab = ["appearance", "folders", "security", "publish"].includes(urlTab) ? urlTab : "appearance";
 
     const tabsBar = element("div", "waxa-settings-tabs");
     const body = element("div", "");
@@ -1277,7 +1277,6 @@ function paintSettingsPage(host) {
 
     const tabDefs = [
         ["appearance", "外观"],
-        ["api", "API"],
         ["folders", "文件夹管理"],
         ["security", "访问安全"],
         ["publish", "发布"],
@@ -1370,76 +1369,6 @@ function paintSettingsPage(host) {
             }
             card.append(pageRow);
             body.append(card);
-        } else if (activeTab === "api") {
-            const card = element("div", "waxa-settings-card");
-            card.append(element("h3", "", "AI 大模型接口（OpenAI 兼容）"));
-            let cur = {};
-            try { cur = await call("/waxa/ai/settings"); } catch {}
-            const presets = cur.presets || {};
-
-            const pSel = document.createElement("select");
-            pSel.className = "waxa-ai-input";
-            for (const [k, v] of Object.entries(presets)) {
-                const opt = document.createElement("option");
-                opt.value = k;
-                opt.textContent = v.label || k;
-                pSel.append(opt);
-            }
-            pSel.value = cur.provider || "openai";
-
-            const baseInp = element("input", "waxa-ai-input");
-            baseInp.value = cur.base_url || "";
-            const modelInp = element("input", "waxa-ai-input");
-            modelInp.value = cur.model || "";
-            const keyInp = element("input", "waxa-ai-input");
-            keyInp.type = "password";
-            keyInp.placeholder = cur.has_key ? `已保存（${cur.key_hint}），留空保持不变` : "sk-...";
-
-            pSel.addEventListener("change", () => {
-                const p = presets[pSel.value];
-                if (p?.base_url) baseInp.value = p.base_url;
-                if (p?.model) modelInp.value = p.model;
-            });
-
-            const f1 = element("div", "waxa-ai-field"); f1.append(element("label", "", "服务商预设"), pSel);
-            const f2 = element("div", "waxa-ai-field"); f2.append(element("label", "", "Base URL"), baseInp);
-            const f3 = element("div", "waxa-ai-field"); f3.append(element("label", "", "Model"), modelInp);
-            const f4 = element("div", "waxa-ai-field"); f4.append(element("label", "", "API Key"), keyInp);
-            const status = element("div", "waxa-studio-genmeta-empty", "");
-
-            const row = element("div", "waxa-create-bar");
-            const saveBtn = element("button", "waxa-shell-btn is-primary", "保存 AI 设置");
-            saveBtn.type = "button";
-            const testBtn = element("button", "waxa-shell-btn", "保存并测试连通性");
-            testBtn.type = "button";
-            const doSave = async () => {
-                const payload = { provider: pSel.value, base_url: baseInp.value.trim(), model: modelInp.value.trim() };
-                if (keyInp.value.trim()) payload.api_key = keyInp.value.trim();
-                return await call("/waxa/ai/settings", { json: payload });
-            };
-            saveBtn.addEventListener("click", async () => {
-                const r = await doSave();
-                status.textContent = r?.ok ? "已保存。" : "保存失败。";
-            });
-            testBtn.addEventListener("click", async () => {
-                status.textContent = "测试中…";
-                await doSave();
-                const r = await call("/waxa/ai/test", { json: {} });
-                status.textContent = r?.ok ? `连通成功（${r.model}）：${r.reply}` : (r?.message || "测试失败");
-            });
-            row.append(saveBtn, testBtn);
-            card.append(f1, f2, f3, f4, row, status);
-            body.append(card);
-
-            const provCard = element("div", "waxa-settings-card");
-            provCard.append(element("h3", "", "生产后端与 MCP"));
-            try {
-                const pr = await call("/waxa/providers");
-                for (const p of pr?.providers || []) {
-                    provCard.append(element("div", "waxa-studio-genmeta-empty", `${p.name} · ${p.url || ""} · ${p.status || "ready"}`));
-                }
-            } catch {}
-            body.append(provCard);
         } else if (activeTab === "folders") {
             const card = element("div", "waxa-settings-card");
             card.append(element("h3", "", "隐藏文件夹与过滤"));
@@ -1603,7 +1532,7 @@ function paintUnifiedHome(host) {
     paintAppleHeader(
         host,
         "Waxa Studio",
-        "开始创作、近期产出与项目工作台",
+        "近期产出与项目工作台",
         phoneAccessButton("手机访问"),
     );
     // Keep the Apple header fixed while the sections + footer scroll as one
@@ -1612,25 +1541,7 @@ function paintUnifiedHome(host) {
     const scroller = element("div", "waxa-studio-home-scroll");
     const wrap = element("div", "waxa-studio-home-container");
 
-    // 1. 开始创作（直通 Create 对话框）
-    const createSec = element("section", "waxa-studio-home-section");
-    const createBox = element("div", "waxa-studio-genmeta");
-    createBox.style.cssText = "padding:14px 16px;border-radius:var(--waxa-radius-md, 12px);display:flex;flex-direction:column;gap:10px;";
-    const quickInput = document.createElement("textarea");
-    quickInput.className = "waxa-create-textarea";
-    quickInput.style.minHeight = "96px";
-    quickInput.placeholder = "有了一点灵感？直接写下来，或点击右侧打开完整创作对话框…";
-    const bar = element("div", "");
-    bar.style.cssText = "display:flex;align-items:center;justify-content:flex-end;gap:8px;";
-    const openBtn = element("button", "waxa-studio-btn is-primary", "打开 AI 创作对话框");
-    openBtn.type = "button";
-    openBtn.addEventListener("click", () => openCreateDialog(quickInput.value.trim()));
-    bar.append(openBtn);
-    createBox.append(quickInput, bar);
-    createSec.append(createBox);
-    wrap.append(createSec);
-
-    // 2. 近期产出（流式原比例两端对齐双行展示，打通 Assets）
+    // 1. 近期产出（流式原比例两端对齐双行展示，打通 Assets）
     const recentSec = element("section", "waxa-studio-home-section");
     const recentHead = element("div", "waxa-studio-home-head");
     recentHead.append(element("h2", "waxa-studio-home-title", "近期产出"));

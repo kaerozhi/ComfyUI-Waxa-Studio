@@ -505,7 +505,7 @@ class SecurityTestCase(unittest.IsolatedAsyncioTestCase):
         )
         auth_js = (PACK_DIR / "web" / "waxa_auth_v081.js").read_text(encoding="utf-8")
         self.assertNotIn('modelSelect.innerHTML = `<option value="${cur}">${cur}</option>`', shell)
-        self.assertIn("currentOption.textContent = cur", shell)
+        self.assertNotIn("openCreateDialog", shell)
         self.assertIn("safeExternalHttpUrl(pub.url)", project)
         self.assertIn('openLink.rel = "noopener noreferrer"', project)
         self.assertIn('["security", "访问安全"]', project)

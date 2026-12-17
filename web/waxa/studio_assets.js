@@ -648,79 +648,8 @@ function paintEpisodesTab(host) {
         ? allEps.filter((e) => e.lifecycle === "archived")
         : [];
     const allShots = proj.shots || [];
-    const docs = proj.documents || [];
 
     const pageWrap = element("div", "waxa-studio-home-container");
-
-    // 0. 灵感创作（自由文字 / 小说章节 / 脚本 + 内联媒体槽）
-    const docSection = element("section", "waxa-studio-home-section");
-    const docHead = element("div", "waxa-studio-home-head");
-    const docHeadLeft = element("div", "waxa-studio-home-head-left");
-    docHeadLeft.append(
-        element("h2", "waxa-studio-home-title", "灵感创作"),
-        element("span", "waxa-studio-home-sub", `共 ${docs.length} 篇`),
-    );
-    const newDocBtn = element("button", "waxa-studio-btn is-accent-outline", "＋ 新建灵感 / 章节");
-    newDocBtn.type = "button";
-    newDocBtn.addEventListener("click", async () => {
-        const title = await openPromptModal({
-            title: "新建灵感 / 章节文档",
-            label: "文档标题（如：第一章 雨夜重逢 / 角色设定随记）",
-            defaultValue: `新文档 ${docs.length + 1}`,
-        });
-        if (title === null) return;
-        const res = await call("/waxa/projects/documents", {
-            json: { action: "create", project_id: proj.id, kind: "chapter", title: title.trim() || "未命名文档" },
-        });
-        state.selectedDocId = res.document?.id || null;
-        state.tab = "doc_editor";
-        await reloadProject();
-    });
-    docHead.append(docHeadLeft, newDocBtn);
-    docSection.append(docHead);
-    if (!docs.length) {
-        docSection.append(
-            element(
-                "div",
-                "waxa-studio-empty-box",
-                "在这里记录零散灵感、撰写连载小说章节或脚本，并在任意段落挂载插图/音频槽；无需进入视频时间轴即可独立完成图文创作。",
-            ),
-        );
-    } else {
-        const docGrid = element("div", "waxa-ep-pub-list");
-        for (const d of docs) {
-            const row = element("div", "waxa-ep-pub-row");
-            row.style.cursor = "pointer";
-            const slotCount = (d.slots || []).length;
-            const emptySlots = (d.slots || []).filter((s) => !s.asset_id).length;
-            const left = element("div");
-            left.append(
-                element("div", "waxa-studio-proj-title", `[${DOC_KIND_LABELS[d.kind] || d.kind}] ${d.title}`),
-                element(
-                    "div",
-                    "waxa-studio-hint",
-                    `${slotCount} 媒体槽${emptySlots ? `（${emptySlots} 待生成）` : ""} · 更新于 ${d.updated_at || ""}`,
-                ),
-            );
-            const openBtn = element("button", "waxa-studio-btn is-subtle", "打开编辑");
-            openBtn.type = "button";
-            openBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                state.selectedDocId = d.id;
-                state.tab = "doc_editor";
-                paint();
-            });
-            row.addEventListener("click", () => {
-                state.selectedDocId = d.id;
-                state.tab = "doc_editor";
-                paint();
-            });
-            row.append(left, openBtn);
-            docGrid.append(row);
-        }
-        docSection.append(docGrid);
-    }
-    pageWrap.append(docSection);
 
     const epSection = element("section", "waxa-studio-home-section");
     const epHead = element("div", "waxa-studio-home-head");
