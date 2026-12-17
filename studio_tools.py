@@ -769,45 +769,61 @@ def startup_auto_scan() -> dict[str, Any] | None:
 # ------------------------------------------------------------------ Phase 2: LoRA Scanner, Scope Bindings & Character Recipes
 
 LORA_CATEGORIES: list[dict[str, Any]] = [
-    {"id": "accel", "label": "加速", "subs": []},
-    {"id": "style", "label": "风格", "subs": ["写实", "3DCG", "半写实", "动漫", "艺术"]},
-    {"id": "function", "label": "功能", "subs": ["NSFW", "动作", "身体"]},
-    {"id": "character", "label": "角色", "subs": []},
+    {"id": "action", "label": "Action · 动作辅助增强"},
+    {"id": "art", "label": "Art · 绘画艺术风格"},
+    {"id": "body", "label": "Body · 人体增强"},
+    {"id": "characters", "label": "Characters · 角色"},
+    {"id": "edit", "label": "Edit · 编辑增强"},
+    {"id": "nsfw", "label": "NSFW"},
+    {"id": "realistic", "label": "Realistic · 写实风格"},
+    {"id": "semi_realistic", "label": "Semi-Realistic · 半写实风格"},
+    {"id": "turbo", "label": "Turbo · 加速 LoRA"},
 ]
 
 _LORA_CAT_ALIASES: dict[str, str] = {
-    "加速": "accel",
-    "accel": "accel",
-    "turbo": "accel",
-    "lightning": "accel",
-    "lcm": "accel",
-    "风格": "style",
-    "style": "style",
-    "功能": "function",
-    "function": "function",
-    "func": "function",
-    "角色": "character",
-    "character": "character",
-    "char": "character",
-}
-
-_LORA_SUB_ALIASES: dict[str, tuple[str, str]] = {
-    "写实": ("style", "写实"),
-    "realistic": ("style", "写实"),
-    "3dcg": ("style", "3DCG"),
-    "3d": ("style", "3DCG"),
-    "半写实": ("style", "半写实"),
-    "semi": ("style", "半写实"),
-    "动漫": ("style", "动漫"),
-    "anime": ("style", "动漫"),
-    "艺术": ("style", "艺术"),
-    "art": ("style", "艺术"),
-    "nsfw": ("function", "NSFW"),
-    "动作": ("function", "动作"),
-    "action": ("function", "动作"),
-    "pose": ("function", "动作"),
-    "身体": ("function", "身体"),
-    "body": ("function", "身体"),
+    "action": "action",
+    "动作": "action",
+    "动作辅助": "action",
+    "动作辅助增强": "action",
+    "pose": "action",
+    "art": "art",
+    "绘画艺术风格": "art",
+    "绘画": "art",
+    "艺术": "art",
+    "动漫": "art",
+    "anime": "art",
+    "插画": "art",
+    "illustration": "art",
+    "传统绘画": "art",
+    "body": "body",
+    "人体": "body",
+    "人体增强": "body",
+    "身体": "body",
+    "characters": "characters",
+    "character": "characters",
+    "char": "characters",
+    "角色": "characters",
+    "edit": "edit",
+    "编辑": "edit",
+    "编辑增强": "edit",
+    "nsfw": "nsfw",
+    "realistic": "realistic",
+    "写实": "realistic",
+    "写实风格": "realistic",
+    "semi-realistic": "semi_realistic",
+    "semi_realistic": "semi_realistic",
+    "semi": "semi_realistic",
+    "半写实": "semi_realistic",
+    "半写实风格": "semi_realistic",
+    "3dcg": "semi_realistic",
+    "3d": "semi_realistic",
+    "cg": "semi_realistic",
+    "turbo": "turbo",
+    "加速": "turbo",
+    "加速lora": "turbo",
+    "accel": "turbo",
+    "lightning": "turbo",
+    "lcm": "turbo",
 }
 
 
@@ -855,20 +871,15 @@ def _read_sidecar_lora_info(file_path: str) -> tuple[str, str]:
 def _classify_lora_relpath(rel_path: str) -> tuple[str, str]:
     parts = [p.strip() for p in re.split(r"[\\/]+", rel_path) if p.strip()]
     cat = "other"
-    sub = ""
     for seg in parts[:-1]:
-        low = seg.lower()
-        if seg in _LORA_SUB_ALIASES:
-            cat, sub = _LORA_SUB_ALIASES[seg]
-            continue
-        if low in _LORA_SUB_ALIASES:
-            cat, sub = _LORA_SUB_ALIASES[low]
-            continue
+        low = seg.lower().replace(" ", "")
         if seg in _LORA_CAT_ALIASES:
             cat = _LORA_CAT_ALIASES[seg]
+        elif seg.lower() in _LORA_CAT_ALIASES:
+            cat = _LORA_CAT_ALIASES[seg.lower()]
         elif low in _LORA_CAT_ALIASES:
             cat = _LORA_CAT_ALIASES[low]
-    return cat, sub
+    return cat, ""
 
 
 def _default_lora_root() -> str:
@@ -1005,8 +1016,10 @@ def list_tools_loras(
     clauses: list[str] = []
     params: list[Any] = []
     if category and category != "all":
+        raw_cat = str(category).strip()
+        norm_cat = _LORA_CAT_ALIASES.get(raw_cat.lower().replace(" ", ""), _LORA_CAT_ALIASES.get(raw_cat.lower(), raw_cat))
         clauses.append("category = ?")
-        params.append(str(category).strip())
+        params.append(norm_cat)
     if sub_category and sub_category != "all":
         clauses.append("sub_category = ?")
         params.append(str(sub_category).strip())

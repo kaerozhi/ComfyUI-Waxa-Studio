@@ -30,6 +30,7 @@ export function createToolsPage(ctx) {
 
     let cachedData = null;
     let activeCap = "all";
+    let activeLoraCat = "all";
 
     function formatSlotsSummary(slots) {
         if (!slots || typeof slots !== "object") return "";
@@ -406,15 +407,39 @@ export function createToolsPage(ctx) {
                 }
                 const loraCats = cachedLoras?.categories || [];
                 const catMap = new Map(loraCats.map((c) => [c.id, c.label]));
+                const lCatBar = element("div", "");
+                lCatBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;";
+                const catTabs = [["all", `全部 (${lorasList.length})`]];
+                for (const c of loraCats) {
+                    const cnt = lorasList.filter((l) => l.category === c.id).length;
+                    if (cnt > 0) catTabs.push([c.id, `${c.label} (${cnt})`]);
+                }
+                const otherCnt = lorasList.filter((l) => !catMap.has(l.category)).length;
+                if (otherCnt > 0) catTabs.push(["other", `未分类 (${otherCnt})`]);
+                for (const [cid, clbl] of catTabs) {
+                    const cp = element("button", `waxa-create-pill${activeLoraCat === cid ? " is-accent" : ""}`, clbl);
+                    cp.type = "button";
+                    cp.addEventListener("click", () => {
+                        activeLoraCat = cid;
+                        renderBody();
+                    });
+                    lCatBar.append(cp);
+                }
+                listHost.append(lCatBar);
+
+                const shownLoras = activeLoraCat === "all"
+                    ? lorasList
+                    : activeLoraCat === "other"
+                    ? lorasList.filter((l) => !catMap.has(l.category))
+                    : lorasList.filter((l) => l.category === activeLoraCat);
                 const lGrid = element("div", "waxa-ep-pub-list");
-                for (const lr of lorasList) {
+                for (const lr of shownLoras) {
                     const row = element("div", "waxa-ep-pub-row");
                     const left = element("div", "");
                     const catLbl = catMap.get(lr.category) || lr.category || "未分类";
-                    const subLbl = lr.sub_category ? ` / ${lr.sub_category}` : "";
                     left.append(
                         element("div", "waxa-studio-proj-title", lr.name),
-                        element("div", "waxa-studio-hint", `${catLbl}${subLbl}${lr.base_model ? ` · 底模 ${lr.base_model}` : ""}${lr.trigger_words ? ` · 触发词：${lr.trigger_words}` : ""}`),
+                        element("div", "waxa-studio-hint", `${catLbl}${lr.base_model ? ` · 底模 ${lr.base_model}` : ""}${lr.trigger_words ? ` · 触发词：${lr.trigger_words}` : ""}`),
                     );
                     const right = element("div", "");
                     right.append(element("span", "waxa-corner-tag", lr.rel_path || lr.name));
@@ -684,7 +709,9 @@ export async function openScopeBindingsModal({ scopeType, scopeId = "", title = 
         fWf.append(element("label", "", "指定工作流 / 接口（优先级：单集 > 项目 > 全局）"), wfSel);
         body.append(fWf);
 
-        const buildLoraPicker = (labelText, catId, initialList) => {
+        const loraCatLabelMap = new Map((lorasRes?.categories || []).map((c) => [c.id, c.label]));
+        const buildLoraPicker = (labelText, catIds, initialList) => {
+            const catSet = new Set(Array.isArray(catIds) ? catIds : [catIds]);
             const box = element("div", "waxa-studio-field");
             box.append(element("label", "", labelText));
             const selected = Array.isArray(initialList) ? [...initialList] : [];
@@ -711,14 +738,14 @@ export async function openScopeBindingsModal({ scopeType, scopeId = "", title = 
             addRow.style.cssText = "display:flex;gap:8px;align-items:center;margin-top:6px;";
             const sel = element("select", "waxa-studio-select");
             sel.style.flex = "1";
-            const catLoras = loras.filter((l) => l.category === catId);
+            const catLoras = loras.filter((l) => catSet.has(l.category));
             const ph = element("option", "", catLoras.length ? "选择 LoRA 添加…" : "暂无该分类 LoRA（请先在 Tools 扫描 LoRA 目录）");
             ph.value = "";
             sel.append(ph);
             for (const l of catLoras) {
-                const sub = l.sub_category ? `[${l.sub_category}] ` : "";
+                const catTag = catSet.size > 1 ? `[${(loraCatLabelMap.get(l.category) || l.category).split(" · ")[0]}] ` : "";
                 const bm = l.base_model ? ` (${l.base_model})` : "";
-                const opt = element("option", "", `${sub}${l.name}${bm}`);
+                const opt = element("option", "", `${catTag}${l.name}${bm}`);
                 opt.value = l.id;
                 sel.append(opt);
             }
@@ -737,7 +764,7 @@ export async function openScopeBindingsModal({ scopeType, scopeId = "", title = 
                     name: found.name,
                     rel_path: found.rel_path,
                     base_model: found.base_model,
-                    sub_category: found.sub_category,
+                    category: found.category,
                     weight: Number(wInp.value || 1.0),
                 });
                 renderChips();
@@ -747,9 +774,9 @@ export async function openScopeBindingsModal({ scopeType, scopeId = "", title = 
             return { box, getValue: () => selected };
         };
 
-        const accelPicker = buildLoraPicker("默认加速 LoRA", "accel", curB.accel_loras);
-        const stylePicker = buildLoraPicker("默认风格 LoRA（写实 / 3DCG / 半写实 / 动漫 / 艺术）", "style", curB.style_loras);
-        const funcPicker = buildLoraPicker("默认功能 LoRA（NSFW / 动作 / 身体）", "function", curB.func_loras);
+        const accelPicker = buildLoraPicker("默认加速 LoRA (Turbo)", ["turbo"], curB.accel_loras);
+        const stylePicker = buildLoraPicker("默认风格 LoRA (Realistic / Semi-Realistic / Art)", ["realistic", "semi_realistic", "art"], curB.style_loras);
+        const funcPicker = buildLoraPicker("默认功能 LoRA (Action / Body / Edit / NSFW)", ["action", "body", "edit", "nsfw"], curB.func_loras);
         body.append(accelPicker.box, stylePicker.box, funcPicker.box);
 
         const saveCapBtn = element("button", "waxa-studio-btn is-primary", `保存「${caps.find((c) => c.id === curCap)?.label || curCap}」配置`);

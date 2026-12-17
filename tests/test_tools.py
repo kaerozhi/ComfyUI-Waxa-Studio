@@ -127,25 +127,25 @@ class StudioToolsPhase1Tests(unittest.TestCase):
 
         lora_root = os.path.join(self._tmp.name, "loras")
         _make_safetensors_with_meta(
-            os.path.join(lora_root, "加速", "moss_turbo.safetensors"),
+            os.path.join(lora_root, "Turbo", "moss_turbo.safetensors"),
             {"ss_base_model_version": "Moss"},
         )
         _make_safetensors_with_meta(
-            os.path.join(lora_root, "风格", "写实", "film_real.safetensors"),
+            os.path.join(lora_root, "Realistic", "film_real.safetensors"),
             {"ss_base_model_version": "Moss"},
         )
         _make_safetensors_with_meta(
-            os.path.join(lora_root, "功能", "动作", "walk_pose.safetensors"),
+            os.path.join(lora_root, "Action", "walk_pose.safetensors"),
             {"ss_base_model_version": "Moss"},
         )
         _make_safetensors_with_meta(
-            os.path.join(lora_root, "角色", "Moss", "xiaowu_moss.safetensors"),
+            os.path.join(lora_root, "Characters", "Moss", "xiaowu_moss.safetensors"),
             {"ss_base_model_version": "Moss"},
         )
-        with open(os.path.join(lora_root, "角色", "Moss", "xiaowu_moss.civitai.info"), "w", encoding="utf-8") as fh:
+        with open(os.path.join(lora_root, "Characters", "Moss", "xiaowu_moss.civitai.info"), "w", encoding="utf-8") as fh:
             json.dump({"baseModel": "Moss", "trainedWords": ["xiaowu", "hanfu"]}, fh)
         _make_safetensors_with_meta(
-            os.path.join(lora_root, "角色", "Krea2", "xiaowu_krea2.safetensors"),
+            os.path.join(lora_root, "Characters", "Krea2", "xiaowu_krea2.safetensors"),
             {"ss_base_model_version": "Krea2"},
         )
 
@@ -155,11 +155,13 @@ class StudioToolsPhase1Tests(unittest.TestCase):
         self.assertTrue(lres["ok"])
         self.assertEqual(lres["scanned"], 5)
 
-        style_loras = studio_tools.list_tools_loras(category="style", sub_category="写实")
-        self.assertEqual(len(style_loras), 1)
-        func_loras = studio_tools.list_tools_loras(category="function", sub_category="动作")
-        self.assertEqual(len(func_loras), 1)
-        moss_chars = studio_tools.list_tools_loras(category="character", base_model="Moss")
+        real_loras = studio_tools.list_tools_loras(category="realistic")
+        self.assertEqual(len(real_loras), 1)
+        action_loras = studio_tools.list_tools_loras(category="action")
+        self.assertEqual(len(action_loras), 1)
+        turbo_loras = studio_tools.list_tools_loras(category="turbo")
+        self.assertEqual(len(turbo_loras), 1)
+        moss_chars = studio_tools.list_tools_loras(category="characters", base_model="Moss")
         self.assertEqual(len(moss_chars), 1)
         self.assertEqual(moss_chars[0]["trigger_words"], "xiaowu, hanfu")
 
