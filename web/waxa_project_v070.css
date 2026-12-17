@@ -52,66 +52,7 @@ html, body {
     -moz-osx-font-smoothing: grayscale;
 }
 
-.waxa-prj-app {
-    display: flex;
-    flex-direction: column;
-    height: 100vh;
-    height: 100dvh;
-    overflow: hidden;
-}
-
 /* ------------------------------------------------------------------------ top */
-
-.waxa-prj-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 12px 22px;
-    border-bottom: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel);
-    backdrop-filter: saturate(180%) blur(20px);
-    flex: none;
-}
-
-.waxa-prj-brand { display: flex; align-items: center; gap: 10px; }
-
-.waxa-prj-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: none;
-}
-
-.waxa-prj-settings-btn {
-    width: 34px;
-    height: 34px;
-    border-radius: 999px;
-    border: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel-2);
-    color: var(--waxa-prj-dim);
-    font-size: 16px;
-    line-height: 1;
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
-}
-
-.waxa-prj-settings-btn:hover {
-    color: var(--waxa-prj-text);
-    border-color: var(--waxa-prj-accent);
-}
-
-.waxa-prj-brand-link {
-    color: var(--waxa-prj-text);
-    font-size: 17px;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    text-decoration: none;
-}
-
-.waxa-prj-brand-link:hover { color: var(--waxa-prj-accent-dim); }
 
 .waxa-view-sep {
     color: rgb(255 255 255 / 0.22);
@@ -267,516 +208,16 @@ html, body {
     text-decoration: none;
 }
 
-.waxa-prj-toplink {
-    color: var(--waxa-prj-dim);
-    font-size: 12px;
-    text-decoration: none;
-}
-
-.waxa-prj-toplink:hover { color: var(--waxa-prj-text); }
-
-.waxa-prj-primary,
-.waxa-prj-add,
-.waxa-prj-danger,
-.waxa-prj-link {
-    border: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel-2);
-    color: var(--waxa-prj-text);
-    border-radius: 6px;
-    padding: 5px 10px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-}
-
-.waxa-prj-primary {
-    border-color: var(--waxa-prj-accent);
-    background: var(--waxa-prj-accent);
-    color: #fff;
-    font-weight: 600;
-}
-
-.waxa-prj-primary:hover { background: var(--waxa-prj-accent-dim); }
-.waxa-prj-primary:disabled { opacity: 0.45; cursor: default; }
-
-.waxa-prj-add:hover,
-.waxa-prj-link:hover { border-color: var(--waxa-prj-accent); }
-
-.waxa-prj-add.is-flat {
-    background: transparent;
-    color: var(--waxa-prj-dim);
-    border-style: dashed;
-}
-
-.waxa-prj-danger {
-    border-color: #4a2b2b;
-    color: #e08b88;
-    background: transparent;
-}
-
-.waxa-prj-danger:hover { border-color: var(--waxa-prj-bad); color: #fff; background: #3a2020; }
-
-.waxa-prj-link { border: none; background: none; color: var(--waxa-prj-accent-dim); padding: 0 4px; }
-
 /* ----------------------------------------------------------------------- view */
 
-.waxa-prj-view {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 18px 22px 44px;
-}
-
-.waxa-prj-view.is-editor {
-    padding: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-}
-
-.waxa-prj-flex { flex: 1; }
-
-.waxa-prj-status { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--waxa-prj-dim); min-height: 18px; }
-
-.waxa-prj-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--waxa-prj-dim); }
-.waxa-prj-dot.is-busy { background: #d9a441; }
-.waxa-prj-dot.is-ok { background: var(--waxa-prj-accent-dim); }
-.waxa-prj-dot.is-bad { background: var(--waxa-prj-bad); }
-
-.waxa-prj-input {
-    width: 100%;
-    max-width: 240px;
-    background: var(--waxa-prj-panel-2);
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 5px;
-    color: var(--waxa-prj-text);
-    font: inherit;
-    padding: 3px 7px;
-    outline: none;
-}
-
-.waxa-prj-input:focus { border-color: var(--waxa-prj-accent); }
-.waxa-prj-input.is-small { font-size: 12px; padding: 2px 6px; }
-
 /* ----------------------------------------------------------------- list view */
-
-.waxa-prj-listhead {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 2px 0 16px;
-}
-
-.waxa-prj-ltitle { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.01em; }
-.waxa-prj-lcount { font-size: 11.5px; color: var(--waxa-prj-faint); }
-
-.waxa-prj-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(208px, 1fr));
-    gap: 14px;
-}
-
-.waxa-prj-pcard {
-    display: flex;
-    flex-direction: column;
-    padding: 0;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 9px;
-    background: #17171b;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    overflow: hidden;
-}
-
-.waxa-prj-pcard:hover { border-color: var(--waxa-prj-accent); }
-
-.waxa-prj-pcover { aspect-ratio: 16 / 9; background: #111; overflow: hidden; }
-.waxa-prj-pcovermedia { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-.waxa-prj-pcovermedia.is-empty {
-    display: grid;
-    place-items: center;
-    color: #5d5d5d;
-    font-size: 11px;
-    letter-spacing: 0.1em;
-}
-
-.waxa-prj-pbody { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px 10px; }
-.waxa-prj-pname { font-size: 13px; font-weight: 600; }
-.waxa-prj-pmeta { font-size: 11px; color: var(--waxa-prj-dim); font-variant-numeric: tabular-nums; }
-
-.waxa-prj-empty {
-    margin-top: 40px;
-    padding: 28px;
-    border: 1px dashed var(--waxa-prj-line);
-    border-radius: 10px;
-    color: var(--waxa-prj-dim);
-    max-width: 560px;
-}
-
-.waxa-prj-empty h2 { margin: 0 0 6px; color: var(--waxa-prj-text); font-size: 15px; }
 
 /* ----------------------------------------------------------------- home view */
 
 /* The overview is a title, a line of numbers and a few rules — not a card per
    fact. Everything here is aligned to one grid so the page reads top to bottom. */
 
-.waxa-prj-hometop {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 0 0 16px;
-}
-
-.waxa-prj-backlink {
-    border: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel);
-    color: var(--waxa-prj-dim);
-    border-radius: 7px;
-    padding: 4px 10px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-}
-
-.waxa-prj-backlink:hover { color: var(--waxa-prj-text); border-color: #3a3a42; }
-
-.waxa-prj-hero {
-    display: flex;
-    align-items: flex-start;
-    gap: 28px;
-    max-width: 1280px;
-}
-
-.waxa-prj-herobody {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-}
-
-.waxa-prj-kicker {
-    font-size: 9.5px;
-    font-weight: 500;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--waxa-prj-faint);
-}
-
-.waxa-prj-heroname {
-    width: 100%;
-    border: none;
-    border-bottom: 1px solid transparent;
-    background: transparent;
-    padding: 0 0 2px;
-    color: var(--waxa-prj-text);
-    font: inherit;
-    font-size: 34px;
-    font-weight: 650;
-    letter-spacing: -0.015em;
-    line-height: 1.1;
-    outline: none;
-}
-
-.waxa-prj-heroname:hover { border-bottom-color: #2e2e35; }
-.waxa-prj-heroname:focus { border-bottom-color: var(--waxa-prj-accent); }
-
-.waxa-prj-herometa {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--waxa-prj-dim);
-    font-variant-numeric: tabular-nums;
-}
-
-.waxa-prj-metadot { color: #3a3a41; }
-
-.waxa-prj-heratags {
-    width: 100%;
-    border: 1px solid var(--waxa-prj-line-soft);
-    background: #17171b;
-    margin-left: -7px;
-    padding: 3px 7px;
-    border-radius: 6px;
-    color: var(--waxa-prj-text-2);
-    font: inherit;
-    font-size: 12px;
-    outline: none;
-}
-
-.waxa-prj-heratags::placeholder { color: var(--waxa-prj-faint); }
-.waxa-prj-heratags:hover { border-color: var(--waxa-prj-line); }
-.waxa-prj-heratags:focus { border-color: var(--waxa-prj-accent); background: var(--waxa-prj-panel-2); }
-
-.waxa-prj-syn {
-    margin-top: 3px;
-    padding: 9px 12px 8px;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 10px;
-    background: #17171b;
-}
-
-.waxa-prj-synhead { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-
-.waxa-prj-synlabel {
-    font-size: 11.5px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: #c8c8c8;
-}
-
-.waxa-prj-syntoggle {
-    border: none;
-    background: none;
-    padding: 0;
-    color: var(--waxa-prj-dim);
-    font: inherit;
-    font-size: 11.5px;
-    cursor: pointer;
-}
-
-.waxa-prj-syntoggle:hover { color: var(--waxa-prj-accent-dim); }
-
-.waxa-prj-syntext {
-    width: 100%;
-    max-height: 72px;
-    border: none;
-    background: transparent;
-    color: #c9c9c9;
-    font: inherit;
-    font-size: 12.5px;
-    line-height: 1.72;
-    padding: 0;
-    outline: none;
-    resize: vertical;
-    overflow: auto;
-}
-
-.waxa-prj-syn.is-open .waxa-prj-syntext { max-height: 62vh; }
-
-.waxa-prj-heroside { flex: none; width: 300px; }
-
-.waxa-prj-cover {
-    position: relative;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    border-radius: 9px;
-    overflow: hidden;
-    background: #101010;
-    border: 1px solid var(--waxa-prj-line);
-}
-
-.waxa-prj-coverfill { position: absolute; inset: 0; }
-
-.waxa-prj-covermedia { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-.waxa-prj-covermedia.is-empty {
-    display: grid;
-    place-items: center;
-    color: var(--waxa-prj-faint);
-    font-size: 11px;
-    letter-spacing: 0.12em;
-}
-
-.waxa-prj-covertools {
-    position: absolute;
-    left: 6px;
-    right: 6px;
-    bottom: 6px;
-    display: flex;
-    gap: 6px;
-    opacity: 0;
-    transition: opacity 0.12s ease;
-}
-
-.waxa-prj-cover:hover .waxa-prj-covertools,
-.waxa-prj-cover:focus-within .waxa-prj-covertools { opacity: 1; }
-
-.waxa-prj-covertools .waxa-prj-mini {
-    background: rgba(0, 0, 0, 0.72);
-    border-color: rgba(255, 255, 255, 0.16);
-}
-
 /* One section = a kicker, a title, its tools, then content with no frame. */
-
-.waxa-prj-sec {
-    margin-top: 26px;
-    max-width: 1280px;
-    padding-top: 18px;
-    border-top: 1px solid var(--waxa-prj-line-soft);
-}
-
-.waxa-prj-sechead.is-top {
-    display: flex;
-    align-items: flex-end;
-    gap: 12px;
-    margin-bottom: 12px;
-}
-
-.waxa-prj-sectitle {
-    display: grid;
-    grid-template-columns: auto auto;
-    column-gap: 10px;
-    row-gap: 2px;
-    align-items: baseline;
-}
-
-.waxa-prj-sectitle .waxa-prj-kicker { grid-column: 1 / -1; }
-
-.waxa-prj-sech { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -0.005em; }
-
-.waxa-prj-seccount { font-size: 11.5px; color: var(--waxa-prj-faint); font-variant-numeric: tabular-nums; }
-
-.waxa-prj-sectools { display: flex; align-items: center; gap: 8px; }
-
-.waxa-prj-select {
-    /* Chromium paints native selects with its own dark palette and ignores the
-       author background, so the caret is drawn here instead. */
-    appearance: none;
-    -webkit-appearance: none;
-    background-color: var(--waxa-prj-panel-2);
-    background-image: linear-gradient(45deg, transparent 50%, #9a9a9a 50%),
-        linear-gradient(135deg, #9a9a9a 50%, transparent 50%);
-    background-position: calc(100% - 12px) 52%, calc(100% - 8px) 52%;
-    background-size: 4px 4px, 4px 4px;
-    background-repeat: no-repeat;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 5px;
-    color: var(--waxa-prj-text);
-    font: inherit;
-    font-size: 11.5px;
-    padding: 3px 22px 3px 8px;
-    outline: none;
-    cursor: pointer;
-}
-
-.waxa-prj-select:focus { border-color: var(--waxa-prj-accent); }
-.waxa-prj-select.is-kind { flex: none; }
-
-.waxa-prj-epgrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-    gap: 18px 20px;
-}
-
-.waxa-prj-epcard { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-
-.waxa-prj-epcover {
-    position: relative;
-    aspect-ratio: 16 / 9;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 10px;
-    overflow: hidden;
-    background: #101010;
-    cursor: pointer;
-}
-
-.waxa-prj-epcover:hover { border-color: #4d4d4d; }
-
-.waxa-prj-epfill { position: absolute; inset: 0; }
-
-.waxa-prj-epmedia { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-.waxa-prj-epempty {
-    display: grid;
-    place-items: center;
-    height: 100%;
-    color: var(--waxa-prj-faint);
-    font-size: 10.5px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-}
-
-.waxa-prj-epbadge {
-    position: absolute;
-    left: 10px;
-    top: 10px;
-    padding: 2px 7px;
-    border-radius: 4px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(10, 10, 10, 0.72);
-    font-size: 10.5px;
-    letter-spacing: 0.04em;
-    color: #dcdcdc;
-}
-
-.waxa-prj-eptools {
-    position: absolute;
-    right: 8px;
-    top: 8px;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    opacity: 0;
-    transition: opacity 0.12s ease;
-}
-
-.waxa-prj-epcover:hover .waxa-prj-eptools,
-.waxa-prj-epcover:focus-within .waxa-prj-eptools { opacity: 1; }
-
-.waxa-prj-eptools .waxa-prj-select,
-.waxa-prj-eptools .waxa-prj-icon { background: rgba(12, 12, 12, 0.82); }
-
-.waxa-prj-epfoot { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-
-.waxa-prj-eptitle {
-    flex: 1;
-    min-width: 0;
-    border: none;
-    background: none;
-    padding: 0;
-    color: var(--waxa-prj-text);
-    font: inherit;
-    font-size: 14.5px;
-    font-weight: 600;
-    text-align: left;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    cursor: pointer;
-}
-
-.waxa-prj-eptitle:hover { color: var(--waxa-prj-accent-dim); }
-
-.waxa-prj-epmeta {
-    flex: none;
-    font-size: 11.5px;
-    color: var(--waxa-prj-dim);
-    font-variant-numeric: tabular-nums;
-}
-
-.waxa-prj-resrow { display: flex; flex-wrap: wrap; gap: 8px; }
-
-.waxa-prj-reschip {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    padding: 3px 9px;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 999px;
-    font-size: 11.5px;
-    color: var(--waxa-prj-dim);
-}
-
-.waxa-prj-reschip b { color: var(--waxa-prj-text); font-weight: 600; }
-
-.waxa-prj-hint { color: var(--waxa-prj-dim); font-size: 11.5px; margin: 6px 0; }
-.waxa-prj-hint.is-in {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-    padding: 14px;
-    border: 1px dashed var(--waxa-prj-line);
-    border-radius: 8px;
-}
-
-.waxa-prj-hint.is-in p { margin: 0; }
 
 /* --------------------------------------------------------------- editor shell */
 
@@ -784,813 +225,84 @@ html, body {
    its kind and the two numbers that matter. The actions moved to the dock at
    the bottom, where they do not push the list down. */
 
-.waxa-prj-edbar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 44px;
-    padding: 5px 12px;
-    border-bottom: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel);
-    flex: none;
-}
-
-.waxa-prj-edname {
-    flex: 0 1 300px;
-    min-width: 110px;
-    border: 1px solid transparent;
-    background: transparent;
-    margin-left: -6px;
-    padding: 1px 6px;
-    border-radius: 5px;
-    color: var(--waxa-prj-text);
-    font: inherit;
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: -0.005em;
-    outline: none;
-}
-
-.waxa-prj-edname:hover { border-color: var(--waxa-prj-line); }
-.waxa-prj-edname:focus { border-color: var(--waxa-prj-accent); background: var(--waxa-prj-panel-2); }
-
-.waxa-prj-edmeta {
-    font-size: 11.5px;
-    color: var(--waxa-prj-faint);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-}
-
-.waxa-prj-stage {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(320px, 40%) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
-    overflow: hidden;
-}
-
-.waxa-prj-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-
-.waxa-prj-side.is-preview {
-    overflow-y: auto;
-    justify-content: center;
-    border-right: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-sunken);
-}
-
-.waxa-prj-side.is-timeline { overflow: hidden; }
-
 /* The picture takes the height it is given and keeps its aspect ratio, so a
    narrow column shows a smaller frame instead of a letterboxed one. */
 
-.waxa-prj-side.is-preview .waxa-prj-player {
-    flex: none;
-    padding: 10px 12px 5px;
-}
-
 /* The frame hugs a 16:9 box so the transport sits under the picture instead of
    under a screenful of black. */
-.waxa-prj-side.is-preview .waxa-prj-stagebox {
-    flex: none;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-}
 
-.waxa-prj-side.is-preview .waxa-prj-video {
-    display: block;
-    width: 100%;
-    max-height: none;
-    aspect-ratio: 16 / 9;
-    object-fit: contain;
-}
-
-.waxa-prj-mini,
-.waxa-prj-icon,
-.waxa-prj-chev {
-    border: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel-2);
-    color: var(--waxa-prj-text);
-    border-radius: 5px;
-    font: inherit;
-    font-size: 11.5px;
-    line-height: 1;
-    padding: 3px 7px;
-    cursor: pointer;
-}
-
-.waxa-prj-mini:hover, .waxa-prj-icon:hover, .waxa-prj-chev:hover { border-color: var(--waxa-prj-accent); }
-.waxa-prj-mini.is-small { font-size: 11px; padding: 2px 6px; }
-
-.waxa-prj-icon {
-    border-color: transparent;
-    background: transparent;
-    color: var(--waxa-prj-dim);
-    padding: 2px 6px;
-}
-.waxa-prj-icon:hover { color: #fff; background: #3a2020; border-color: #4a2b2b; }
-.waxa-prj-icon.is-small { font-size: 11px; }
-
-.waxa-prj-chev { border-color: transparent; background: transparent; color: var(--waxa-prj-dim); padding: 2px 4px; }
-.waxa-prj-chev.is-small { font-size: 10px; }
 /* --------------------------------------------------------------------- player */
 
-.waxa-prj-player { flex: none; padding: 8px 12px 4px; }
-
-.waxa-prj-stagebox {
-    position: relative;
-    background: #000;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 8px;
-    overflow: hidden;
-}
-
-.waxa-prj-video {
-    display: block;
-    width: 100%;
-    max-height: 44vh;
-    background: #000;
-    object-fit: contain;
-    cursor: pointer;
-}
-
-.waxa-prj-videofade {
-    position: absolute;
-    inset: auto 0 0 0;
-    height: 44px;
-    pointer-events: none;
-    background: linear-gradient(to top, rgba(0, 0, 0, 0.62), transparent);
-}
-
-.waxa-prj-transport {
-    position: absolute;
-    left: 8px;
-    bottom: 6px;
-    right: 8px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 11.5px;
-    color: #e8e8e8;
-}
-
-.waxa-prj-play,
-.waxa-prj-step {
-    border: none;
-    background: rgba(0, 0, 0, 0.5);
-    color: #fff;
-    border-radius: 5px;
-    padding: 4px 9px;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    line-height: 1.1;
-}
-
-.waxa-prj-play:hover, .waxa-prj-step:hover { background: var(--waxa-prj-accent); }
-
-.waxa-prj-clock { font-variant-numeric: tabular-nums; }
-.waxa-prj-scope { color: #b9d8c9; margin-left: auto; }
-
-.waxa-prj-progress { padding: 6px 0 2px; }
-.waxa-prj-progressbar {
-    position: relative;
-    height: 5px;
-    border-radius: 999px;
-    background: var(--waxa-prj-panel-2);
-    cursor: pointer;
-    touch-action: none;
-}
-
-.waxa-prj-progressbar::before {
-    content: "";
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: var(--at, 0%);
-    border-radius: 999px;
-    background: var(--waxa-prj-accent);
-}
-
-.waxa-prj-progressbar::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: var(--at, 0%);
-    width: 9px;
-    height: 9px;
-    margin: -4.5px 0 0 -4.5px;
-    border-radius: 50%;
-    background: #fff;
-    opacity: 0.9;
-}
-
 /* ----------------------------------------------------------------------- trim */
-
-.waxa-prj-trim {
-    flex: none;
-    padding: 4px 12px 8px;
-    border-bottom: 1px solid var(--waxa-prj-line);
-    background: rgba(255, 255, 255, 0.015);
-}
-
-.waxa-prj-trimhead { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; flex-wrap: wrap; }
-
-.waxa-prj-tag {
-    font-size: 10.5px;
-    letter-spacing: 0.06em;
-    color: var(--waxa-prj-dim);
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 4px;
-    padding: 1px 5px;
-    white-space: nowrap;
-}
-
-.waxa-prj-tag.is-soft { border-color: transparent; color: var(--waxa-prj-dim); padding-left: 0; }
-
-.waxa-prj-takes { display: flex; align-items: center; gap: 4px; margin-left: auto; }
-
-.waxa-prj-take {
-    border: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel);
-    color: var(--waxa-prj-dim);
-    border-radius: 999px;
-    padding: 2px 8px;
-    font: inherit;
-    font-size: 11px;
-    cursor: pointer;
-}
-
-.waxa-prj-take.is-on { border-color: var(--waxa-prj-accent); color: var(--waxa-prj-text); background: #1f2a25; }
-
-.waxa-prj-filmwrap {
-    position: relative;
-    height: 58px;
-    border-radius: 6px;
-    overflow: hidden;
-    background: #141414;
-    border: 1px solid var(--waxa-prj-line);
-    touch-action: none;
-}
-
-.waxa-prj-film { display: block; width: 100%; height: 100%; }
-
-.waxa-prj-filmtrack { position: absolute; inset: 0 8px; }
-
-.waxa-prj-filmmask {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    background: rgba(12, 12, 12, 0.62);
-    pointer-events: none;
-    box-shadow: inset 0 0 0 1px rgba(0, 200, 122, 0.55);
-}
-
-.waxa-prj-handle {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 14px;
-    margin-left: -7px;
-    border: none;
-    background: linear-gradient(to right, transparent, rgba(0, 200, 122, 0.85), transparent);
-    cursor: ew-resize;
-    padding: 0;
-    touch-action: none;
-}
-
-.waxa-prj-handle::after {
-    content: "";
-    position: absolute;
-    left: 5px;
-    top: 4px;
-    bottom: 4px;
-    width: 3px;
-    border-radius: 2px;
-    background: var(--waxa-prj-accent-dim);
-}
-
-.waxa-prj-handle.is-drag { background: linear-gradient(to right, transparent, rgba(255, 255, 255, 0.85), transparent); }
-
-.waxa-prj-trimbody { display: flex; align-items: center; gap: 8px; margin-top: 5px; flex-wrap: wrap; }
-.waxa-prj-trimread { font-size: 11.5px; color: var(--waxa-prj-dim); font-variant-numeric: tabular-nums; }
-.waxa-prj-trimhint { font-size: 11px; color: var(--waxa-prj-faint); }
 
 /* --------------------------------------------------------------------- tracks */
 
 /* Acts and scenes are rules, clips are rows. Nothing is nested, so the eye
    scans one column from the first shot to the last. */
 
-.waxa-prj-tracks {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 4px 14px 16px;
-}
-
-.waxa-prj-rows { display: flex; flex-direction: column; }
-
-.waxa-prj-actline {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 20px 2px 8px;
-}
-
-.waxa-prj-rows > .waxa-prj-actline:first-child { padding-top: 8px; }
-
-.waxa-prj-linebar { flex: 1; min-width: 18px; height: 1px; background: #2c2c33; }
-
-.waxa-prj-lineinfo {
-    font-size: 10.5px;
-    color: var(--waxa-prj-faint);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-}
-
-.waxa-prj-linetag {
-    font-size: 10px;
-    font-weight: 500;
-    letter-spacing: 0.08em;
-    color: var(--waxa-prj-faint);
-    white-space: nowrap;
-}
-
-.waxa-prj-lineinput {
-    width: 118px;
-    border: 1px solid transparent;
-    background: transparent;
-    border-radius: 4px;
-    padding: 1px 6px;
-    color: #eaeaee;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 600;
-    letter-spacing: 0.005em;
-    text-align: center;
-    outline: none;
-}
-
-.waxa-prj-lineinput.is-scene {
-    width: 108px;
-    font-weight: 500;
-    font-size: 12px;
-    color: #b9b9c1;
-    text-align: left;
-}
-
-.waxa-prj-lineinput:hover { border-color: #2e2e35; }
-.waxa-prj-lineinput:focus { border-color: var(--waxa-prj-accent); background: #1c1c21; }
-
-.waxa-prj-sceneline {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 8px 2px 4px 20px;
-}
-
-.waxa-prj-sceneline .waxa-prj-mini,
-.waxa-prj-sceneline .waxa-prj-icon { opacity: 0; pointer-events: none; transition: opacity 0.1s ease; }
-
-.waxa-prj-sceneline:hover .waxa-prj-mini,
-.waxa-prj-sceneline:hover .waxa-prj-icon,
-.waxa-prj-sceneline:focus-within .waxa-prj-mini,
-.waxa-prj-sceneline:focus-within .waxa-prj-icon { opacity: 1; pointer-events: auto; }
-
-.waxa-prj-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 3px 0;
-    padding: 6px 8px 6px 2px;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    cursor: pointer;
-    user-select: none;
-}
-
-.waxa-prj-row:hover { background: #17171b; border-color: #232329; }
-.waxa-prj-row.is-on { background: rgba(18, 197, 132, 0.09); border-color: rgba(18, 197, 132, 0.45); }
-.waxa-prj-row.is-current { box-shadow: inset 2px 0 0 var(--waxa-prj-accent-dim); }
-.waxa-prj-row.is-playing { background: rgba(18, 197, 132, 0.13); }
-.waxa-prj-row.is-dragging { opacity: 0.42; }
-.waxa-prj-row.is-before { box-shadow: inset 0 2px 0 var(--waxa-prj-accent-dim); }
-.waxa-prj-row.is-after { box-shadow: inset 0 -2px 0 var(--waxa-prj-accent-dim); }
-
-.waxa-prj-rows.is-drop { background: rgba(0, 200, 122, 0.03); }
-
-.waxa-prj-grip {
-    flex: none;
-    width: 12px;
-    text-align: center;
-    color: #3a3a41;
-    font-size: 11px;
-    letter-spacing: -1px;
-    cursor: grab;
-}
-
-.waxa-prj-row:hover .waxa-prj-grip { color: #7d7d86; }
-
-.waxa-prj-rowthumb {
-    position: relative;
-    flex: none;
-    width: 128px;
-    aspect-ratio: 16 / 9;
-    border: 1px solid #2a2a31;
-    border-radius: 5px;
-    overflow: hidden;
-    background: var(--waxa-prj-sunken);
-}
-
-.waxa-prj-rowthumb video,
-.waxa-prj-rowthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-
-.waxa-prj-rowempty { display: grid; place-items: center; height: 100%; color: var(--waxa-prj-faint); font-size: 10.5px; }
-
-.waxa-prj-rowtime {
-    flex: none;
-    min-width: 84px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    font-variant-numeric: tabular-nums;
-}
-
-.waxa-prj-rowclock { font-size: 12.5px; font-weight: 600; color: #dcdce2; letter-spacing: 0.005em; }
-.waxa-prj-rowpos { font-size: 9.5px; font-weight: 500; letter-spacing: 0.08em; color: var(--waxa-prj-faint); }
-
-.waxa-prj-rowmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-
-.waxa-prj-rowname {
-    font-size: 13.5px;
-    font-weight: 500;
-    color: var(--waxa-prj-text);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.waxa-prj-rowmeta {
-    font-size: 11px;
-    color: var(--waxa-prj-dim);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.waxa-prj-rowend { flex: none; display: flex; align-items: center; gap: 8px; }
-
-.waxa-prj-rowstate { font-size: 10.5px; letter-spacing: 0.02em; color: var(--waxa-prj-faint); white-space: nowrap; }
-.waxa-prj-row.is-on .waxa-prj-rowstate { color: #86dcb4; }
-
-.waxa-prj-cliptop {
-    position: absolute;
-    left: 4px;
-    top: 4px;
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    z-index: 1;
-}
-
-.waxa-prj-clipbadge,
-.waxa-prj-clipset {
-    font-size: 10px;
-    line-height: 1.5;
-    border-radius: 3px;
-    padding: 0 4px;
-    background: rgba(0, 0, 0, 0.66);
-    color: #dcdcdc;
-}
-
-.waxa-prj-clipbadge { font-variant-numeric: tabular-nums; }
-
-.waxa-prj-clipset {
-    border: 1px solid rgba(0, 200, 122, 0.5);
-    color: #b9e6d1;
-    font: inherit;
-    font-size: 10px;
-    cursor: pointer;
-}
-
-.waxa-prj-clipset:hover { background: var(--waxa-prj-accent); border-color: var(--waxa-prj-accent); color: #fff; }
-
-.waxa-prj-clipmore {
-    flex: none;
-    width: 26px;
-    height: 22px;
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: 5px;
-    background: transparent;
-    color: #ddd;
-    font: inherit;
-    font-size: 14px;
-    line-height: 1;
-    cursor: pointer;
-    opacity: 0.55;
-    transition: opacity 0.12s ease;
-}
-
-.waxa-prj-row:hover .waxa-prj-clipmore,
-.waxa-prj-clipmore:focus-visible,
-.waxa-prj-row.is-on .waxa-prj-clipmore { opacity: 1; }
-
-.waxa-prj-clipmore:hover { background: var(--waxa-prj-accent); color: #fff; }
-
 /* Rubber band over the list while dragging on empty space. */
-.waxa-prj-marquee {
-    position: fixed;
-    z-index: 45;
-    border: 1px solid var(--waxa-prj-accent-dim);
-    border-radius: 3px;
-    background: rgba(0, 200, 122, 0.12);
-    pointer-events: none;
-}
 
 /* ----------------------------------------------------------------------- dock */
 
 /* Everything that acts on the whole episode lives here, at the bottom edge,
    where it costs the timeline nothing. */
 
-.waxa-prj-dock {
-    grid-column: 1 / -1;
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 7px 12px;
-    border-top: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel);
-}
-
-.waxa-prj-dockbtn {
-    border: 1px solid var(--waxa-prj-line);
-    background: var(--waxa-prj-panel-2);
-    color: var(--waxa-prj-text);
-    border-radius: 6px;
-    padding: 5px 11px;
-    font: inherit;
-    font-size: 12px;
-    white-space: nowrap;
-    cursor: pointer;
-}
-
-.waxa-prj-dockbtn:hover { border-color: var(--waxa-prj-accent); }
-
-.waxa-prj-dockbtn.is-primary {
-    background: var(--waxa-prj-accent);
-    border-color: var(--waxa-prj-accent);
-    color: #fff;
-    font-weight: 600;
-}
-
-.waxa-prj-dockbtn.is-primary:hover { background: var(--waxa-prj-accent-dim); }
-
-.waxa-prj-dockbtn.is-quiet { background: transparent; color: var(--waxa-prj-dim); }
-
-.waxa-prj-docksep { width: 1px; height: 18px; background: var(--waxa-prj-line); }
-
-.waxa-prj-dockhint { font-size: 11px; color: var(--waxa-prj-faint); }
-
 /* ---------------------------------------------------------------------- menus */
 
 /* One-off confirmations (倒序 / 移动 / 复制) that leave the save state alone. */
-.waxa-prj-flash {
-    position: fixed;
-    left: 50%;
-    bottom: 24px;
-    transform: translate(-50%, 8px);
-    z-index: 70;
-    padding: 6px 14px;
-    border-radius: 999px;
-    border: 1px solid var(--waxa-prj-line);
-    background: rgba(28, 28, 28, 0.94);
-    color: var(--waxa-prj-text);
-    font-size: 12px;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.16s ease, transform 0.16s ease;
-}
-
-.waxa-prj-flash.is-on { opacity: 1; transform: translate(-50%, 0); }
-.waxa-prj-menu {
-    position: fixed;
-    z-index: 60;
-    min-width: 158px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 4px;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 8px;
-    background: #202020;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-}
-
-.waxa-prj-menuitem {
-    border: none;
-    background: transparent;
-    color: var(--waxa-prj-text);
-    font: inherit;
-    font-size: 12.5px;
-    text-align: left;
-    padding: 5px 8px;
-    border-radius: 5px;
-    cursor: pointer;
-}
-
-.waxa-prj-menuitem:hover { background: #2e2e2e; }
-.waxa-prj-menuitem.is-on { color: var(--waxa-prj-accent-dim); }
-.waxa-prj-menuitem.is-on::after { content: " ✓"; }
-.waxa-prj-menuitem.is-danger { color: #e08b88; }
-.waxa-prj-menuitem.is-danger:hover { background: #3a2020; color: #fff; }
 
 /* ------------------------------------------------------------ position dialog */
 
-.waxa-prj-posdlg {
-    width: min(520px, 100%);
-    background: var(--waxa-prj-panel);
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 10px;
-    overflow: hidden;
-}
-
-.waxa-prj-posfields {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 14px;
-    padding: 4px 14px 14px;
-}
-
-.waxa-prj-posfield {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--waxa-prj-dim);
-}
-
-.waxa-prj-poslabel { white-space: nowrap; }
-
-.waxa-prj-posinput {
-    width: 58px;
-    padding: 4px 6px;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 5px;
-    background: var(--waxa-prj-panel-2);
-    color: var(--waxa-prj-text);
-    font: inherit;
-    font-size: 13px;
-    text-align: center;
-    outline: none;
-}
-
-.waxa-prj-posinput:focus { border-color: var(--waxa-prj-accent); }
-.waxa-prj-posmax { color: var(--waxa-prj-faint); font-variant-numeric: tabular-nums; }
-.waxa-prj-posfail { color: #e08b88; font-size: 11.5px; margin-right: auto; }
-.waxa-prj-posdlg .waxa-prj-pickercount { margin-right: 0; }
-
 /* --------------------------------------------------------------------- picker */
-
-.waxa-prj-pickerback {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.66);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    z-index: 40;
-}
-
-.waxa-prj-picker {
-    width: min(880px, 100%);
-    max-height: 86vh;
-    display: flex;
-    flex-direction: column;
-    background: var(--waxa-prj-panel);
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 10px;
-    overflow: hidden;
-}
-
-.waxa-prj-pickerhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 14px 8px; }
-.waxa-prj-pickerheading h2 { margin: 0 0 2px; font-size: 14px; }
-.waxa-prj-pickertools { padding: 0 14px 8px; }
-
-.waxa-prj-pickergrid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 8px;
-    padding: 0 14px 12px;
-    overflow-y: auto;
-    min-height: 120px;
-}
-
-.waxa-prj-picktile {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 0;
-    border: 1px solid var(--waxa-prj-line);
-    border-radius: 6px;
-    background: #191919;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-    overflow: hidden;
-    text-align: left;
-}
-
-.waxa-prj-picktile:hover { border-color: #3a3a42; }
-.waxa-prj-picktile.is-on { border-color: var(--waxa-prj-accent); box-shadow: 0 0 0 1px var(--waxa-prj-accent) inset; }
-
-.waxa-prj-pickmedia { aspect-ratio: 16 / 9; background: #000; }
-.waxa-prj-pickmedia video,
-.waxa-prj-pickmedia img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.waxa-prj-pickname { padding: 3px 6px; font-size: 11px; color: var(--waxa-prj-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-.waxa-prj-pickerfoot {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 14px;
-    border-top: 1px solid var(--waxa-prj-line);
-}
-
-.waxa-prj-pickercount { font-size: 11.5px; color: var(--waxa-prj-dim); margin-right: auto; }
 
 /* Below this width two columns squeeze both halves, so the editor stacks again:
    picture on top, list under it, actions at the bottom edge. */
 
-@media (max-width: 860px) {
-    .waxa-prj-stage { display: flex; flex-direction: column; }
-    .waxa-prj-side.is-preview {
-        flex: none;
-        overflow: visible;
-        border-right: none;
-        background: transparent;
-    }
-    .waxa-prj-side.is-timeline { flex: 1; min-height: 0; }
-    .waxa-prj-side.is-preview .waxa-prj-player { flex: none; display: block; }
-    .waxa-prj-side.is-preview .waxa-prj-stagebox { display: block; aspect-ratio: auto; }
-    .waxa-prj-side.is-preview .waxa-prj-video { width: 100%; max-height: 34vh; }
-}
-
 /* ---------------------------------------------------------------- narrow view */
 
 @media (max-width: 780px) {
-    .waxa-prj-view { padding: 12px 12px 32px; }
-    .waxa-prj-view.is-editor { padding: 0; }
-    .waxa-prj-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-    .waxa-prj-hometop { flex-wrap: wrap; }
-    .waxa-prj-hero { flex-direction: column; gap: 12px; }
-    .waxa-prj-heroside { width: 100%; order: -1; }
-    .waxa-prj-heroname { font-size: 26px; }
-    .waxa-prj-covertools { opacity: 1; }
-    .waxa-prj-sec { margin-top: 22px; }
-    .waxa-prj-sechead.is-top { flex-wrap: wrap; align-items: flex-start; gap: 8px; }
-    .waxa-prj-sectools { width: 100%; justify-content: flex-end; }
-    .waxa-prj-epgrid { grid-template-columns: 1fr; gap: 14px; }
-    .waxa-prj-eptools { opacity: 1; }
-    .waxa-prj-edbar { flex-wrap: wrap; padding: 5px 8px; gap: 6px; row-gap: 4px; }
-    .waxa-prj-edname { flex: 1 1 130px; max-width: none; }
-    .waxa-prj-edmeta { display: none; }
-    .waxa-prj-video { max-height: 34vh; }
-    .waxa-prj-tracks { padding: 2px 8px 12px; }
-    .waxa-prj-actline { padding: 10px 0 4px; }
-    .waxa-prj-sceneline { padding-left: 8px; }
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
     /* One character per line made these buttons column-high; drop the counters
        instead and keep the words on one line. */
-    .waxa-prj-actline .waxa-prj-lineinfo { display: none; }
-    .waxa-prj-sceneline .waxa-prj-lineinfo { font-size: 10.5px; min-width: 0; }
-    .waxa-prj-actline .waxa-prj-mini,
-    .waxa-prj-sceneline .waxa-prj-mini { white-space: nowrap; }
-    .waxa-prj-lineinput { min-width: 0; }
-    .waxa-prj-sceneline .waxa-prj-mini,
-    .waxa-prj-sceneline .waxa-prj-icon { opacity: 1; }
-    .waxa-prj-row { gap: 8px; padding: 5px 6px 5px 0; }
-    .waxa-prj-rowmeta { display: none; }
-    .waxa-prj-rowstate { display: none; }
-    .waxa-prj-rowthumb { width: 96px; }
-    .waxa-prj-rowtime { min-width: 66px; }
-    .waxa-prj-rowclock { font-size: 11.5px; }
-    .waxa-prj-grip { width: 8px; }
-    .waxa-prj-dock {
-        flex-wrap: nowrap;
-        gap: 6px;
-        padding: 6px 8px;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-    .waxa-prj-docksep { display: none; }
-    .waxa-prj-dockhint { display: none; }
-    .waxa-prj-dockbtn { padding: 4px 9px; font-size: 11.5px; }
-    .waxa-prj-trimhint { display: none; }
-    .waxa-prj-pickerback { padding: 0; }
-    .waxa-prj-picker { max-height: 100vh; border-radius: 0; height: 100%; }
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
 }
-
 
 /* --------------------------------------------------------- Waxa Studio UI */
 
@@ -2276,16 +988,27 @@ html, body {
     bottom: 18px;
     right: 18px;
     z-index: 20000;
+    max-width: min(460px, calc(100vw - 36px));
     padding: 9px 14px;
     border-radius: 10px;
-    background: #1c1c21;
-    border: 1px solid rgb(255 255 255 / 0.14);
-    color: var(--waxa-prj-text);
+    background: var(--waxa-prj-panel-2, #1c1c21);
+    border: 1px solid var(--waxa-prj-line, rgb(255 255 255 / 0.14));
+    color: var(--waxa-prj-text, #f5f5f7);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.18);
     font-size: 12.5px;
+    line-height: 1.5;
     opacity: 0;
     transform: translateY(8px);
     transition: opacity 160ms ease, transform 160ms ease;
     pointer-events: none;
+}
+
+.waxa-studio-flash[data-kind="success"] {
+    border-color: color-mix(in srgb, var(--waxa-prj-accent, #007aff) 55%, var(--waxa-prj-panel-2, #1c1c21));
+}
+
+.waxa-studio-flash[data-kind="error"] {
+    border-color: color-mix(in srgb, var(--waxa-prj-bad, #ff3b30) 55%, var(--waxa-prj-panel-2, #1c1c21));
 }
 
 .waxa-studio-flash.is-on {
@@ -2297,7 +1020,6 @@ html, body {
     .waxa-studio-split { flex-direction: column; }
     .waxa-studio-detail { width: 100%; border-left: 0; border-top: 1px solid var(--waxa-prj-line); }
 }
-
 
 /* ---------- picker multi-select & marquee ---------- */
 
@@ -2348,7 +1070,6 @@ html, body {
     border-radius: 4px;
     pointer-events: none;
 }
-
 
 /* ---------- storyboard shot multi-select & batch bar ---------- */
 
@@ -2414,7 +1135,6 @@ html, body {
     background: var(--waxa-accent, #007aff);
     border-color: transparent;
 }
-
 
 /* ---------- Waxa Studio visual filmstrip trimmer ---------- */
 
@@ -2499,7 +1219,6 @@ html, body {
     gap: 6px;
     flex-wrap: wrap;
 }
-
 
 /* ------------------------------------------------ hierarchical timeline & menus */
 
@@ -2788,7 +1507,6 @@ html, body {
     border-style: dashed;
 }
 
-
 /* ------------------------------------------------ mobile timeline & collapsible options */
 
 .waxa-studio-mobile-back {
@@ -2911,7 +1629,6 @@ html, body {
         display: none;
     }
 }
-
 
 /* ------------------------------------------------ breadcrumb & project home */
 
@@ -3063,27 +1780,13 @@ html, body {
     }
 }
 
-
 /* ------------------------------------------------ auto-collapse header & breadcrumbs on scroll */
 
-.waxa-prj-top,
 .waxa-studio-breadcrumb-bar {
     transition: max-height 180ms ease, min-height 180ms ease, padding 180ms ease, opacity 150ms ease, border-width 180ms ease;
     max-height: 72px;
     overflow: hidden;
 }
-
-.waxa-prj-app.is-chrome-collapsed .waxa-prj-top,
-.waxa-prj-app.is-chrome-collapsed .waxa-studio-breadcrumb-bar {
-    max-height: 0;
-    min-height: 0;
-    padding-top: 0;
-    padding-bottom: 0;
-    border-bottom-width: 0;
-    opacity: 0;
-    pointer-events: none;
-}
-
 
 /* ------------------------------------------------ mobile timeline rail & action sheet */
 
@@ -3241,7 +1944,6 @@ html, body {
     }
 }
 
-
 @media (max-width: 820px) {
     .waxa-studio-modal-back {
         padding: 10px;
@@ -3309,7 +2011,6 @@ html, body {
     }
 }
 
-
 @media (hover: none), (max-width: 820px) {
     .waxa-studio-shot-check,
     .waxa-studio-shot-card:hover .waxa-studio-shot-check {
@@ -3332,7 +2033,6 @@ html, body {
         border-color: transparent;
     }
 }
-
 
 /* ------------------------------------------------ detail head, quiet verbar & smooth trimmer */
 
@@ -3416,7 +2116,6 @@ html, body {
         display: none;
     }
 }
-
 
 /* ------------------------------------------------ single-row actions & generation metadata */
 
@@ -3510,7 +2209,6 @@ html, body {
     border-radius: 8px;
 }
 
-
 /* ------------------------------------------------ touch drag handle & larger check hit target */
 
 .waxa-studio-shot-check::after {
@@ -3560,7 +2258,6 @@ html, body {
         opacity: 0.3;
     }
 }
-
 
 /* ------------------------------------------------ directional drop indicators & merge confirm */
 
@@ -3622,7 +2319,6 @@ html, body {
     cursor: pointer;
     user-select: none;
 }
-
 
 /* ------------------------------------------------ scene spacing, responsive card width & pinned play */
 
@@ -3711,7 +2407,6 @@ html, body {
     }
 }
 
-
 /* ------------------------------------------------ uniform grid cards, inside-card splitter & archived act */
 
 .waxa-studio-shot-card {
@@ -3799,7 +2494,6 @@ html, body {
         height: 14px;
     }
 }
-
 
 /* ------------------------------------------------ seamless split play button & sequence player modal */
 
@@ -3977,7 +2671,6 @@ html, body {
     }
 }
 
-
 .waxa-studio-player-stage {
     position: relative;
 }
@@ -4024,77 +2717,7 @@ html, body {
     width: min(420px, 100%);
 }
 
-
 /* ------------------------------------------------ unified header matching asset view */
-
-.waxa-prj-top {
-    padding: 14px 22px 12px;
-    max-height: 180px;
-}
-
-.waxa-prj-heading {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-}
-
-.waxa-prj-kicker {
-    color: var(--waxa-accent, #007aff);
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-}
-
-.waxa-prj-titlebar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-width: 0;
-    flex-wrap: wrap;
-}
-
-.waxa-prj-h2 {
-    margin: 0;
-    font-size: 19px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
-}
-
-.waxa-prj-h2 .waxa-prj-brand-link {
-    font-size: inherit;
-    font-weight: inherit;
-    letter-spacing: inherit;
-}
-
-.waxa-prj-subtitle {
-    margin: 0;
-    color: #a0a0a0;
-    font-size: 12px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-@media (max-width: 820px) {
-    .waxa-prj-top {
-        padding: 10px 12px 8px;
-    }
-
-    .waxa-prj-kicker {
-        display: none;
-    }
-
-    .waxa-prj-h2 {
-        font-size: 16px;
-    }
-
-    .waxa-prj-subtitle {
-        font-size: 11px;
-    }
-}
 
 /* Project Assets: borderless masonry tiles matching the asset manager view */
 .waxa-studio-asset-grid {
@@ -4273,6 +2896,51 @@ html, body {
     display: flex;
     flex-direction: column;
     gap: 40px;
+}
+
+.waxa-studio-home-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    display: flex;
+    flex-direction: column;
+}
+
+.waxa-studio-home-scroll > .waxa-studio-home-container {
+    flex: 0 0 auto;
+}
+
+.waxa-studio-home-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 18px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+    padding-top: 18px;
+    border-top: 1px solid var(--waxa-prj-line);
+    color: var(--waxa-prj-faint);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.waxa-studio-home-footer-links {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.waxa-studio-home-footer a {
+    color: var(--waxa-prj-dim);
+    text-decoration: none;
+    transition: color 150ms ease;
+}
+
+.waxa-studio-home-footer a:hover {
+    color: var(--waxa-prj-accent, #007aff);
+    text-decoration: underline;
 }
 
 .waxa-studio-home-container .waxa-studio-home-section,
@@ -4834,14 +3502,12 @@ html, body {
     color: #f5f5f7;
 }
 
-.waxa-studio-select option,
-.waxa-prj-select option {
+.waxa-studio-select option{
     background: #ffffff;
     color: #1d1d1f;
 }
 
-:root[data-waxa-theme="dark"] .waxa-studio-select option,
-:root[data-waxa-theme="dark"] .waxa-prj-select option {
+:root[data-waxa-theme="dark"] .waxa-studio-select option{
     background: #1c1c21;
     color: #f5f5f7;
 }
