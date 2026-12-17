@@ -3960,3 +3960,21 @@ html, body {
     margin-left: auto;
     margin-right: auto;
 }
+.waxa-studio-main > .waxa-apple-head {
+    position: relative;
+    padding-bottom: 22px;
+    margin-bottom: 8px;
+}
+.waxa-studio-main > .waxa-apple-head::after {
+    content: "";
+    position: absolute;
+    left: 28px;
+    right: 28px;
+    bottom: 0;
+    height: 1px;
+    background: var(--waxa-prj-border);
+    opacity: 0.5;
+}
+.waxa-studio-home-scroll > .waxa-studio-home-container {
+    padding-top: 24px;
+}
