@@ -852,6 +852,17 @@ async def project_studio_assets(request: web.Request) -> web.Response:
         except KeyError:
             return web.json_response({"error": "studio_asset_not_found"}, status=404)
         return web.json_response({"ok": True, "version": ver})
+    if action in ("move", "copy"):
+        target_pid = str(payload.get("target_project_id") or "").strip()
+        target_eid = str(payload.get("target_episode_id") or "").strip()
+        fn = db.move_studio_asset if action == "move" else db.copy_studio_asset
+        try:
+            res = await asyncio.to_thread(fn, project_id, studio_asset_id, target_pid, target_eid)
+        except ValueError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        except KeyError:
+            return web.json_response({"error": "studio_asset_not_found"}, status=404)
+        return web.json_response({"ok": True, "asset": res})
     if action == "delete":
         ok = await asyncio.to_thread(db.delete_studio_asset, project_id, studio_asset_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)

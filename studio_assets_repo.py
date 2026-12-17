@@ -106,6 +106,164 @@ def delete_studio_asset(project_id: str, studio_asset_id: str) -> bool:
     return False
 
 
+def _validate_transfer_target(
+    conn: sqlite3.Connection, target_project_id: str, target_episode_id: str
+) -> tuple[str, str]:
+    t_pid = str(target_project_id or "").strip()
+    t_eid = str(target_episode_id or "").strip()
+    if not t_pid:
+        raise ValueError("target_project_id_required")
+    p_row = conn.execute("SELECT id FROM projects WHERE id = ?", (t_pid,)).fetchone()
+    if not p_row:
+        raise ValueError("target_project_not_found")
+    if t_eid:
+        e_row = conn.execute(
+            "SELECT id FROM episodes WHERE id = ? AND project_id = ?", (t_eid, t_pid)
+        ).fetchone()
+        if not e_row:
+            raise ValueError("target_episode_not_found")
+    return t_pid, t_eid
+
+
+def move_studio_asset(
+    source_project_id: str,
+    studio_asset_id: str,
+    target_project_id: str,
+    target_episode_id: str = "",
+) -> dict[str, Any]:
+    """Move a studio asset (and its child assets / versions / recipes) to another project or episode."""
+    now = _db()._now()
+    with _db().connect() as conn:
+        t_pid, t_eid = _validate_transfer_target(conn, target_project_id, target_episode_id)
+        src = conn.execute(
+            "SELECT * FROM studio_assets WHERE id = ? AND project_id = ?",
+            (studio_asset_id, source_project_id),
+        ).fetchone()
+        if not src:
+            raise KeyError("studio_asset_not_found")
+        if t_pid != source_project_id or t_eid != str(src["episode_id"] or ""):
+            conn.execute(
+                "UPDATE studio_assets SET default_child_id = '', updated_at = ? "
+                "WHERE project_id = ? AND default_child_id = ?",
+                (now, source_project_id, studio_asset_id),
+            )
+        conn.execute(
+            "UPDATE studio_assets SET project_id = ?, episode_id = ?, parent_id = '', updated_at = ? "
+            "WHERE id = ? AND project_id = ?",
+            (t_pid, t_eid, now, studio_asset_id, source_project_id),
+        )
+        conn.execute(
+            "UPDATE studio_assets SET project_id = ?, episode_id = ?, updated_at = ? "
+            "WHERE parent_id = ? AND project_id = ?",
+            (t_pid, t_eid, now, studio_asset_id, source_project_id),
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, source_project_id))
+        if t_pid != source_project_id:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, t_pid))
+    return {"id": studio_asset_id, "project_id": t_pid, "episode_id": t_eid}
+
+
+def _clone_single_studio_asset(
+    conn: sqlite3.Connection,
+    src: sqlite3.Row,
+    *,
+    target_project_id: str,
+    target_episode_id: str,
+    parent_id: str,
+    now: str,
+) -> str:
+    new_id = _db()._new_id("sa")
+    conn.execute(
+        """INSERT INTO studio_assets
+           (id, project_id, type, name, summary, appearance_prompt, active_asset_id, parent_id, episode_id, default_child_id, lifecycle, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'active', ?, ?)""",
+        (
+            new_id,
+            target_project_id,
+            src["type"],
+            src["name"],
+            src["summary"],
+            src["appearance_prompt"],
+            src["active_asset_id"],
+            parent_id,
+            target_episode_id,
+            now,
+            now,
+        ),
+    )
+    vers = conn.execute(
+        "SELECT * FROM studio_asset_versions WHERE studio_asset_id = ? ORDER BY created_at ASC",
+        (src["id"],),
+    ).fetchall()
+    for v in vers:
+        conn.execute(
+            "INSERT INTO studio_asset_versions (id, studio_asset_id, state_label, version, asset_id, notes, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_db()._new_id("sav"), new_id, v["state_label"], v["version"], v["asset_id"], v["notes"], now),
+        )
+    recipes = conn.execute(
+        "SELECT * FROM studio_asset_lora_recipes WHERE studio_asset_id = ?",
+        (src["id"],),
+    ).fetchall()
+    for rec in recipes:
+        conn.execute(
+            "INSERT INTO studio_asset_lora_recipes (id, studio_asset_id, base_model, loras_json, trigger_words, notes, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_db()._new_id("lrec"), new_id, rec["base_model"], rec["loras_json"], rec["trigger_words"], rec["notes"], now),
+        )
+    return new_id
+
+
+def copy_studio_asset(
+    source_project_id: str,
+    studio_asset_id: str,
+    target_project_id: str,
+    target_episode_id: str = "",
+) -> dict[str, Any]:
+    """Duplicate a studio asset (including versions, child assets, and LoRA recipes) into another project or episode."""
+    now = _db()._now()
+    with _db().connect() as conn:
+        t_pid, t_eid = _validate_transfer_target(conn, target_project_id, target_episode_id)
+        src = conn.execute(
+            "SELECT * FROM studio_assets WHERE id = ? AND project_id = ?",
+            (studio_asset_id, source_project_id),
+        ).fetchone()
+        if not src:
+            raise KeyError("studio_asset_not_found")
+        new_id = _clone_single_studio_asset(
+            conn,
+            src,
+            target_project_id=t_pid,
+            target_episode_id=t_eid,
+            parent_id="",
+            now=now,
+        )
+        children = conn.execute(
+            "SELECT * FROM studio_assets WHERE parent_id = ? AND project_id = ?",
+            (studio_asset_id, source_project_id),
+        ).fetchall()
+        old_default = str(src["default_child_id"] or "").strip() if "default_child_id" in src.keys() else ""
+        new_default = ""
+        for ch in children:
+            new_ch_id = _clone_single_studio_asset(
+                conn,
+                ch,
+                target_project_id=t_pid,
+                target_episode_id=t_eid,
+                parent_id=new_id,
+                now=now,
+            )
+            if old_default and str(ch["id"]) == old_default:
+                new_default = new_ch_id
+        if new_default:
+            conn.execute(
+                "UPDATE studio_assets SET default_child_id = ? WHERE id = ?",
+                (new_default, new_id),
+            )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, t_pid))
+    return {"id": new_id, "project_id": t_pid, "episode_id": t_eid}
+
+
 def group_studio_assets(
     project_id: str,
     studio_asset_ids: list[str],

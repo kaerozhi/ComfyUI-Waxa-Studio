@@ -278,6 +278,28 @@ class StudioToolsPhase1Tests(unittest.TestCase):
             self.assertEqual(len(resolved["character_recipes"]), 1)
             self.assertEqual(resolved["character_recipes"][0]["source"], "auto_extracted")
 
+    def test_move_and_copy_studio_asset_between_projects_and_episodes(self) -> None:
+        p1 = studio_db.create_project({"title": "SrcProj"})
+        p2 = studio_db.create_project({"title": "DstProj"})
+        ep2 = p2["episodes"][0]["id"]
+        sa = studio_db.create_studio_asset(p1["id"], {"type": "character", "name": "可移动角色", "active_asset_id": "a_1"})
+        studio_tools.save_asset_lora_recipe({
+            "studio_asset_id": sa["id"],
+            "base_model": "Moss",
+            "loras": [{"name": "c_moss", "model_weight": 0.9}],
+        })
+        copied = studio_db.copy_studio_asset(p1["id"], sa["id"], p2["id"], ep2)
+        self.assertNotEqual(copied["id"], sa["id"])
+        p2_data = studio_db.get_project_full(p2["id"])
+        self.assertTrue(any(a["id"] == copied["id"] and a["episode_id"] == ep2 for a in p2_data["assets"]))
+        self.assertEqual(len(studio_tools.list_asset_lora_recipes(copied["id"])), 1)
+        self.assertTrue(any(a["id"] == sa["id"] for a in studio_db.get_project_full(p1["id"])["assets"]))
+
+        moved = studio_db.move_studio_asset(p1["id"], sa["id"], p2["id"], "")
+        self.assertEqual(moved["project_id"], p2["id"])
+        self.assertFalse(any(a["id"] == sa["id"] for a in studio_db.get_project_full(p1["id"])["assets"]))
+        self.assertTrue(any(a["id"] == sa["id"] and a["episode_id"] == "" for a in studio_db.get_project_full(p2["id"])["assets"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

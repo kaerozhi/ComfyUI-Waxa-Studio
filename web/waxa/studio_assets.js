@@ -4,6 +4,107 @@ import { openAssetChoiceModal, openConfirmModal, openPromptModal } from "../stud
 import { mediaKindShortCode, mediaThumbUrl } from "./project_utils.js";
 import { openScopeBindingsModal } from "./tools_page.js";
 
+export async function openTransferStudioAssetModal({ mode = "move", proj, item, call, element, flash, reloadProject }) {
+    const isMove = mode === "move";
+    const backdrop = element("div", "waxa-studio-modal-back");
+    const modal = element("div", "waxa-studio-modal");
+    modal.style.maxWidth = "480px";
+    const hd = element("div", "waxa-studio-modal-head");
+    hd.append(element("h3", "", `${isMove ? "移动" : "复制"}「${item.name || "资产"}」到…`));
+    const closeX = element("button", "waxa-studio-btn", "×");
+    closeX.type = "button";
+    closeX.addEventListener("click", () => backdrop.remove());
+    hd.append(closeX);
+
+    const body = element("div", "waxa-studio-modal-body");
+    body.style.cssText = "display:flex;flex-direction:column;gap:12px;";
+    const projSel = element("select", "waxa-studio-select");
+    const epSel = element("select", "waxa-studio-select");
+    const fProj = element("div", "waxa-studio-field");
+    fProj.append(element("label", "", "目标项目"), projSel);
+    const fEp = element("div", "waxa-studio-field");
+    fEp.append(element("label", "", "目标归属（项目公用 / 指定单集）"), epSel);
+    const hint = element(
+        "div",
+        "waxa-studio-hint",
+        isMove
+            ? "移动会将该资产（含所有版本、子资产及 LoRA 配方）转移到目标位置。"
+            : "复制会在目标位置创建一份独立副本（含所有版本、子资产及 LoRA 配方），原资产保持不变。",
+    );
+    body.append(fProj, fEp, hint);
+
+    const ft = element("div", "waxa-studio-modal-foot");
+    const cancelBtn = element("button", "waxa-studio-btn", "取消");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => backdrop.remove());
+    const okBtn = element("button", "waxa-studio-btn is-primary", isMove ? "确认移动" : "确认复制");
+    okBtn.type = "button";
+    okBtn.disabled = true;
+    ft.append(cancelBtn, okBtn);
+    modal.append(hd, body, ft);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) backdrop.remove();
+    });
+    document.body.append(backdrop);
+
+    const loadEpisodesForProject = async (targetPid) => {
+        epSel.replaceChildren();
+        const optProj = element("option", "", "项目公用资产（所有单集可见）");
+        optProj.value = "";
+        epSel.append(optProj);
+        try {
+            const pData = targetPid === proj.id
+                ? { episodes: proj.episodes || [] }
+                : await call(`/waxa/projects/get?id=${encodeURIComponent(targetPid)}`);
+            const eps = pData?.episodes || [];
+            for (const ep of eps) {
+                const o = element("option", "", `仅单集：${ep.code || ""} ${ep.title || ""}`.trim());
+                o.value = ep.id;
+                epSel.append(o);
+            }
+        } catch {
+            // keep project public option
+        }
+    };
+
+    try {
+        const listRes = await call("/waxa/projects/list");
+        const projects = listRes?.projects || [proj];
+        for (const p of projects) {
+            const opt = element("option", "", `${p.title || p.id}${p.id === proj.id ? "（当前项目）" : ""}`);
+            opt.value = p.id;
+            projSel.append(opt);
+        }
+        projSel.value = proj.id;
+        await loadEpisodesForProject(proj.id);
+        projSel.addEventListener("change", () => void loadEpisodesForProject(projSel.value));
+        okBtn.disabled = false;
+    } catch (err) {
+        flash(err?.message || "加载项目列表失败", "error");
+    }
+
+    okBtn.addEventListener("click", async () => {
+        okBtn.disabled = true;
+        try {
+            await call("/waxa/projects/assets", {
+                json: {
+                    action: isMove ? "move" : "copy",
+                    project_id: proj.id,
+                    studio_asset_id: item.id,
+                    target_project_id: projSel.value,
+                    target_episode_id: epSel.value,
+                },
+            });
+            backdrop.remove();
+            flash(isMove ? `已移动「${item.name}」` : `已复制「${item.name}」`, "success");
+            await reloadProject();
+        } finally {
+            okBtn.disabled = false;
+        }
+    });
+}
+
 export function createStudioAssets(ctx) {
     const {
         DOC_KIND_LABELS,
@@ -1417,6 +1518,30 @@ function paintEpisodesTab(host) {
                                 },
                             });
                         },
+                    },
+                    {
+                        text: "移动到...",
+                        onClick: () => void openTransferStudioAssetModal({
+                            mode: "move",
+                            proj,
+                            item,
+                            call,
+                            element,
+                            flash,
+                            reloadProject,
+                        }),
+                    },
+                    {
+                        text: "复制到...",
+                        onClick: () => void openTransferStudioAssetModal({
+                            mode: "copy",
+                            proj,
+                            item,
+                            call,
+                            element,
+                            flash,
+                            reloadProject,
+                        }),
                     },
                     {
                         text: isArchivedAsset ? "恢复启用" : "归档（隐藏不启用）",
