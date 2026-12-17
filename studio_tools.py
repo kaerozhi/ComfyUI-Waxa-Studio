@@ -1101,6 +1101,8 @@ def _row_to_lora_dict(row: Any) -> dict[str, Any]:
     d = dict(row)
     cover_path = str(d.get("cover_path") or "").strip()
     has_cover = bool(cover_path and os.path.isfile(cover_path))
+    ext = os.path.splitext(cover_path)[1].lower()
+    cover_kind = "video" if ext in (".mp4", ".webm", ".mov", ".mkv") else ("image" if has_cover else "")
     meta_obj = {}
     try:
         parsed = json.loads(d.pop("meta_json", "{}") or "{}")
@@ -1112,6 +1114,7 @@ def _row_to_lora_dict(row: Any) -> dict[str, Any]:
         **d,
         "meta": meta_obj,
         "has_cover": has_cover,
+        "cover_kind": cover_kind,
         "cover_url": f"/waxa/tools/lora_cover?id={d['id']}" if has_cover else "",
     }
 

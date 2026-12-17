@@ -670,6 +670,7 @@ def create_standalone_app() -> web.Application:
     app.router.add_post("/waxa/tools/reorder", projects.tools_reorder_post)
     app.router.add_post("/waxa/tools/delete", projects.tools_delete_post)
     app.router.add_get("/waxa/tools/cover", projects.tools_cover_get)
+    app.router.add_get("/waxa/tools/lora_cover", projects.tools_lora_cover_get)
     app.router.add_get("/waxa/tools/loras", projects.tools_loras_list)
     app.router.add_post("/waxa/tools/loras/scan", projects.tools_loras_scan_post)
     app.router.add_get("/waxa/tools/bindings", projects.tools_bindings_get)

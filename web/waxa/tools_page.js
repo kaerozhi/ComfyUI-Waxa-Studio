@@ -492,11 +492,23 @@ export function createToolsPage(ctx) {
                     const mBody = element("div", "waxa-studio-modal-body");
                     mBody.style.cssText = "display:flex;flex-direction:column;gap:10px;max-height:70vh;overflow:auto;";
                     if (lr.cover_url) {
-                        const cov = document.createElement("img");
-                        cov.src = lr.cover_url;
-                        cov.alt = lr.name;
-                        cov.style.cssText = "width:100%;max-height:280px;object-fit:contain;border-radius:8px;background:rgba(0,0,0,0.2);";
-                        mBody.append(cov);
+                        if (lr.cover_kind === "video") {
+                            const vid = document.createElement("video");
+                            vid.src = lr.cover_url;
+                            vid.controls = true;
+                            vid.autoplay = true;
+                            vid.loop = true;
+                            vid.muted = true;
+                            vid.playsInline = true;
+                            vid.style.cssText = "width:100%;max-height:320px;object-fit:contain;border-radius:8px;background:rgba(0,0,0,0.2);";
+                            mBody.append(vid);
+                        } else {
+                            const cov = document.createElement("img");
+                            cov.src = lr.cover_url;
+                            cov.alt = lr.name;
+                            cov.style.cssText = "width:100%;max-height:320px;object-fit:contain;border-radius:8px;background:rgba(0,0,0,0.2);";
+                            mBody.append(cov);
+                        }
                     }
                     const catLbl = catMap.get(lr.category) || lr.category || "未分类";
                     mBody.append(
@@ -546,13 +558,25 @@ export function createToolsPage(ctx) {
                 const lGrid = element("div", "waxa-studio-proj-grid");
                 for (const lr of shownLoras) {
                     const card = element("article", "waxa-studio-proj-card");
-                    const cover = element("div", "waxa-studio-proj-cover waxa-corner-host");
+                    const cover = element("div", "waxa-studio-proj-cover is-portrait-34 waxa-corner-host");
                     if (lr.cover_url) {
-                        const img = document.createElement("img");
-                        img.src = lr.cover_url;
-                        img.alt = lr.name || "";
-                        img.loading = "lazy";
-                        cover.append(img);
+                        if (lr.cover_kind === "video") {
+                            const vid = document.createElement("video");
+                            vid.src = lr.cover_url;
+                            vid.muted = true;
+                            vid.loop = true;
+                            vid.playsInline = true;
+                            vid.preload = "metadata";
+                            card.addEventListener("mouseenter", () => { void vid.play().catch(() => {}); });
+                            card.addEventListener("mouseleave", () => { vid.pause(); });
+                            cover.append(vid);
+                        } else {
+                            const img = document.createElement("img");
+                            img.src = lr.cover_url;
+                            img.alt = lr.name || "";
+                            img.loading = "lazy";
+                            cover.append(img);
+                        }
                     } else {
                         cover.append(element("div", "waxa-studio-proj-placeholder", "LORA"));
                     }

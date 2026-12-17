@@ -477,7 +477,12 @@ html, body {
     place-items: center;
 }
 
-.waxa-studio-proj-cover img {
+.waxa-studio-proj-cover.is-portrait-34 {
+    aspect-ratio: 3 / 4;
+}
+
+.waxa-studio-proj-cover img,
+.waxa-studio-proj-cover video {
     width: 100%;
     height: 100%;
     object-fit: cover;
