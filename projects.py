@@ -489,6 +489,21 @@ async def project_cuts(request: web.Request) -> web.Response:
         except KeyError as err:
             return web.json_response({"error": str(err)}, status=404)
         return web.json_response(res)
+    if action == "scan_preview":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        try:
+            res = await asyncio.to_thread(_db().scan_episode_cuts_directory, project_id, episode_id)
+        except KeyError as err:
+            return web.json_response({"error": str(err)}, status=404)
+        return web.json_response(res)
+    if action == "confirm_scan":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        items = payload.get("items") if isinstance(payload.get("items"), list) else []
+        try:
+            res = await asyncio.to_thread(_db().confirm_scanned_cuts, project_id, episode_id, items)
+        except KeyError as err:
+            return web.json_response({"error": str(err)}, status=404)
+        return web.json_response(res)
     cut_id = str(payload.get("cut_id") or "").strip()
     if not cut_id:
         return web.json_response({"error": "project_and_cut_required"}, status=400)

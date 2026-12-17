@@ -97,6 +97,137 @@ function paintEpisodeHome(host) {
             },
         });
     });
+    const openScanCutsModal = async () => {
+        const res = await call("/waxa/projects/cuts", {
+            json: { action: "scan_preview", project_id: proj.id, episode_id: ep.id },
+        });
+        const videoGroups = res.video_groups || [];
+        const audioFiles = res.audio_files || [];
+        if (!videoGroups.length && !audioFiles.length) {
+            flash(`Cuts 目录（${res.cuts_dir || ""}）暂无视频或音频文件`, "info");
+            return;
+        }
+        const backdrop = element("div", "waxa-studio-modal-back");
+        const modal = element("div", "waxa-studio-modal");
+        modal.style.maxWidth = "640px";
+        const hd = element("div", "waxa-studio-modal-head");
+        hd.append(element("h3", "", "扫描 Cuts 目录（成片 / BGM）"));
+        const closeX = element("button", "waxa-studio-btn", "×");
+        closeX.type = "button";
+        closeX.addEventListener("click", () => backdrop.remove());
+        hd.append(closeX);
+
+        const body = element("div", "waxa-studio-modal-body");
+        body.style.cssText = "display:flex;flex-direction:column;gap:14px;max-height:66vh;overflow:auto;";
+        if (res.cuts_dir) {
+            const pathHint = element("div", "waxa-studio-hint", `目录：${res.cuts_dir}（前缀相同的 *_v1 / *_v2 会自动合并为同一成片的多版本）`);
+            pathHint.style.wordBreak = "break-all";
+            body.append(pathHint);
+        }
+
+        const checks = [];
+        if (videoGroups.length) {
+            body.append(element("div", "waxa-studio-proj-title", `视频文件（${videoGroups.length} 组 · 可确认为成片）`));
+            for (const g of videoGroups) {
+                const row = element("label", "waxa-ep-pub-row");
+                row.style.cssText = "display:flex;align-items:center;gap:10px;cursor:pointer;";
+                const cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.checked = !g.already_cut;
+                cb.disabled = Boolean(g.already_cut);
+                const info = element("div", "");
+                info.style.flex = "1";
+                const verNames = (g.versions || []).map((v) => v.filename).join(" / ");
+                const verLabel = (g.versions || []).length > 1 ? ` · ${(g.versions || []).length} 个版本` : "";
+                info.append(
+                    element("div", "waxa-studio-proj-title", `${g.title}${verLabel}`),
+                    element("div", "waxa-studio-hint", verNames),
+                );
+                const tag = element(
+                    "span",
+                    "waxa-corner-tag",
+                    g.already_cut ? "已导入成片" : "确认为成片",
+                );
+                row.append(cb, info, tag);
+                body.append(row);
+                checks.push({
+                    cb,
+                    payload: {
+                        role: "cut",
+                        title: g.title,
+                        asset_id: g.latest?.asset_id || "",
+                        asset_ids: (g.versions || []).map((v) => v.asset_id),
+                    },
+                });
+            }
+        }
+
+        if (audioFiles.length) {
+            body.append(element("div", "waxa-studio-proj-title", `音频文件（${audioFiles.length} 个 · 可确认为整集 BGM）`));
+            for (const a of audioFiles) {
+                const row = element("label", "waxa-ep-pub-row");
+                row.style.cssText = "display:flex;align-items:center;gap:10px;cursor:pointer;";
+                const cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.checked = !a.already_bgm;
+                cb.disabled = Boolean(a.already_bgm);
+                const info = element("div", "");
+                info.style.flex = "1";
+                info.append(
+                    element("div", "waxa-studio-proj-title", a.title || a.filename),
+                    element("div", "waxa-studio-hint", a.filename),
+                );
+                const tag = element(
+                    "span",
+                    "waxa-corner-tag",
+                    a.already_bgm ? "已挂载 BGM" : "确认为 BGM",
+                );
+                row.append(cb, info, tag);
+                body.append(row);
+                checks.push({
+                    cb,
+                    payload: {
+                        role: "bgm",
+                        title: a.title || a.filename,
+                        asset_id: a.asset_id,
+                    },
+                });
+            }
+        }
+
+        const ft = element("div", "waxa-studio-modal-foot");
+        const cancelBtn = element("button", "waxa-studio-btn", "取消");
+        cancelBtn.type = "button";
+        cancelBtn.addEventListener("click", () => backdrop.remove());
+        const confirmBtn = element("button", "waxa-studio-btn is-primary", "确认导入");
+        confirmBtn.type = "button";
+        confirmBtn.addEventListener("click", async () => {
+            const selected = checks.filter((c) => !c.cb.disabled && c.cb.checked).map((c) => c.payload);
+            if (!selected.length) {
+                backdrop.remove();
+                return;
+            }
+            confirmBtn.disabled = true;
+            try {
+                const done = await call("/waxa/projects/cuts", {
+                    json: { action: "confirm_scan", project_id: proj.id, episode_id: ep.id, items: selected },
+                });
+                backdrop.remove();
+                flash(`已确认 ${done.imported_cuts || 0} 条成片、${done.imported_bgm || 0} 条 BGM`, "success");
+                await reloadProject();
+            } finally {
+                confirmBtn.disabled = false;
+            }
+        });
+        ft.append(cancelBtn, confirmBtn);
+        modal.append(hd, body, ft);
+        backdrop.append(modal);
+        backdrop.addEventListener("click", (ev) => {
+            if (ev.target === backdrop) backdrop.remove();
+        });
+        document.body.append(backdrop);
+    };
+
     const cutMoreBtn = element("button", "waxa-studio-btn", "⋯");
     cutMoreBtn.type = "button";
     cutMoreBtn.title = "更多成片操作";
@@ -105,13 +236,7 @@ function paintEpisodeHome(host) {
         openCornerMenu(cutMoreBtn, [
             {
                 text: "扫描 Cuts 目录",
-                onClick: async () => {
-                    const res = await call("/waxa/projects/cuts", {
-                        json: { action: "scan", project_id: proj.id, episode_id: ep.id },
-                    });
-                    flash(res.imported ? `已同步 ${res.imported} 条成片` : "未发现新成片", res.imported ? "success" : "info");
-                    if (res.imported) await reloadProject();
-                },
+                onClick: () => void openScanCutsModal(),
             },
         ]);
     });
@@ -119,7 +244,7 @@ function paintEpisodeHome(host) {
     cutHead.append(cutBtns);
     cutSec.append(cutHead);
     if (!epCuts.length) {
-        cutSec.append(element("div", "waxa-studio-empty-box", "本集暂无成片。可进入分镜时间轴「导出成片」，或将外部剪辑好的 v1/v2.mp4 放入 Cuts 目录后扫描。"));
+        cutSec.append(element("div", "waxa-studio-empty-box", "本集暂无成片。可进入分镜时间轴「导出成片」，或将任意视频 / BGM 音频放入 Cuts 目录后点击「⋯ → 扫描 Cuts 目录」确认导入。"));
     } else {
         const cGrid = element("div", "waxa-studio-proj-grid");
         for (const cut of epCuts) {

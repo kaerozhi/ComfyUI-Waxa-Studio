@@ -2030,7 +2030,9 @@ def delete_cut(project_id: str, cut_id: str) -> bool:
 
 
 _CUT_FILENAME_RE = re.compile(r"^v(\d+)(?:_(.+?))?$", re.IGNORECASE)
+_CUT_PREFIX_VER_RE = re.compile(r"^(.+?)[_\-\s]+v(\d+)(?:[_\-\s]+(.+?))?$", re.IGNORECASE)
 _CUT_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+_CUT_AUDIO_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}
 
 
 def parse_cut_filename(filename: str) -> dict[str, Any] | None:
@@ -2218,6 +2220,224 @@ def sync_project_cuts_from_directory(
             imported += 1
 
     return {"ok": True, "scanned": scanned, "imported": imported, "skipped_existing": skipped_existing}
+
+
+def parse_cut_version_group(filename: str) -> dict[str, Any]:
+    """Group ``cut_v1.mp4`` / ``cut_v2.mp4`` / ``v1.mp4`` / arbitrary names by prefix."""
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0].strip()
+    if not stem:
+        return {"group_key": "cut", "title": "成片", "version": 1, "note": ""}
+    m_bare = _CUT_FILENAME_RE.match(stem)
+    if m_bare:
+        return {
+            "group_key": "v",
+            "title": "成片",
+            "version": max(1, int(m_bare.group(1))),
+            "note": str(m_bare.group(2) or "").strip(),
+        }
+    m_pref = _CUT_PREFIX_VER_RE.match(stem)
+    if m_pref:
+        prefix = str(m_pref.group(1) or "").strip()
+        return {
+            "group_key": prefix.lower(),
+            "title": prefix,
+            "version": max(1, int(m_pref.group(2))),
+            "note": str(m_pref.group(3) or "").strip(),
+        }
+    return {"group_key": stem.lower(), "title": stem, "version": 1, "note": ""}
+
+
+def scan_episode_cuts_directory(
+    project_id: str,
+    episode_id: str,
+    *,
+    output_root: str | None = None,
+    asset_resolver: Any | None = None,
+) -> dict[str, Any]:
+    """List all video/audio files under an episode's Cuts directory, grouping prefixed versions."""
+    if not episode_id:
+        raise KeyError("episode_not_found")
+    canonical_cuts, cuts_dirs, meta = _episode_cuts_dirs(
+        project_id, episode_id, output_root=output_root
+    )
+    with connect() as conn:
+        existing_cut_aids = {
+            str(r["output_asset_id"])
+            for r in conn.execute(
+                "SELECT output_asset_id FROM cuts WHERE project_id = ? AND episode_id = ? AND output_asset_id != ''",
+                (project_id, episode_id),
+            ).fetchall()
+        }
+        existing_bgm_aids = {
+            str(r["asset_id"])
+            for r in conn.execute(
+                "SELECT asset_id FROM episode_audio_cues "
+                "WHERE project_id = ? AND episode_id = ? AND scope_type = 'episode' AND role = 'bgm' AND asset_id != ''",
+                (project_id, episode_id),
+            ).fetchall()
+        }
+
+    resolver = asset_resolver or _find_or_register_asset_id
+    seen_files: set[str] = set()
+    groups_map: dict[str, dict[str, Any]] = {}
+    audio_files: list[dict[str, Any]] = []
+
+    for cdir in cuts_dirs:
+        try:
+            names = sorted(os.listdir(cdir))
+        except OSError:
+            continue
+        for name in names:
+            full = os.path.join(cdir, name)
+            fkey = os.path.normcase(os.path.abspath(full))
+            if fkey in seen_files or not os.path.isfile(full):
+                continue
+            ext = os.path.splitext(name)[1].lower()
+            is_video = ext in _CUT_VIDEO_EXTS
+            is_audio = ext in _CUT_AUDIO_EXTS
+            if not is_video and not is_audio:
+                continue
+            seen_files.add(fkey)
+            aid = str(resolver(full) or "").strip()
+            if not aid:
+                continue
+            size_bytes = 0
+            try:
+                size_bytes = os.path.getsize(full)
+            except OSError:
+                pass
+            if is_video:
+                parsed = parse_cut_version_group(name)
+                gkey = parsed["group_key"]
+                grp = groups_map.setdefault(
+                    gkey,
+                    {
+                        "group_key": gkey,
+                        "title": parsed["title"],
+                        "versions": [],
+                    },
+                )
+                grp["versions"].append(
+                    {
+                        "asset_id": aid,
+                        "filename": name,
+                        "path": full,
+                        "version": parsed["version"],
+                        "note": parsed["note"],
+                        "size_bytes": size_bytes,
+                        "thumb_url": f"/waxa/media/thumb?id={quote(aid)}&w=320",
+                        "already_cut": aid in existing_cut_aids,
+                    }
+                )
+            else:
+                stem = os.path.splitext(name)[0].strip()
+                audio_files.append(
+                    {
+                        "asset_id": aid,
+                        "filename": name,
+                        "title": stem or name,
+                        "path": full,
+                        "size_bytes": size_bytes,
+                        "url": view_url(full),
+                        "already_bgm": aid in existing_bgm_aids,
+                    }
+                )
+
+    video_groups: list[dict[str, Any]] = []
+    for grp in groups_map.values():
+        grp["versions"].sort(key=lambda v: (v["version"], v["filename"].lower()))
+        latest = grp["versions"][-1]
+        grp["latest"] = latest
+        grp["already_cut"] = any(v["already_cut"] for v in grp["versions"])
+        video_groups.append(grp)
+    video_groups.sort(key=lambda g: g["title"].lower())
+    audio_files.sort(key=lambda a: a["filename"].lower())
+
+    return {
+        "ok": True,
+        "cuts_dir": canonical_cuts,
+        "ep_code": meta["ep_code"],
+        "video_groups": video_groups,
+        "audio_files": audio_files,
+    }
+
+
+def confirm_scanned_cuts(
+    project_id: str,
+    episode_id: str,
+    items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Confirm scanned Cuts-directory videos as cuts (linking version groups) and audios as episode BGM."""
+    if not episode_id:
+        raise KeyError("episode_not_found")
+    with connect() as conn:
+        ep = conn.execute(
+            "SELECT id, code FROM episodes WHERE id = ? AND project_id = ? AND lifecycle != 'archived'",
+            (episode_id, project_id),
+        ).fetchone()
+        if not ep:
+            raise KeyError("episode_not_found")
+        ep_code = str(ep["code"] or "")
+        existing_cut_aids = {
+            str(r["output_asset_id"])
+            for r in conn.execute(
+                "SELECT output_asset_id FROM cuts WHERE project_id = ? AND episode_id = ? AND output_asset_id != ''",
+                (project_id, episode_id),
+            ).fetchall()
+        }
+        existing_bgm_aids = {
+            str(r["asset_id"])
+            for r in conn.execute(
+                "SELECT asset_id FROM episode_audio_cues "
+                "WHERE project_id = ? AND episode_id = ? AND scope_type = 'episode' AND role = 'bgm' AND asset_id != ''",
+                (project_id, episode_id),
+            ).fetchall()
+        }
+
+    imported_cuts = 0
+    imported_bgm = 0
+    for item in items or []:
+        role = str(item.get("role") or "").strip().lower()
+        if role == "cut":
+            raw_aids = [str(a).strip() for a in (item.get("asset_ids") or []) if str(a).strip()]
+            main_aid = str(item.get("asset_id") or (raw_aids[-1] if raw_aids else "")).strip()
+            if not main_aid:
+                continue
+            if main_aid not in raw_aids:
+                raw_aids.append(main_aid)
+            if len(raw_aids) >= 2:
+                try:
+                    _sync_library_version_group(raw_aids, main_asset_id=main_aid)
+                except Exception:  # noqa: BLE001
+                    pass
+            if any(a in existing_cut_aids for a in raw_aids):
+                continue
+            raw_title = str(item.get("title") or "成片").strip()[:80]
+            ver_suffix = f" v{len(raw_aids)}" if len(raw_aids) >= 2 else ""
+            cut_title = f"{ep_code} · {raw_title}{ver_suffix}" if ep_code else f"{raw_title}{ver_suffix}"
+            record_cut(project_id, episode_id, cut_title, main_aid, 0.0)
+            existing_cut_aids.update(raw_aids)
+            imported_cuts += 1
+        elif role == "bgm":
+            aid = str(item.get("asset_id") or "").strip()
+            if not aid or aid in existing_bgm_aids:
+                continue
+            title = str(item.get("title") or "BGM").strip()[:120]
+            add_episode_audio_cue(
+                project_id,
+                episode_id,
+                {
+                    "scope_type": "episode",
+                    "scope_key": episode_id,
+                    "role": "bgm",
+                    "title": title,
+                    "asset_id": aid,
+                },
+            )
+            existing_bgm_aids.add(aid)
+            imported_bgm += 1
+
+    return {"ok": True, "imported_cuts": imported_cuts, "imported_bgm": imported_bgm}
 
 
 

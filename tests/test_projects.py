@@ -1711,6 +1711,61 @@ class StudioDbTests(unittest.TestCase):
                 else:
                     os.environ["WAXA_ASSETS_DB"] = prev_env
 
+    def test_scan_and_confirm_cuts_directory_groups_versions_and_bgm(self) -> None:
+        proj = studio_db.create_project({"title": "CutScanTest"})
+        pid = proj["id"]
+        ep_id = proj["episodes"][0]["id"]
+        with tempfile.TemporaryDirectory() as tmp:
+            cuts_dir = os.path.join(tmp, "Projects", "CutScanTest", "EP01_第一集", "Cuts")
+            os.makedirs(cuts_dir, exist_ok=True)
+            for fname in ("cut_v1.mp4", "cut_v2.mp4", "standalone.mov", "theme_bgm.mp3"):
+                with open(os.path.join(cuts_dir, fname), "wb") as f:
+                    f.write(b"media")
+
+            id_map = {
+                "cut_v1.mp4": "aid-cut-v1",
+                "cut_v2.mp4": "aid-cut-v2",
+                "standalone.mov": "aid-standalone",
+                "theme_bgm.mp3": "aid-bgm-1",
+            }
+            scan = studio_db.scan_episode_cuts_directory(
+                pid,
+                ep_id,
+                output_root=tmp,
+                asset_resolver=lambda p: id_map[os.path.basename(p)],
+            )
+            self.assertEqual(len(scan["video_groups"]), 2)
+            self.assertEqual(len(scan["audio_files"]), 1)
+            cut_grp = next(g for g in scan["video_groups"] if g["group_key"] == "cut")
+            self.assertEqual([v["version"] for v in cut_grp["versions"]], [1, 2])
+            self.assertEqual(cut_grp["latest"]["asset_id"], "aid-cut-v2")
+
+            confirmed = studio_db.confirm_scanned_cuts(
+                pid,
+                ep_id,
+                [
+                    {
+                        "role": "cut",
+                        "title": cut_grp["title"],
+                        "asset_id": cut_grp["latest"]["asset_id"],
+                        "asset_ids": [v["asset_id"] for v in cut_grp["versions"]],
+                    },
+                    {
+                        "role": "bgm",
+                        "title": scan["audio_files"][0]["title"],
+                        "asset_id": scan["audio_files"][0]["asset_id"],
+                    },
+                ],
+            )
+            self.assertEqual(confirmed["imported_cuts"], 1)
+            self.assertEqual(confirmed["imported_bgm"], 1)
+            full = studio_db.get_project_full(pid, episode_id=ep_id)
+            self.assertEqual(len(full["cuts"]), 1)
+            self.assertEqual(full["cuts"][0]["output_asset_id"], "aid-cut-v2")
+            bgm_cues = [c for c in full["audio_cues"] if c["role"] == "bgm"]
+            self.assertEqual(len(bgm_cues), 1)
+            self.assertEqual(bgm_cues[0]["asset_id"], "aid-bgm-1")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
