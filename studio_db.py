@@ -601,7 +601,7 @@ def _library_version_asset_ids(asset_id: str) -> list[str]:
 
 
 def get_project_full(
-    project_id: str, include_archived: bool = False
+    project_id: str, include_archived: bool = False, episode_id: str = ""
 ) -> dict[str, Any] | None:
     with connect() as conn:
         proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
@@ -615,10 +615,31 @@ def get_project_full(
             "SELECT * FROM episodes WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC",
             (project_id,),
         ).fetchall()
-        shots = conn.execute(
-            "SELECT * FROM shots WHERE project_id = ? ORDER BY episode_id ASC, timeline_order ASC, created_at ASC",
+        ep_stats: dict[str, dict[str, Any]] = {}
+        for er in conn.execute(
+            "SELECT episode_id, COUNT(*) AS cnt, COALESCE(SUM(seconds), 0) AS total_sec "
+            "FROM shots WHERE project_id = ? AND lifecycle != 'archived' GROUP BY episode_id",
             (project_id,),
-        ).fetchall()
+        ).fetchall():
+            ep_stats[str(er["episode_id"])] = {
+                "shot_count": int(er["cnt"] or 0),
+                "total_seconds": float(er["total_sec"] or 0.0),
+            }
+        target_ep_id = str(episode_id or "").strip()
+        if target_ep_id == "__auto__":
+            active_eps = [e for e in episodes if (e["lifecycle"] if "lifecycle" in e.keys() else "active") != "archived"]
+            pick = active_eps[0] if active_eps else (episodes[0] if episodes else None)
+            target_ep_id = str(pick["id"]) if pick else ""
+        if target_ep_id:
+            shots = conn.execute(
+                "SELECT * FROM shots WHERE project_id = ? AND episode_id = ? ORDER BY timeline_order ASC, created_at ASC",
+                (project_id, target_ep_id),
+            ).fetchall()
+        else:
+            shots = conn.execute(
+                "SELECT * FROM shots WHERE project_id = ? ORDER BY episode_id ASC, timeline_order ASC, created_at ASC",
+                (project_id,),
+            ).fetchall()
         shot_ids = [s["id"] for s in shots]
         versions_by_shot: dict[str, list[dict[str, Any]]] = {}
         refs_by_shot: dict[str, list[str]] = {}
@@ -771,6 +792,7 @@ def get_project_full(
         "updated_at": proj["updated_at"],
         "revision": revision,
         "signature": signature,
+        "loaded_episode_id": target_ep_id,
         "episodes": [
             {
                 "id": e["id"],
@@ -780,6 +802,8 @@ def get_project_full(
                 "title": e["title"],
                 "synopsis": e["synopsis"],
                 "lifecycle": (e["lifecycle"] if "lifecycle" in e.keys() else "active") or "active",
+                "shot_count": ep_stats.get(str(e["id"]), {}).get("shot_count", 0),
+                "total_seconds": ep_stats.get(str(e["id"]), {}).get("total_seconds", 0.0),
                 "acts": _json_dict(e["acts_json"]),
                 "timeline": _json_dict(e["timeline_json"]),
                 "publish_title": (e["publish_title"] if "publish_title" in e.keys() else "") or "",

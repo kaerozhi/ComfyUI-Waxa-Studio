@@ -518,8 +518,9 @@ async def project_get(request: web.Request) -> web.Response:
         include_archived = (request.query.get("include_archived") or "").strip().lower() in (
             "1", "true", "yes", "on",
         )
+        episode_id = (request.query.get("episode_id") or "").strip()
         proj = await asyncio.to_thread(
-            _db().get_project_full, project_id, include_archived=include_archived
+            _db().get_project_full, project_id, include_archived=include_archived, episode_id=episode_id
         )
     if proj is None:
         return web.json_response({"error": "project_not_found"}, status=404)

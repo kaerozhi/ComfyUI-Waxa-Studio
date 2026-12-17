@@ -120,9 +120,10 @@ function currentEpisode() {
     return eps.find((e) => e.id === state.episodeId) || eps[0] || null;
 }
 
-function projectGetUrl(projectId) {
+function projectGetUrl(projectId, epId = state.episodeId) {
     const suffix = state.hideArchived === false ? "&include_archived=1" : "";
-    return `/waxa/projects/get?id=${encodeURIComponent(projectId)}${suffix}`;
+    const epParam = `&episode_id=${encodeURIComponent(epId || "__auto__")}`;
+    return `/waxa/projects/get?id=${encodeURIComponent(projectId)}${epParam}${suffix}`;
 }
 
 function currentShots() {
@@ -1494,7 +1495,7 @@ async function applyRoute() {
         return;
     }
     try {
-        const proj = await call(projectGetUrl(route.projectId));
+        const proj = await call(projectGetUrl(route.projectId, route.episodeId || state.episodeId));
         if (token !== routeToken) return;
         state.project = proj;
         const eps = proj.episodes || [];
@@ -2504,6 +2505,8 @@ function paintSettingsPage(host) {
     host.append(page);
 }
 
+let _homeProjectsResizeObserver = null;
+
 function paintUnifiedHome(host) {
     paintAppleHeader(
         host,
@@ -2511,6 +2514,10 @@ function paintUnifiedHome(host) {
         "开始创作、近期产出与项目工作台",
         phoneAccessButton("手机访问"),
     );
+    // Keep the Apple header fixed while the sections + footer scroll as one
+    // page; .waxa-studio-main is overflow:hidden, so the scroller must live
+    // inside it or the last section (and footer) gets clipped.
+    const scroller = element("div", "waxa-studio-home-scroll");
     const wrap = element("div", "waxa-studio-home-container");
 
     // 1. 开始创作（直通 Create 对话框）
@@ -2580,19 +2587,76 @@ function paintUnifiedHome(host) {
     projSec.append(projHead);
 
     const projGrid = element("div", "waxa-studio-proj-grid");
-    for (const p of (state.projects || []).slice(0, 4)) {
-        projGrid.append(
-            buildProjectCard(p, {
-                onOpen: () => {
-                    window.location.href = `/waxa/projects#/project/${encodeURIComponent(p.id)}`;
-                },
-            }),
+    const projects = state.projects || [];
+    let renderedCols = 0;
+    const renderProjects = () => {
+        const available = projGrid.clientWidth || Math.max(260, scroller.clientWidth - 56);
+        const cols = Math.max(1, Math.floor((available + 18) / (260 + 18)));
+        if (cols === renderedCols && projGrid.childElementCount) return;
+        renderedCols = cols;
+        projGrid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        projGrid.replaceChildren(
+            ...projects.slice(0, cols * 2).map((p) =>
+                buildProjectCard(p, {
+                    onOpen: () => {
+                        window.location.href = `/waxa/projects#/project/${encodeURIComponent(p.id)}`;
+                    },
+                }),
+            ),
         );
-    }
+    };
+    renderProjects();
     projSec.append(projGrid);
     wrap.append(projSec);
 
-    host.append(wrap);
+    // Footer: MIT attribution and contact links.
+    const footer = element("footer", "waxa-studio-home-footer");
+    footer.append(
+        element("div", "waxa-studio-home-footer-copy", "© 2026 kaerozhi aka bakamaru · MIT License"),
+    );
+    const footerLinks = element("div", "waxa-studio-home-footer-links");
+    const siteLink = element("a", "", "kaerozhi.com");
+    siteLink.href = "https://kaerozhi.com";
+    siteLink.target = "_blank";
+    siteLink.rel = "noopener noreferrer";
+    const xLink = element("a", "", "x.com/kaero");
+    xLink.href = "https://x.com/kaero";
+    xLink.target = "_blank";
+    xLink.rel = "noopener noreferrer";
+    footerLinks.append(siteLink, element("span", "waxa-studio-home-footer-sep", "·"), xLink);
+    footer.append(footerLinks);
+    wrap.append(footer);
+
+    scroller.append(wrap);
+    host.append(scroller);
+    requestAnimationFrame(() => {
+        if (projGrid.isConnected) renderProjects();
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+        _homeProjectsResizeObserver?.disconnect();
+        let frame = 0;
+        const observer = new ResizeObserver(() => {
+            if (!projGrid.isConnected) {
+                observer.disconnect();
+                if (_homeProjectsResizeObserver === observer) {
+                    _homeProjectsResizeObserver = null;
+                }
+                return;
+            }
+            if (frame) return;
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                if (projGrid.isConnected) renderProjects();
+            });
+        });
+        _homeProjectsResizeObserver = observer;
+        observer.observe(scroller);
+    } else {
+        window.addEventListener("resize", () => {
+            if (projGrid.isConnected) renderProjects();
+        });
+    }
 }
 
 function openEditProjectModal(p) {
@@ -3557,7 +3621,11 @@ function paintEpisodesTab(host) {
                 state.episodeId = ep.id;
                 state.tab = "ep_home";
                 state.mobileDetailOpen = false;
-                paint();
+                if (proj.loaded_episode_id && proj.loaded_episode_id !== ep.id) {
+                    void reloadProject();
+                } else {
+                    paint();
+                }
             }
         });
 
@@ -3565,7 +3633,9 @@ function paintEpisodesTab(host) {
         const bottom = element("div", "waxa-ep-card-bottom");
         const info = element("div", "waxa-ep-card-info");
         info.append(element("div", "waxa-studio-proj-title", `${ep.code} · ${ep.title}`));
-        const descText = (ep.synopsis || "").trim() || `${epShots.length} 个分镜 · 约 ${totalSec.toFixed(1)}s`;
+        const shotCnt = epShots.length || ep.shot_count || 0;
+        const shotSec = totalSec || Number(ep.total_seconds || 0);
+        const descText = (ep.synopsis || "").trim() || `${shotCnt} 个分镜 · 约 ${shotSec.toFixed(1)}s`;
         const descEl = element("div", "waxa-ep-card-desc", descText);
         descEl.title = descText;
         info.append(descEl);
@@ -3574,7 +3644,11 @@ function paintEpisodesTab(host) {
             state.episodeId = ep.id;
             state.tab = "ep_home";
             state.mobileDetailOpen = false;
-            paint();
+            if (proj.loaded_episode_id && proj.loaded_episode_id !== ep.id) {
+                void reloadProject();
+            } else {
+                paint();
+            }
         });
 
         const editBtn = element("button", "waxa-studio-btn is-accent-outline waxa-ep-edit-btn", "编辑");
