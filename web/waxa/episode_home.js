@@ -238,7 +238,9 @@ function paintEpisodeHome(host) {
 
     // 3. 多比例封面设置 (3:4, 16:9, 4:3, 9:16)
     const covSec = element("section", "waxa-studio-home-section");
-    covSec.append(element("div", "waxa-studio-home-head", element("h3", "waxa-studio-home-title", "多比例平台封面")));
+    const covHead = element("div", "waxa-studio-home-head");
+    covHead.append(element("h3", "waxa-studio-home-title", "多比例平台封面"));
+    covSec.append(covHead);
     const covGrid = element("div", "waxa-ep-cover-grid");
     const COVER_RATIOS = [
         ["3:4", "3:4 竖版海报（小红书/B站竖屏）", "3 / 4"],

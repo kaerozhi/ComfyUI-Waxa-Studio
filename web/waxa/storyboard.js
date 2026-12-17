@@ -2087,8 +2087,6 @@ async function buildFilmstripUrl(url, cacheKey) {
     }
 }
 
-const assetMetaCache = new Map();
-
 
 
     return {
@@ -2097,8 +2095,6 @@ const assetMetaCache = new Map();
         closeShotCardMenu,
         openShotCardMenu,
         paintTimelineTab,
-        openSequencePlayerModal,
-        confirmDragMergeModal,
         buildFilmstripUrl,
     };
 }

@@ -915,11 +915,14 @@ function paintEpisodesTab(host) {
             ]);
         });
 
+        const shotCnt = epShots.length || ep.shot_count || 0;
+        const shotSec = totalSec || Number(ep.total_seconds || 0);
+
         // Bottom-Left: Type / Info tags only
         const bl = element("div", "waxa-corner-bl");
         bl.append(
             element("span", "waxa-corner-tag", kindLabel(ep.kind)),
-            element("span", "waxa-corner-tag", `${epShots.length} 镜 · ${totalSec.toFixed(1)}s`),
+            element("span", "waxa-corner-tag", `${shotCnt} 镜 · ${shotSec.toFixed(1)}s`),
         );
         if (epCuts.length) {
             bl.append(element("span", "waxa-corner-tag is-accent", `成片 v${epCuts.length}`));
@@ -957,8 +960,6 @@ function paintEpisodesTab(host) {
         const bottom = element("div", "waxa-ep-card-bottom");
         const info = element("div", "waxa-ep-card-info");
         info.append(element("div", "waxa-studio-proj-title", `${ep.code} · ${ep.title}`));
-        const shotCnt = epShots.length || ep.shot_count || 0;
-        const shotSec = totalSec || Number(ep.total_seconds || 0);
         const descText = (ep.synopsis || "").trim() || `${shotCnt} 个分镜 · 约 ${shotSec.toFixed(1)}s`;
         const descEl = element("div", "waxa-ep-card-desc", descText);
         descEl.title = descText;

@@ -2346,6 +2346,7 @@ function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) { return _storyboa
 function paintTimelineTab(host) { return _storyboard().paintTimelineTab(host); }
 function buildFilmstripUrl(assetId, startSec, endSec, totalSec) { return _storyboard().buildFilmstripUrl(assetId, startSec, endSec, totalSec); }
 // Shot detail panel extracted to ./waxa/shot_detail.js
+const assetMetaCache = new Map();
 let _shotDetailApi = null;
 function paintShotDetail(host, proj, ep, shot, shots) {
     if (!_shotDetailApi) {
