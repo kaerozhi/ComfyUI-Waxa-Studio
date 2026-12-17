@@ -826,7 +826,8 @@ def main() -> None:
 
     app = create_standalone_app()
     import threading
-    threading.Thread(target=projects._tools().startup_auto_scan, daemon=True).start()
+    import studio_tools
+    threading.Thread(target=studio_tools.startup_auto_scan, daemon=True).start()
     security = app.get(waxa_security.STATE_KEY)
     if isinstance(security, waxa_security.WaxaSecurity):
         code = security.manager.ensure_initialized()
