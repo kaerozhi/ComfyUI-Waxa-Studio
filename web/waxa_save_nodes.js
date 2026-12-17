@@ -821,7 +821,7 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
 
   const isAudio = mediaKind === "audio";
   const isVideo = mediaKind === "video";
-  const outputType = isAudio ? "AUDIO" : (isVideo ? "VIDEO" : "IMAGE");
+  const outputType = isAudio ? "AUDIO" : "IMAGE";
   const acceptAttr = isAudio ? "audio/*" : (isVideo ? "video/*" : "image/*");
   const CATEGORIES = isAudio
     ? [["voice_ref", "音色参考"], ["dialogue", "台词"], ["bgm", "音乐·BGM"], ["sfx", "音效"]]
@@ -901,6 +901,22 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
         allSlots.push({ name: desired[i].name, type: outputType });
       } else {
         allSlots.push({ name: `${slotPrefix}_${i} (空)`, type: outputType });
+      }
+    }
+    if (isVideo) {
+      for (let i = 0; i < maxSlots; i++) {
+        if (i < desired.length) {
+          allSlots.push({ name: `${desired[i].name} (音轨)`, type: "AUDIO" });
+        } else {
+          allSlots.push({ name: `ref_video_audio_${i} (空)`, type: "AUDIO" });
+        }
+      }
+      for (let i = 0; i < maxSlots; i++) {
+        if (i < desired.length) {
+          allSlots.push({ name: `${desired[i].name} (VIDEO)`, type: "VIDEO" });
+        } else {
+          allSlots.push({ name: `video_${i} (空)`, type: "VIDEO" });
+        }
       }
     }
     allSlots.push({ name: "project_name", type: "STRING" });

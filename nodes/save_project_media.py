@@ -989,7 +989,7 @@ class WaxaLoadProjectAudio(io.ComfyNode):
 
 
 class WaxaLoadProjectVideo(io.ComfyNode):
-    """Load project video reference assets into fixed schema slots."""
+    """Load project video reference assets into fixed schema slots (IMAGE frames + AUDIO + VIDEO)."""
 
     @classmethod
     def define_schema(cls) -> io.Schema:
@@ -999,17 +999,28 @@ class WaxaLoadProjectVideo(io.ComfyNode):
             display_name="Load Waxa Project Video",
             category="Waxa Tools",
             description=(
-                "Load video reference assets from a Waxa Studio project with 2 ref_video slots "
-                "and drag-and-drop upload."
+                "Load video reference assets from a Waxa Studio project: "
+                "ref_video_0/1 (IMAGE frames at target_fps for MiniMax H3 ref_videos), "
+                "ref_video_audio_0/1 (AUDIO soundtrack), and video_0/1 (VIDEO object)."
             ),
             search_aliases=["Load Project Video", "Waxa Video Ref", "waxa load project video"],
             inputs=[
                 io.Combo.Input("project", options=proj_opts, default=proj_opts[0]),
+                io.Int.Input(
+                    "target_fps",
+                    default=24,
+                    min=0,
+                    max=120,
+                    step=1,
+                    tooltip="Target FPS for ref_video_N IMAGE frames (24 for MiniMax H3; 0 = keep source FPS).",
+                ),
                 io.String.Input("selection_json", default="{}"),
                 io.String.Input("project_override", optional=True, force_input=True),
             ],
             outputs=[
-                *[io.Video.Output(display_name=f"ref_video_{i}") for i in range(_MAX_REF_VIDEOS)],
+                *[io.Image.Output(display_name=f"ref_video_{i}") for i in range(_MAX_REF_VIDEOS)],
+                *[io.Audio.Output(display_name=f"ref_video_audio_{i}") for i in range(_MAX_REF_VIDEOS)],
+                *[io.Video.Output(display_name=f"video_{i}") for i in range(_MAX_REF_VIDEOS)],
                 io.String.Output(display_name="project_name"),
             ],
         )
@@ -1022,25 +1033,55 @@ class WaxaLoadProjectVideo(io.ComfyNode):
     def execute(
         cls,
         project: str,
+        target_fps: int = 24,
         selection_json: str = "{}",
         project_override: str = "",
     ) -> io.NodeOutput:
+        import torch
+        from comfy_api.latest import InputImpl
+
         db = _studio_db()
         eff_project, project_title = _resolve_effective_project_name(db, project, project_override)
         selected, _ = _parse_selection_payload(selection_json)
+        out_frames: list[Any] = []
+        out_audios: list[Any] = []
         out_videos: list[Any] = []
-        for item in selected:
+        for item in selected[:_MAX_REF_VIDEOS]:
             info = db.resolve_studio_asset_media(eff_project, item["id"])
             media = info.get("media") or {}
             path = str(media.get("path") or "")
             if path and os.path.isfile(path):
+                vid_obj = InputImpl.VideoFromFile(path)
+                out_videos.append(vid_obj)
                 try:
-                    from comfy_api.latest import InputImpl
-                    out_videos.append(InputImpl.VideoFromFile(path))
+                    comp = vid_obj.get_components()
+                    frames = comp.images
+                    src_fps = float(comp.frame_rate or 0)
+                    if (
+                        frames is not None
+                        and target_fps > 0
+                        and src_fps > 0
+                        and abs(src_fps - float(target_fps)) > 0.5
+                        and frames.shape[0] > 1
+                    ):
+                        duration = float(frames.shape[0]) / src_fps
+                        new_count = max(1, int(round(duration * float(target_fps))))
+                        idx = (
+                            torch.linspace(0, frames.shape[0] - 1, steps=new_count)
+                            .round()
+                            .long()
+                            .clamp(0, frames.shape[0] - 1)
+                        )
+                        frames = frames.index_select(0, idx)
+                    out_frames.append(frames)
+                    out_audios.append(comp.audio)
                 except Exception:  # noqa: BLE001
-                    out_videos.append(path)
-        padded = (out_videos[:_MAX_REF_VIDEOS] + [None] * _MAX_REF_VIDEOS)[:_MAX_REF_VIDEOS]
-        return io.NodeOutput(*padded, project_title)
+                    out_frames.append(None)
+                    out_audios.append(None)
+        pad_frames = (out_frames + [None] * _MAX_REF_VIDEOS)[:_MAX_REF_VIDEOS]
+        pad_audios = (out_audios + [None] * _MAX_REF_VIDEOS)[:_MAX_REF_VIDEOS]
+        pad_videos = (out_videos + [None] * _MAX_REF_VIDEOS)[:_MAX_REF_VIDEOS]
+        return io.NodeOutput(*pad_frames, *pad_audios, *pad_videos, project_title)
 
 
 NODES = {
