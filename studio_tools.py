@@ -292,7 +292,64 @@ def _mask_key(raw: str) -> tuple[bool, str]:
     return True, f"{key[:3]}...{key[-3:]}"
 
 
-def _row_to_tool_dict(row: Any) -> dict[str, Any]:
+def _resolve_latest_asset_covers(rows: list[Any]) -> dict[str, dict[str, Any]]:
+    """Find the most recently generated image/video asset for workflows without an explicit cover."""
+    need = [
+        dict(r)
+        for r in rows
+        if not str(r["cover_asset_id"] or "").strip()
+        and not (str(r["cover_path"] or "").strip() and os.path.isfile(str(r["cover_path"] or "")))
+    ]
+    if not need:
+        return {}
+    try:
+        try:
+            from . import assets_query  # type: ignore
+        except ImportError:
+            import assets_query  # type: ignore
+        res = assets_query.query_assets(source="output", limit=200, sort="newest")
+        items = res.get("items") or []
+    except Exception:  # noqa: BLE001
+        return {}
+    media_items = [
+        a for a in items
+        if isinstance(a, dict)
+        and str(a.get("kind") or "").lower() in ("image", "video")
+        and (a.get("thumb_url") or a.get("url"))
+    ]
+    if not media_items:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for wf in need:
+        wf_id = str(wf["id"])
+        base = str(wf.get("base_model") or "").strip().lower()
+        name = str(wf.get("name") or "").strip().lower()
+        cap = str(wf.get("capability") or "").strip().lower()
+        want_kind = "video" if cap in ("video_gen", "video_edit") else ("image" if cap in ("image_gen", "image_edit") else "")
+        matched = None
+        for a in media_items:
+            if want_kind and str(a.get("kind") or "").lower() != want_kind:
+                continue
+            hay = " ".join([
+                str(a.get("resources") or ""),
+                str(a.get("name") or ""),
+                " ".join(a.get("tags") or []) if isinstance(a.get("tags"), list) else str(a.get("tags") or ""),
+                json.dumps(a.get("user_metadata") or {}, ensure_ascii=False) if isinstance(a.get("user_metadata"), dict) else "",
+            ]).lower()
+            if (base and base in hay) or (name and len(name) >= 3 and name in hay):
+                matched = a
+                break
+        if matched:
+            out[wf_id] = matched
+    return out
+
+
+def _row_to_tool_dict(
+    row: Any,
+    *,
+    cover_media_map: dict[str, dict[str, Any]] | None = None,
+    fallback_covers: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     d = dict(row)
     has_key, key_hint = _mask_key(d.pop("api_key_enc", ""))
     slots = {}
@@ -305,8 +362,26 @@ def _row_to_tool_dict(row: Any) -> dict[str, Any]:
         default_params = json.loads(d.pop("default_params_json", "{}") or "{}")
     except Exception:  # noqa: BLE001
         default_params = {}
+    cover_asset_id = str(d.get("cover_asset_id") or "").strip()
     cover_path = str(d.get("cover_path") or "")
-    has_cover = bool(cover_path and os.path.isfile(cover_path))
+    has_file_cover = bool(cover_path and os.path.isfile(cover_path))
+    cover_url = ""
+    cover_kind = ""
+    cover_is_auto = False
+    if cover_asset_id and cover_media_map and cover_asset_id in cover_media_map:
+        m = cover_media_map[cover_asset_id]
+        if m and not m.get("missing"):
+            cover_kind = str(m.get("kind") or "")
+            cover_url = str(m.get("thumb_url") or m.get("url") or "") if cover_kind == "video" else str(m.get("url") or "")
+    if not cover_url and has_file_cover:
+        cover_url = f"/waxa/tools/cover?id={d['id']}"
+        cover_kind = "image"
+    if not cover_url and fallback_covers and d["id"] in fallback_covers:
+        fm = fallback_covers[d["id"]]
+        cover_kind = str(fm.get("kind") or "")
+        cover_url = str(fm.get("thumb_url") or fm.get("url") or "") if cover_kind == "video" else str(fm.get("url") or "")
+        cover_is_auto = bool(cover_url)
+    has_cover = bool(cover_url)
     return {
         **d,
         "enabled": bool(d.get("enabled")),
@@ -315,8 +390,11 @@ def _row_to_tool_dict(row: Any) -> dict[str, Any]:
         "default_params": default_params if isinstance(default_params, dict) else {},
         "has_key": has_key,
         "key_hint": key_hint,
+        "cover_asset_id": cover_asset_id,
         "has_cover": has_cover,
-        "cover_url": f"/waxa/tools/cover?id={d['id']}" if has_cover else "",
+        "cover_url": cover_url,
+        "cover_kind": cover_kind,
+        "cover_is_auto": cover_is_auto,
     }
 
 
@@ -376,7 +454,13 @@ def list_tools_workflows(
             "ORDER BY capability ASC, priority ASC, created_at ASC",
             params,
         ).fetchall()
-    return [_row_to_tool_dict(r) for r in rows]
+    cover_ids = list({str(r["cover_asset_id"] or "").strip() for r in rows if str(r["cover_asset_id"] or "").strip()})
+    cover_media_map = _db().resolve_media_map(cover_ids) if cover_ids else {}
+    fallback_covers = _resolve_latest_asset_covers(rows)
+    return [
+        _row_to_tool_dict(r, cover_media_map=cover_media_map, fallback_covers=fallback_covers)
+        for r in rows
+    ]
 
 
 def get_tool_cover_path(tool_id: str) -> str:
@@ -385,11 +469,18 @@ def get_tool_cover_path(tool_id: str) -> str:
         return ""
     with _db().connect() as conn:
         row = conn.execute(
-            "SELECT cover_path, file_path FROM tools_workflows WHERE id = ?",
+            "SELECT cover_asset_id, cover_path, file_path FROM tools_workflows WHERE id = ?",
             (tid,),
         ).fetchone()
     if not row:
         return ""
+    cid = str(row["cover_asset_id"] or "").strip()
+    if cid:
+        m = _db().resolve_media_map([cid]).get(cid)
+        if m and not m.get("missing"):
+            p = str(m.get("path") or "")
+            if p and os.path.isfile(p) and os.path.splitext(p)[1].lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                return p
     for p in (row["cover_path"], row["file_path"]):
         if p and os.path.splitext(str(p))[1].lower() in (".png", ".jpg", ".jpeg", ".webp"):
             if os.path.isfile(str(p)):
@@ -562,7 +653,7 @@ def save_tool_entry(payload: dict[str, Any]) -> dict[str, Any]:
                 """UPDATE tools_workflows
                    SET capability = ?, name = ?, base_model = ?, summary = ?, enabled = ?,
                        endpoint_url = ?, api_provider = ?, api_model = ?, api_key_enc = ?,
-                       default_params_json = ?, cover_path = ?, updated_at = ?
+                       default_params_json = ?, cover_path = ?, cover_asset_id = ?, updated_at = ?
                    WHERE id = ?""",
                 (
                     cap,
@@ -576,12 +667,15 @@ def save_tool_entry(payload: dict[str, Any]) -> dict[str, Any]:
                     api_key_val,
                     dparams,
                     str(payload.get("cover_path") if "cover_path" in payload else ex["cover_path"]).strip(),
+                    str(payload.get("cover_asset_id") if "cover_asset_id" in payload else ex.get("cover_asset_id") or "").strip(),
                     now,
                     tid,
                 ),
             )
             row = conn.execute("SELECT * FROM tools_workflows WHERE id = ?", (tid,)).fetchone()
-            return _row_to_tool_dict(row)
+            cid = str(row["cover_asset_id"] or "").strip() if row else ""
+            cmm = _db().resolve_media_map([cid]) if cid else {}
+            return _row_to_tool_dict(row, cover_media_map=cmm)
 
         if not name:
             raise ValueError("name_required")
@@ -596,10 +690,10 @@ def save_tool_entry(payload: dict[str, Any]) -> dict[str, Any]:
         prio = int(mp or 0) + 10
         conn.execute(
             """INSERT INTO tools_workflows
-               (id, capability, source_kind, name, file_path, file_format, base_model, cover_path,
+               (id, capability, source_kind, name, file_path, file_format, base_model, cover_path, cover_asset_id,
                 summary, slots_json, endpoint_url, api_provider, api_model, api_key_enc,
                 default_params_json, priority, enabled, mtime_ns, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""",
             (
                 new_id,
                 cap,
@@ -609,6 +703,7 @@ def save_tool_entry(payload: dict[str, Any]) -> dict[str, Any]:
                 "remote" if source_kind == "remote_api" else str(payload.get("file_format") or "api_json"),
                 base_model,
                 str(payload.get("cover_path") or "").strip(),
+                str(payload.get("cover_asset_id") or "").strip(),
                 summary,
                 str(payload.get("endpoint_url") or "").strip(),
                 str(payload.get("api_provider") or "").strip(),
@@ -622,7 +717,9 @@ def save_tool_entry(payload: dict[str, Any]) -> dict[str, Any]:
             ),
         )
         row = conn.execute("SELECT * FROM tools_workflows WHERE id = ?", (new_id,)).fetchone()
-        return _row_to_tool_dict(row)
+        cid = str(row["cover_asset_id"] or "").strip() if row else ""
+        cmm = _db().resolve_media_map([cid]) if cid else {}
+        return _row_to_tool_dict(row, cover_media_map=cmm)
 
 
 def reorder_tools(capability: str, ordered_ids: list[str]) -> bool:

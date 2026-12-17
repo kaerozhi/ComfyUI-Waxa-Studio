@@ -23,6 +23,8 @@ export function createToolsPage(ctx) {
         element,
         flash,
         openCornerMenu,
+        openAssetPicker,
+        openConfirmModal,
         paintAppleHeader,
     } = ctx;
 
@@ -463,13 +465,56 @@ export function createToolsPage(ctx) {
                     );
                 }
 
-                // Top-Right: "..." menu
-                const cardMore = element("button", "waxa-corner-tr waxa-corner-icon", "⋯");
+                // Top-Left: API / JSON format badge
+                const formatBadge = item.source_kind === "remote_api"
+                    ? "API"
+                    : (FORMAT_LABELS[item.file_format] || item.file_format || "JSON");
+                const tl = element("div", "waxa-corner-tl");
+                tl.append(element("span", "waxa-corner-title-text", formatBadge));
+
+                // Top-Right: "..." menu (matching unified card corner style)
+                const cardMore = element("button", "waxa-corner-tr waxa-corner-more", "⋯");
                 cardMore.type = "button";
+                cardMore.title = "更多操作";
                 cardMore.addEventListener("click", (e) => {
                     e.stopPropagation();
                     const menuItems = [
                         { text: "编辑 / 参数配置", onClick: () => openToolEditModal(item, caps, refreshData) },
+                    ];
+                    if (typeof openAssetPicker === "function") {
+                        menuItems.push({
+                            text: "设置封面",
+                            onClick: () => {
+                                openAssetPicker({
+                                    kind: "all",
+                                    multiple: false,
+                                    title: `选择「${item.name}」的封面（图片或视频）`,
+                                    onPick: async (asset) => {
+                                        const picked = Array.isArray(asset) ? asset[0] : asset;
+                                        if (!picked?.id) return;
+                                        await call("/waxa/tools/save", {
+                                            json: { id: item.id, cover_asset_id: picked.id },
+                                        });
+                                        flash("已更新工作流封面", "success");
+                                        await refreshData();
+                                    },
+                                });
+                            },
+                        });
+                    }
+                    if (item.cover_asset_id) {
+                        menuItems.push({
+                            text: "恢复默认封面",
+                            onClick: async () => {
+                                await call("/waxa/tools/save", {
+                                    json: { id: item.id, cover_asset_id: "" },
+                                });
+                                flash("已恢复默认封面", "success");
+                                await refreshData();
+                            },
+                        });
+                    }
+                    menuItems.push(
                         { text: "上移优先级", onClick: () => void movePriority(item, -1) },
                         { text: "下移优先级", onClick: () => void movePriority(item, 1) },
                         {
@@ -481,18 +526,20 @@ export function createToolsPage(ctx) {
                                 await refreshData();
                             },
                         },
-                    ];
+                    );
                     if (item.source_kind !== "comfyui") {
                         menuItems.push({
                             text: "删除接口",
                             danger: true,
                             onClick: async () => {
-                                const ok = await openConfirmModal({
-                                    title: "删除接口",
-                                    message: `确认删除「${item.name}」？`,
-                                    confirmLabel: "删除",
-                                    danger: true,
-                                });
+                                const ok = typeof openConfirmModal === "function"
+                                    ? await openConfirmModal({
+                                        title: "删除接口",
+                                        message: `确认删除「${item.name}」？`,
+                                        confirmLabel: "删除",
+                                        danger: true,
+                                    })
+                                    : window.confirm(`确认删除「${item.name}」？`);
                                 if (!ok) return;
                                 await call("/waxa/tools/delete", { json: { id: item.id } });
                                 await refreshData();
@@ -502,10 +549,9 @@ export function createToolsPage(ctx) {
                     openCornerMenu(cardMore, menuItems);
                 });
 
-                // Bottom-Left: capability / format / base model badges
+                // Bottom-Left: capability / base model / status badges
                 const bl = element("div", "waxa-corner-bl");
                 bl.append(element("span", "waxa-corner-tag", CAP_SHORT[item.capability] || item.capability));
-                bl.append(element("span", "waxa-corner-tag", FORMAT_LABELS[item.file_format] || item.file_format));
                 if (item.base_model) {
                     bl.append(element("span", "waxa-corner-tag is-accent", item.base_model));
                 }
@@ -513,17 +559,16 @@ export function createToolsPage(ctx) {
                     bl.append(element("span", "waxa-corner-tag", "已停用"));
                 }
 
-                // Bottom-Right: quick priority arrows (hover-revealed)
-                const br = element("div", "waxa-corner-br");
-                br.style.cssText = "display:flex;gap:4px;";
-                const upBtn = element("button", "waxa-corner-action", "↑");
+                // Bottom-Right: quick priority arrows (rounded-rect bordered buttons)
+                const br = element("div", "waxa-corner-br waxa-corner-br-group");
+                const upBtn = element("button", "waxa-corner-action-btn", "↑");
                 upBtn.type = "button";
                 upBtn.title = "提高优先级";
                 upBtn.addEventListener("click", (ev) => {
                     ev.stopPropagation();
                     void movePriority(item, -1);
                 });
-                const dnBtn = element("button", "waxa-corner-action", "↓");
+                const dnBtn = element("button", "waxa-corner-action-btn", "↓");
                 dnBtn.type = "button";
                 dnBtn.title = "降低优先级";
                 dnBtn.addEventListener("click", (ev) => {
@@ -532,7 +577,7 @@ export function createToolsPage(ctx) {
                 });
                 br.append(upBtn, dnBtn);
 
-                cover.append(cardMore, bl, br);
+                cover.append(tl, cardMore, bl, br);
                 cover.addEventListener("click", (e) => {
                     if (!e.target.closest("button")) openToolEditModal(item, caps, refreshData);
                 });

@@ -2365,6 +2365,8 @@ function paintToolsPage(host) {
             element,
             flash,
             openCornerMenu,
+            openAssetPicker,
+            openConfirmModal,
             paintAppleHeader,
         });
     }

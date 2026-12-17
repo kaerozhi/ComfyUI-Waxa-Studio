@@ -223,6 +223,7 @@ CREATE TABLE IF NOT EXISTS tools_workflows (
     file_format TEXT NOT NULL DEFAULT 'api_json',
     base_model TEXT NOT NULL DEFAULT '',
     cover_path TEXT NOT NULL DEFAULT '',
+    cover_asset_id TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL DEFAULT '',
     slots_json TEXT NOT NULL DEFAULT '{}',
     endpoint_url TEXT NOT NULL DEFAULT '',

@@ -3167,6 +3167,43 @@ html, body {
     color: #ffffff;
 }
 
+.waxa-corner-br.waxa-corner-br-group {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s ease;
+}
+
+.waxa-corner-br-group .waxa-corner-action-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    display: grid;
+    place-items: center;
+    background: rgba(14, 16, 22, 0.72);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #f1f5f9;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.waxa-corner-br-group .waxa-corner-action-btn:hover {
+    background: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.35);
+    border-color: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.7);
+    color: #ffffff;
+}
+
 /* Reveal corner action buttons on hover / focus */
 .waxa-studio-proj-card:hover .waxa-corner-tr.waxa-corner-more,
 .waxa-studio-proj-card:focus-within .waxa-corner-tr.waxa-corner-more,
@@ -3175,7 +3212,10 @@ html, body {
 .waxa-corner-host:hover .waxa-corner-tr.waxa-corner-more,
 .waxa-studio-proj-card:hover .waxa-corner-br.waxa-corner-action,
 .waxa-studio-proj-card:focus-within .waxa-corner-br.waxa-corner-action,
-.waxa-corner-host:hover .waxa-corner-br.waxa-corner-action {
+.waxa-corner-host:hover .waxa-corner-br.waxa-corner-action,
+.waxa-studio-proj-card:hover .waxa-corner-br.waxa-corner-br-group,
+.waxa-studio-proj-card:focus-within .waxa-corner-br.waxa-corner-br-group,
+.waxa-corner-host:hover .waxa-corner-br.waxa-corner-br-group {
     opacity: 1;
     pointer-events: auto;
 }
@@ -3183,6 +3223,7 @@ html, body {
 @media (hover: none) {
     .waxa-corner-tr.waxa-corner-more,
     .waxa-corner-br.waxa-corner-action,
+    .waxa-corner-br.waxa-corner-br-group,
     .waxa-ep-edit-btn {
         opacity: 1 !important;
         pointer-events: auto !important;
@@ -3383,14 +3424,16 @@ html, body {
     color: #ffffff;
 }
 
-.waxa-corner-br.waxa-corner-action {
+.waxa-corner-br.waxa-corner-action,
+.waxa-corner-br-group .waxa-corner-action-btn {
     background: rgba(255, 255, 255, 0.88);
     border-color: rgba(0, 0, 0, 0.12);
     color: #1d1d1f;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
 }
 
-.waxa-corner-br.waxa-corner-action:hover {
+.waxa-corner-br.waxa-corner-action:hover,
+.waxa-corner-br-group .waxa-corner-action-btn:hover {
     background: var(--waxa-accent, #007aff);
     border-color: var(--waxa-accent, #007aff);
     color: #ffffff;
