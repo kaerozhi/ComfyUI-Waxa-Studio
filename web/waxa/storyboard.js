@@ -1356,13 +1356,16 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
             sceneBox.append(sceneHead);
 
             const grid = element("div", "waxa-studio-scene-grid");
+            let activeLtGroupEl = null;
+            let activeLtGid = "";
             sceneGroup.items.forEach(({ shot, globalIdx: idx, clipNum }, itemPos) => {
                 const prevShot = itemPos > 0 ? sceneGroup.items[itemPos - 1].shot : null;
                 const nextShot = itemPos < sceneGroup.items.length - 1 ? sceneGroup.items[itemPos + 1].shot : null;
                 const gid = String(shot.long_take_group_id || "");
                 const linkedLeft = Boolean(gid && prevShot && prevShot.long_take_group_id === gid);
                 const linkedRight = Boolean(gid && nextShot && nextShot.long_take_group_id === gid);
-                const ltClasses = (linkedLeft || linkedRight)
+                const inLtGroup = linkedLeft || linkedRight;
+                const ltClasses = inLtGroup
                     ? ` is-lt-member${!linkedLeft ? " is-lt-start" : (!linkedRight ? " is-lt-end" : " is-lt-mid")}`
                     : "";
                 const card = element(
@@ -1562,7 +1565,18 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                     paint();
                 });
                 shotCardMap.set(shot.id, card);
-                grid.append(card);
+                if (inLtGroup) {
+                    if (!activeLtGroupEl || activeLtGid !== gid) {
+                        activeLtGroupEl = element("div", "waxa-lt-group");
+                        activeLtGid = gid;
+                        grid.append(activeLtGroupEl);
+                    }
+                    activeLtGroupEl.append(card);
+                } else {
+                    activeLtGroupEl = null;
+                    activeLtGid = "";
+                    grid.append(card);
+                }
 
                 // Hover splitter (desktop) & rail "+" button (mobile) between consecutive clips
                 if (itemPos < sceneGroup.items.length - 1) {
@@ -1748,7 +1762,18 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                         bar.append(insertEmptyBtn, insertBtn, linkBtn, splitScnBtn, splitActBtn);
                     }
                     splitter.append(railPlus, bar);
-                    card.append(splitter);
+                    if (linkedRight && activeLtGroupEl) {
+                        activeLtGroupEl.append(splitter);
+                    } else {
+                        if (!linkedRight) {
+                            activeLtGroupEl = null;
+                            activeLtGid = "";
+                        }
+                        grid.append(splitter);
+                    }
+                } else {
+                    activeLtGroupEl = null;
+                    activeLtGid = "";
                 }
             });
             sceneBox.append(grid);
