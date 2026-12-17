@@ -370,17 +370,19 @@ def _retarget_asset_path_in_db(old_path: str, new_path: str, asset_id: str = "")
             old_abs = os.path.abspath(old_path)
             new_abs = os.path.abspath(new_path)
             new_name = os.path.basename(new_abs)
-            cids = [
-                r[0]
-                for r in con.execute(
-                    "SELECT id FROM asset_contents WHERE lower(path) = ?",
-                    (old_abs.lower(),),
-                ).fetchall()
-            ]
+            cids_rows = con.execute(
+                "SELECT id, is_missing FROM asset_contents WHERE lower(path) = ? "
+                "ORDER BY is_missing ASC",
+                (old_abs.lower(),),
+            ).fetchall()
+            cids = [r[0] for r in cids_rows]
+            own_cid = None
             if asset_id:
                 arow = con.execute("SELECT content_id FROM assets WHERE id = ?", (asset_id,)).fetchone()
-                if arow and arow[0] and arow[0] not in cids:
-                    cids.append(arow[0])
+                if arow and arow[0]:
+                    own_cid = arow[0]
+                    if own_cid not in cids:
+                        cids.append(own_cid)
             if not cids and not asset_id:
                 return False
 
@@ -390,35 +392,56 @@ def _retarget_asset_path_in_db(old_path: str, new_path: str, asset_id: str = "")
             ).fetchone()
             if existing:
                 target_cid = existing[0]
-                con.execute("UPDATE asset_contents SET is_missing = 0 WHERE id = ?", (target_cid,))
-                if cids:
-                    ph = ",".join("?" * len(cids))
-                    con.execute(
-                        f"UPDATE assets SET content_id = ?, name = ?, updated_at = datetime('now') WHERE content_id IN ({ph})",
-                        [target_cid, new_name, *cids],
-                    )
-                    old_only = [c for c in cids if c != target_cid]
-                    if old_only:
-                        oph = ",".join("?" * len(old_only))
-                        con.execute(f"UPDATE asset_contents SET is_missing = 1 WHERE id IN ({oph})", old_only)
-                if asset_id:
-                    con.execute(
-                        "UPDATE assets SET content_id = ?, name = ?, updated_at = datetime('now') WHERE id = ?",
-                        (target_cid, new_name, asset_id),
-                    )
             else:
                 if not cids:
                     return False
+                # Pick a single live/primary content_id so updating is_missing = 0
+                # never collides on uq_asset_contents_path_live when duplicate
+                # historical rows share lower(old_abs).
+                live_cids = [r[0] for r in cids_rows if int(r[1] or 0) == 0]
+                target_cid = live_cids[0] if live_cids else (own_cid or cids[0])
+                con.execute(
+                    "UPDATE asset_contents SET path = ?, is_missing = 0 WHERE id = ?",
+                    (new_abs, target_cid),
+                )
+
+            con.execute("UPDATE asset_contents SET is_missing = 0 WHERE id = ?", (target_cid,))
+            if cids:
                 ph = ",".join("?" * len(cids))
                 con.execute(
-                    f"UPDATE asset_contents SET path = ?, is_missing = 0 WHERE id IN ({ph})",
-                    [new_abs, *cids],
+                    f"UPDATE assets SET content_id = ?, name = ?, updated_at = datetime('now') WHERE content_id IN ({ph})",
+                    [target_cid, new_name, *cids],
                 )
+                old_only = [c for c in cids if c != target_cid]
+                if old_only:
+                    oph = ",".join("?" * len(old_only))
+                    con.execute(f"UPDATE asset_contents SET is_missing = 1 WHERE id IN ({oph})", old_only)
+            if asset_id:
                 con.execute(
-                    f"UPDATE assets SET name = ?, updated_at = datetime('now') WHERE content_id IN ({ph})",
-                    [new_name, *cids],
+                    "UPDATE assets SET content_id = ?, name = ?, updated_at = datetime('now') WHERE id = ?",
+                    (target_cid, new_name, asset_id),
                 )
+            affected_aids = [
+                str(r[0])
+                for r in con.execute("SELECT id FROM assets WHERE content_id = ?", (target_cid,)).fetchall()
+            ]
             con.commit()
+            flags_path = os.path.join(os.path.dirname(db_path_str), "waxa_asset_flags.db")
+            if affected_aids and os.path.exists(flags_path):
+                try:
+                    fcon = sqlite3.connect(flags_path, timeout=10.0)
+                    try:
+                        aph = ",".join("?" * len(affected_aids))
+                        fcon.execute(
+                            f"UPDATE waxa_asset_mv SET path = ?, path_key = ?, name = ?, name_lower = ?, is_missing = 0 "
+                            f"WHERE asset_id IN ({aph})",
+                            [new_abs, new_abs.replace("\\", "/").lower(), new_name, new_name.lower(), *affected_aids],
+                        )
+                        fcon.commit()
+                    finally:
+                        fcon.close()
+                except sqlite3.Error:
+                    pass
             return True
         finally:
             con.close()

@@ -1653,6 +1653,64 @@ class StudioDbTests(unittest.TestCase):
         blocked = studio_db.asset_ids_referenced_outside_studio_asset(pid, child["id"])
         self.assertIn("aid-child-v2", blocked)
 
+    def test_retarget_duplicate_asset_contents_and_media_fallback(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            adb = os.path.join(tmp, "comfyui.db")
+            old_dir = os.path.join(tmp, "Video")
+            new_dir = os.path.join(tmp, "Projects", "EP02")
+            os.makedirs(old_dir, exist_ok=True)
+            os.makedirs(new_dir, exist_ok=True)
+            old_path = os.path.join(old_dir, "clip.mp4")
+            old_lower = os.path.join(tmp, "video", "clip.mp4")
+            new_path = os.path.join(new_dir, "Act01_Scn02_Clip001_v1.mp4")
+            with open(new_path, "wb") as f:
+                f.write(b"mp4")
+
+            con = sqlite3.connect(adb)
+            con.executescript(
+                """
+                CREATE TABLE asset_contents (id TEXT PRIMARY KEY, path TEXT, size_bytes INTEGER, mtime_ns INTEGER, is_missing INTEGER DEFAULT 0);
+                CREATE UNIQUE INDEX uq_asset_contents_path_live ON asset_contents (path) WHERE is_missing = 0;
+                CREATE TABLE assets (id TEXT PRIMARY KEY, name TEXT, mime_type TEXT, content_id TEXT, user_metadata TEXT, system_metadata TEXT, job_id TEXT, created_at TEXT, updated_at TEXT);
+                """
+            )
+            con.execute("INSERT INTO asset_contents VALUES ('c_old', ?, 3, 1, 1)", (old_lower,))
+            con.execute("INSERT INTO asset_contents VALUES ('c_live', ?, 3, 2, 0)", (old_path,))
+            con.execute("INSERT INTO assets (id, name, mime_type, content_id) VALUES ('a1', 'clip.mp4', 'video/mp4', 'c_live')")
+            con.commit()
+            con.close()
+
+            prev_env = os.environ.get("WAXA_ASSETS_DB")
+            os.environ["WAXA_ASSETS_DB"] = adb
+            try:
+                ok = studio_db._retarget_asset_path_in_db(old_path, new_path, asset_id="a1")
+                self.assertTrue(ok)
+                con2 = sqlite3.connect(adb)
+                row = con2.execute(
+                    "SELECT ac.path, ac.is_missing, a.name FROM assets a JOIN asset_contents ac ON ac.id=a.content_id WHERE a.id='a1'"
+                ).fetchone()
+                con2.close()
+                self.assertEqual(row[0], os.path.abspath(new_path))
+                self.assertEqual(row[1], 0)
+                self.assertEqual(row[2], "Act01_Scn02_Clip001_v1.mp4")
+
+                # Also verify resolve_media_map falls back to studio asset_paths when comfyui.db has stale non-existent path
+                con3 = sqlite3.connect(adb)
+                con3.execute("UPDATE asset_contents SET path = ? WHERE id = 'c_live'", (old_path,))
+                con3.commit()
+                con3.close()
+                studio_db._record_asset_paths({"a1": new_path})
+                resolved = studio_db.resolve_media_map(["a1"])["a1"]
+                self.assertFalse(resolved["missing"])
+                self.assertEqual(resolved["path"], os.path.abspath(new_path))
+            finally:
+                if prev_env is None:
+                    os.environ.pop("WAXA_ASSETS_DB", None)
+                else:
+                    os.environ["WAXA_ASSETS_DB"] = prev_env
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

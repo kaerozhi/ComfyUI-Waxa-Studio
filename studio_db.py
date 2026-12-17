@@ -287,7 +287,11 @@ def resolve_media_map(
     if persist and recorded:
         _record_asset_paths(recorded)
 
-    missing_ids = [aid for aid in ids if not (rows.get(aid) or {}).get("path")]
+    missing_ids = [
+        aid
+        for aid in ids
+        if not (rows.get(aid) or {}).get("path") or not os.path.isfile(str((rows.get(aid) or {}).get("path") or ""))
+    ]
     fallback_paths: dict[str, str] = {}
     if missing_ids:
         try:
@@ -305,7 +309,14 @@ def resolve_media_map(
     out: dict[str, dict[str, Any]] = {}
     for aid in ids:
         row = rows.get(aid) or {}
-        path = str(row.get("path") or fallback_paths.get(aid) or "")
+        row_path = str(row.get("path") or "")
+        fb_path = fallback_paths.get(aid) or ""
+        if row_path and os.path.isfile(row_path):
+            path = row_path
+        elif fb_path and os.path.isfile(fb_path):
+            path = fb_path
+        else:
+            path = row_path or fb_path
         exists = bool(path) and os.path.isfile(path)
         ext = os.path.splitext(path)[1].lower()
         kind = "other"
