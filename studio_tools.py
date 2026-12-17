@@ -649,6 +649,15 @@ def save_tool_entry(payload: dict[str, Any]) -> dict[str, Any]:
                 if default_params is not None
                 else str(ex.get("default_params_json") or "{}")
             )
+            cap_val = (
+                normalize_capability(str(payload.get("capability") or "image_gen"))
+                if "capability" in payload
+                else str(ex.get("capability") or "image_gen")
+            )
+            name_val = str(payload.get("name") or "").strip()[:120] if "name" in payload else str(ex.get("name") or "")
+            base_val = str(payload.get("base_model") or "").strip()[:60] if "base_model" in payload else str(ex.get("base_model") or "")
+            sum_val = str(payload.get("summary") or "").strip()[:500] if "summary" in payload else str(ex.get("summary") or "")
+            enabled_val = (1 if payload.get("enabled") else 0) if "enabled" in payload else int(ex.get("enabled") if ex.get("enabled") is not None else 1)
             conn.execute(
                 """UPDATE tools_workflows
                    SET capability = ?, name = ?, base_model = ?, summary = ?, enabled = ?,
@@ -656,11 +665,11 @@ def save_tool_entry(payload: dict[str, Any]) -> dict[str, Any]:
                        default_params_json = ?, cover_path = ?, cover_asset_id = ?, updated_at = ?
                    WHERE id = ?""",
                 (
-                    cap,
-                    name or ex["name"],
-                    base_model,
-                    summary,
-                    enabled,
+                    cap_val,
+                    name_val or ex["name"],
+                    base_val,
+                    sum_val,
+                    enabled_val,
                     str(payload.get("endpoint_url") if "endpoint_url" in payload else ex["endpoint_url"]).strip(),
                     str(payload.get("api_provider") if "api_provider" in payload else ex["api_provider"]).strip(),
                     str(payload.get("api_model") if "api_model" in payload else ex["api_model"]).strip(),
