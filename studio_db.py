@@ -502,6 +502,22 @@ def delete_project(project_id: str) -> bool:
         return cur.rowcount > 0
 
 
+def _open_flags_ro(con: sqlite3.Connection) -> sqlite3.Connection | None:
+    """Open sibling waxa_asset_flags.db read-only if it exists beside con's main DB."""
+    try:
+        db_row = con.execute("PRAGMA database_list").fetchone()
+        db_file = str(db_row[2] or "") if db_row and len(db_row) >= 3 else ""
+    except sqlite3.Error:
+        return None
+    flags_path = os.path.join(os.path.dirname(db_file), "waxa_asset_flags.db") if db_file else ""
+    if not flags_path or not os.path.exists(flags_path):
+        return None
+    try:
+        return sqlite3.connect(f"file:{flags_path}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
+
+
 def resolve_library_versions(asset_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
     """Return ComfyUI library version-set siblings for each referenced asset_id."""
     clean = list(dict.fromkeys(str(i).strip() for i in asset_ids if str(i or "").strip()))
@@ -534,8 +550,35 @@ def resolve_library_versions(asset_ids: list[str]) -> dict[str, list[dict[str, A
             return {}
 
         members_by_set: dict[str, list[dict[str, Any]]] = {}
-        for offset in range(0, len(set_ids), 200):
-            chunk = set_ids[offset : offset + 200]
+        fcon = _open_flags_ro(con)
+        if fcon is not None:
+            try:
+                for offset in range(0, len(set_ids), 200):
+                    chunk = set_ids[offset : offset + 200]
+                    ph = ",".join("?" * len(chunk))
+                    for row in fcon.execute(
+                        "SELECT asset_id, name, version_index, version_main, created_at, version_set "
+                        "FROM waxa_asset_mv "
+                        f"WHERE is_missing = 0 AND version_set IN ({ph})",
+                        chunk,
+                    ).fetchall():
+                        sid = str(row[5] or "")
+                        if not sid:
+                            continue
+                        members_by_set.setdefault(sid, []).append({
+                            "asset_id": str(row[0]),
+                            "name": str(row[1] or ""),
+                            "index": int(row[2] or 0),
+                            "main": bool(row[3]),
+                            "created_at": str(row[4] or ""),
+                        })
+            except sqlite3.Error:
+                pass
+            finally:
+                fcon.close()
+        remaining_set_ids = [sid for sid in set_ids if sid not in members_by_set]
+        for offset in range(0, len(remaining_set_ids), 200):
+            chunk = remaining_set_ids[offset : offset + 200]
             ph = ",".join("?" * len(chunk))
             for row in con.execute(
                 "select a.id, a.name, a.created_at, a.user_metadata, ac.path "
@@ -3152,28 +3195,48 @@ def _sibling_asset_ids(con: sqlite3.Connection, asset_ids: list[str]) -> dict[st
     try:
         ph = ",".join("?" * len(clean))
         rows = con.execute(
-            f"SELECT a.id, lower(ac.path) AS lpath FROM assets a "
+            f"SELECT a.id, ac.path FROM assets a "
             f"JOIN asset_contents ac ON ac.id = a.content_id WHERE a.id IN ({ph})",
             clean,
         ).fetchall()
     except sqlite3.OperationalError:
         return {aid: [aid] for aid in clean}
-    path_by_id = {str(r[0]): str(r[1] or "") for r in rows}
-    paths = list(dict.fromkeys(p for p in path_by_id.values() if p))
+    raw_by_id = {str(r[0]): str(r[1] or "") for r in rows}
+    raw_paths = list(dict.fromkeys(p for p in raw_by_id.values() if p))
     by_path: dict[str, list[str]] = {}
-    if paths:
-        for i in range(0, len(paths), 400):
-            chunk = paths[i : i + 400]
-            pph = ",".join("?" * len(chunk))
-            for r in con.execute(
-                f"SELECT a.id, lower(ac.path) FROM assets a "
-                f"JOIN asset_contents ac ON ac.id = a.content_id WHERE lower(ac.path) IN ({pph})",
-                chunk,
-            ).fetchall():
-                by_path.setdefault(str(r[1]), []).append(str(r[0]))
+    if raw_paths:
+        used_mv = False
+        fcon = _open_flags_ro(con)
+        if fcon is not None:
+            try:
+                pkeys = list(dict.fromkeys(p.replace("\\", "/").lower() for p in raw_paths))
+                for i in range(0, len(pkeys), 400):
+                    chunk = pkeys[i : i + 400]
+                    pph = ",".join("?" * len(chunk))
+                    for r in fcon.execute(
+                        f"SELECT asset_id, path_key FROM waxa_asset_mv WHERE path_key IN ({pph})",
+                        chunk,
+                    ).fetchall():
+                        by_path.setdefault(str(r[1] or ""), []).append(str(r[0]))
+                used_mv = True
+            except sqlite3.Error:
+                by_path.clear()
+            finally:
+                fcon.close()
+        if not used_mv:
+            for i in range(0, len(raw_paths), 400):
+                chunk = raw_paths[i : i + 400]
+                pph = ",".join("?" * len(chunk))
+                for r in con.execute(
+                    f"SELECT a.id, ac.path FROM assets a "
+                    f"JOIN asset_contents ac ON ac.id = a.content_id "
+                    f"WHERE ac.path IN ({pph})",
+                    chunk,
+                ).fetchall():
+                    by_path.setdefault(str(r[1] or "").replace("\\", "/").lower(), []).append(str(r[0]))
     out: dict[str, list[str]] = {}
     for aid in clean:
-        lp = path_by_id.get(aid, "")
+        lp = raw_by_id.get(aid, "").replace("\\", "/").lower()
         sibs = by_path.get(lp, [aid]) if lp else [aid]
         out[aid] = list(dict.fromkeys([aid, *sibs]))
     return out
