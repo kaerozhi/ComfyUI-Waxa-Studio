@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS shots (
     dialogue_sfx TEXT NOT NULL DEFAULT '',
     active_version_id TEXT NOT NULL DEFAULT '',
     asset_id TEXT NOT NULL DEFAULT '',
+    long_take_group_id TEXT NOT NULL DEFAULT '',
+    splice_overlap_frames INTEGER NOT NULL DEFAULT 1,
     lifecycle TEXT NOT NULL DEFAULT 'active',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL

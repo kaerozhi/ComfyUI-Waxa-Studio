@@ -684,6 +684,18 @@ async def project_shots(request: web.Request) -> web.Response:
             return web.json_response({"error": "bad_input"}, status=400)
         await asyncio.to_thread(db.split_at_shot, project_id, episode_id, after_shot_id, level)
         return web.json_response({"ok": True})
+    if action in ("link_long_take", "unlink_long_take"):
+        episode_id = str(payload.get("episode_id") or "").strip()
+        left_id = str(payload.get("left_shot_id") or "").strip()
+        right_id = str(payload.get("right_shot_id") or "").strip()
+        if not episode_id or not left_id or not right_id:
+            return web.json_response({"error": "bad_input"}, status=400)
+        fn = db.link_long_take if action == "link_long_take" else db.unlink_long_take
+        try:
+            res = await asyncio.to_thread(fn, project_id, episode_id, left_id, right_id)
+        except ValueError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        return web.json_response({"ok": True, **res})
     if action in ("move", "copy"):
         episode_id = str(payload.get("episode_id") or "").strip()
         shot_ids = payload.get("shot_ids")

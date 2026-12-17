@@ -1260,10 +1260,18 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
     const doDropToTarget = async (targetShot, targetClipNum, zone = "before") => {
         if (!draggedShotId || draggedShotId === targetShot.id) return;
         const allSelectable = [...shots, ...archived];
-        const movingIds = state.selectedShotIds.has(draggedShotId) && state.selectedShotIds.size > 1
+        const dragShot = allSelectable.find((s) => s.id === draggedShotId);
+        let movingIds = state.selectedShotIds.has(draggedShotId) && state.selectedShotIds.size > 1
             ? allSelectable.filter((s) => state.selectedShotIds.has(s.id)).map((s) => s.id)
             : [draggedShotId];
-        const dragShot = allSelectable.find((s) => s.id === draggedShotId);
+        if (zone !== "merge" && dragShot?.long_take_group_id) {
+            const gid = dragShot.long_take_group_id;
+            const groupIds = shots.filter((s) => s.long_take_group_id === gid).map((s) => s.id);
+            if (groupIds.length > 1) {
+                movingIds = [...new Set([...groupIds, ...movingIds])];
+                movingIds = shots.filter((s) => movingIds.includes(s.id)).map((s) => s.id);
+            }
+        }
         draggedShotId = null;
 
         if (zone === "merge") {
@@ -1349,9 +1357,17 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
 
             const grid = element("div", "waxa-studio-scene-grid");
             sceneGroup.items.forEach(({ shot, globalIdx: idx, clipNum }, itemPos) => {
+                const prevShot = itemPos > 0 ? sceneGroup.items[itemPos - 1].shot : null;
+                const nextShot = itemPos < sceneGroup.items.length - 1 ? sceneGroup.items[itemPos + 1].shot : null;
+                const gid = String(shot.long_take_group_id || "");
+                const linkedLeft = Boolean(gid && prevShot && prevShot.long_take_group_id === gid);
+                const linkedRight = Boolean(gid && nextShot && nextShot.long_take_group_id === gid);
+                const ltClasses = (linkedLeft || linkedRight)
+                    ? ` is-lt-member${!linkedLeft ? " is-lt-start" : (!linkedRight ? " is-lt-end" : " is-lt-mid")}`
+                    : "";
                 const card = element(
                     "article",
-                    `waxa-studio-shot-card${shot.id === state.selectedShotId ? " is-selected" : ""}`,
+                    `waxa-studio-shot-card${shot.id === state.selectedShotId ? " is-selected" : ""}${ltClasses}`,
                 );
                 card.dataset.shotId = shot.id;
                 shotTargetMap.set(shot.id, { shot, clipNum });
@@ -1569,6 +1585,13 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                                     },
                                 });
                                 if (res.shot_ids && res.shot_ids.length) {
+                                    if (linkedRight && gid) {
+                                        for (const newSid of res.shot_ids) {
+                                            await call("/waxa/projects/shots", {
+                                                json: { action: "update", project_id: proj.id, shot_id: newSid, long_take_group_id: gid },
+                                            });
+                                        }
+                                    }
                                     await call("/waxa/projects/shots", {
                                         json: {
                                             action: "move",
@@ -1596,6 +1619,7 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                                 title: `空镜 ${shots.length + 1}`,
                                 act: actGroup.name,
                                 scene: sceneGroup.name,
+                                ...(linkedRight && gid ? { long_take_group_id: gid } : {}),
                             },
                         });
                         if (res.shot?.id) {
@@ -1616,6 +1640,21 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                         await reloadProject();
                     };
 
+                    const doToggleLongTake = async () => {
+                        if (!nextShot) return;
+                        await call("/waxa/projects/shots", {
+                            json: {
+                                action: linkedRight ? "unlink_long_take" : "link_long_take",
+                                project_id: proj.id,
+                                episode_id: ep.id,
+                                left_shot_id: shot.id,
+                                right_shot_id: nextShot.id,
+                            },
+                        });
+                        flash(linkedRight ? "已断开连续长镜头" : "已设为连续长镜头", "success");
+                        await reloadProject();
+                    };
+
                     const openSplitSheet = () => {
                         const back = element("div", "waxa-studio-sheet-back");
                         const sheet = element("div", "waxa-studio-sheet");
@@ -1633,8 +1672,13 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                         };
                         addOpt("+ 插入空镜", doInsertEmptyAfter);
                         addOpt("+ 插入分镜 (Clip)", doInsertAfter);
-                        addOpt("+ 划分场景 (SCN)", () => doSplit(shot.id, "scene"));
-                        addOpt("+ 划分幕次 (ACT)", () => doSplit(shot.id, "act"));
+                        if (linkedRight) {
+                            addOpt("✂ 断开长镜头", doToggleLongTake);
+                        } else {
+                            addOpt("🔗 连续长镜头", doToggleLongTake);
+                            addOpt("+ 划分场景 (SCN)", () => doSplit(shot.id, "scene"));
+                            addOpt("+ 划分幕次 (ACT)", () => doSplit(shot.id, "act"));
+                        }
                         const cancelB = element("button", "waxa-studio-sheet-btn is-cancel", T.cancel);
                         cancelB.type = "button";
                         cancelB.addEventListener("click", () => back.remove());
@@ -1646,10 +1690,10 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                         document.body.append(back);
                     };
 
-                    const splitter = element("div", "waxa-studio-splitter");
+                    const splitter = element("div", `waxa-studio-splitter${linkedRight ? " is-lt-inner" : ""}`);
                     const railPlus = element("button", "waxa-studio-rail-plus", "+");
                     railPlus.type = "button";
-                    railPlus.title = "在此处插入分镜或划分场景/幕次";
+                    railPlus.title = linkedRight ? "在长镜头内插入或断开长镜头" : "在此处插入分镜、连接长镜头或划分场景/幕次";
                     railPlus.addEventListener("click", (e) => {
                         e.stopPropagation();
                         openSplitSheet();
@@ -1670,21 +1714,39 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                         e.stopPropagation();
                         doInsertAfter();
                     });
-                    const splitScnBtn = element("button", "waxa-studio-splitter-btn", "+ 划分场景");
-                    splitScnBtn.type = "button";
-                    splitScnBtn.title = "从此处起划分为新场景 (SCN)";
-                    splitScnBtn.addEventListener("click", (e) => {
-                        e.stopPropagation();
-                        void doSplit(shot.id, "scene");
-                    });
-                    const splitActBtn = element("button", "waxa-studio-splitter-btn", "+ 划分幕次");
-                    splitActBtn.type = "button";
-                    splitActBtn.title = "从此处起划分为新一幕 (ACT)";
-                    splitActBtn.addEventListener("click", (e) => {
-                        e.stopPropagation();
-                        void doSplit(shot.id, "act");
-                    });
-                    bar.append(insertEmptyBtn, insertBtn, splitScnBtn, splitActBtn);
+                    if (linkedRight) {
+                        const unlinkBtn = element("button", "waxa-studio-splitter-btn", "✂ 断开长镜头");
+                        unlinkBtn.type = "button";
+                        unlinkBtn.title = "在此处断开连续长镜头";
+                        unlinkBtn.addEventListener("click", (e) => {
+                            e.stopPropagation();
+                            void doToggleLongTake();
+                        });
+                        bar.append(insertEmptyBtn, insertBtn, unlinkBtn);
+                    } else {
+                        const linkBtn = element("button", "waxa-studio-splitter-btn", "🔗 连续长镜头");
+                        linkBtn.type = "button";
+                        linkBtn.title = "将前后两个分镜连接为连续长镜头（Agent 将采用尾帧接片连续生成）";
+                        linkBtn.addEventListener("click", (e) => {
+                            e.stopPropagation();
+                            void doToggleLongTake();
+                        });
+                        const splitScnBtn = element("button", "waxa-studio-splitter-btn", "+ 划分场景");
+                        splitScnBtn.type = "button";
+                        splitScnBtn.title = "从此处起划分为新场景 (SCN)";
+                        splitScnBtn.addEventListener("click", (e) => {
+                            e.stopPropagation();
+                            void doSplit(shot.id, "scene");
+                        });
+                        const splitActBtn = element("button", "waxa-studio-splitter-btn", "+ 划分幕次");
+                        splitActBtn.type = "button";
+                        splitActBtn.title = "从此处起划分为新一幕 (ACT)";
+                        splitActBtn.addEventListener("click", (e) => {
+                            e.stopPropagation();
+                            void doSplit(shot.id, "act");
+                        });
+                        bar.append(insertEmptyBtn, insertBtn, linkBtn, splitScnBtn, splitActBtn);
+                    }
                     splitter.append(railPlus, bar);
                     card.append(splitter);
                 }

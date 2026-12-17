@@ -52,4 +52,14 @@ Before generating images, videos, or audio for a project/episode, always query W
   - Resolves the effective workflow/remote API following **`episode > project > global > priority`** inheritance.
   - Returns `selected_workflow` (with `file_path`, `file_format`, `base_model`, `slots`, or remote API `endpoint_url`/`api_model`), `priority_candidates` (ordered fallback list), `default_loras` (`accel`, `style`, `function`), and `character_recipes` strictly filtered to match `selected_workflow.base_model` (including `trigger_words` and weights).
 - `GET /waxa/tools/list?capability=...` — list all scanned workflows and remote APIs in priority order.
-- `GET /waxa/tools/loras?category=<accel|style|function|character>&base_model=...` — inspect available categorized LoRAs.
+- `GET /waxa/tools/loras?category=<action|art|characters|edit|nsfw|realistic|semi_realistic|turbo>&base_model=...` — inspect available categorized LoRAs.
+- **Auto-extracted Character LoRA Recipes**: `GET /waxa/tools/resolve` automatically extracts character LoRA recipes (`<base_model>/characters/<lora>.safetensors` + weights) from ComfyUI generation metadata on character reference sheets when no manual recipe is pinned.
+
+### 8. Continuous Long-Take Groups (`long_take_group_id`) & Video Splicing
+When a shot sequence exceeds single-clip duration limits (e.g. MiniMax H3 12–15s at high resolution), users link adjacent shots on the storyboard timeline with a shared `long_take_group_id` (and optional `splice_overlap_frames`, default `1`):
+- **API**: `POST /waxa/projects/shots` with `action: "link_long_take"` or `"unlink_long_take"`, `project_id`, `episode_id`, `left_shot_id`, `right_shot_id`.
+- **Mandatory Serial Generation Rule**: Shots sharing the same non-empty `long_take_group_id` MUST be generated **strictly sequentially in `timeline_order`** (never in parallel):
+  1. Generate shot 1 of the group normally.
+  2. Before generating shot $k$ ($k \ge 2$), extract the **tail frame** (1 frame for static/slow camera shots) or **tail clip** (`splice_overlap_frames` frames for fast motion / camera movement) from shot $k-1$'s `active` video (`shot.media.path` / `url`).
+  3. Feed that extracted frame/clip into shot $k$'s workflow as `first_frame` (image) or `ref_video_0` (motion tail reference), and write continuous action/lighting/camera prompts picking up from the exact end state of shot $k-1$.
+  4. When exporting or assembling the final cut, trim overlapping reference frames (`trim_in_sec`) so the splice is seamless.

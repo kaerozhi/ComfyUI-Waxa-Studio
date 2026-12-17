@@ -1376,6 +1376,37 @@ html, body {
     color: #fff;
 }
 
+/* Continuous long-take group: ( | | | ) zero-gap joined cards */
+.waxa-studio-shot-card.is-lt-member {
+    border-color: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.55);
+}
+.waxa-studio-shot-card.is-lt-start {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+    margin-right: -8px;
+}
+.waxa-studio-shot-card.is-lt-mid {
+    border-radius: 0;
+    margin-left: -6px;
+    margin-right: -8px;
+    border-left: 1px solid rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.65);
+}
+.waxa-studio-shot-card.is-lt-end {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    margin-left: -6px;
+    border-left: 1px solid rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.65);
+}
+.waxa-studio-splitter.is-lt-inner {
+    width: 6px;
+    flex: 0 0 6px;
+}
+.waxa-studio-splitter.is-lt-inner::before {
+    width: 1px;
+    height: 100%;
+    background: rgba(var(--waxa-accent-rgb, 0, 122, 255), 0.5);
+}
+
 .waxa-studio-more-btn {
     position: absolute;
     top: 6px;

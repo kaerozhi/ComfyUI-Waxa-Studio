@@ -300,6 +300,39 @@ class StudioToolsPhase1Tests(unittest.TestCase):
         self.assertFalse(any(a["id"] == sa["id"] for a in studio_db.get_project_full(p1["id"])["assets"]))
         self.assertTrue(any(a["id"] == sa["id"] and a["episode_id"] == "" for a in studio_db.get_project_full(p2["id"])["assets"]))
 
+    def test_long_take_link_unlink_and_singleton_cleanup(self) -> None:
+        p = studio_db.create_project({"title": "LongTakeTest"})
+        ep_id = p["episodes"][0]["id"]
+        s1 = studio_db.create_shot(p["id"], ep_id, {"title": "Shot 1"})
+        s2 = studio_db.create_shot(p["id"], ep_id, {"title": "Shot 2"})
+        s3 = studio_db.create_shot(p["id"], ep_id, {"title": "Shot 3"})
+        s4 = studio_db.create_shot(p["id"], ep_id, {"title": "Shot 4"})
+
+        res1 = studio_db.link_long_take(p["id"], ep_id, s1["id"], s2["id"])
+        gid = res1["long_take_group_id"]
+        self.assertTrue(gid.startswith("lt_"))
+        studio_db.link_long_take(p["id"], ep_id, s2["id"], s3["id"])
+        studio_db.link_long_take(p["id"], ep_id, s3["id"], s4["id"])
+
+        full = studio_db.get_project_full(p["id"], episode_id=ep_id)
+        gids = [s["long_take_group_id"] for s in full["shots"]]
+        self.assertEqual(gids, [gid, gid, gid, gid])
+
+        # Unlink between s2 and s3 -> (s1, s2) keep gid, (s3, s4) get a new gid
+        studio_db.unlink_long_take(p["id"], ep_id, s2["id"], s3["id"])
+        full2 = studio_db.get_project_full(p["id"], episode_id=ep_id)
+        gids2 = [s["long_take_group_id"] for s in full2["shots"]]
+        self.assertEqual(gids2[0], gid)
+        self.assertEqual(gids2[1], gid)
+        self.assertTrue(gids2[2].startswith("lt_") and gids2[2] != gid)
+        self.assertEqual(gids2[2], gids2[3])
+
+        # Unlink between s1 and s2 -> both are singletons so both cleared to ''
+        studio_db.unlink_long_take(p["id"], ep_id, s1["id"], s2["id"])
+        full3 = studio_db.get_project_full(p["id"], episode_id=ep_id)
+        gids3 = [s["long_take_group_id"] for s in full3["shots"]]
+        self.assertEqual(gids3[:2], ["", ""])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

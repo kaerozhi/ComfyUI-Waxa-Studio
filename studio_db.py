@@ -160,6 +160,11 @@ def ensure_init(path: str | None = None) -> None:
             twcols = {r[1] for r in conn.execute("PRAGMA table_info(tools_workflows)").fetchall()}
             if twcols and "cover_asset_id" not in twcols:
                 conn.execute("ALTER TABLE tools_workflows ADD COLUMN cover_asset_id TEXT NOT NULL DEFAULT ''")
+            shotcols = {r[1] for r in conn.execute("PRAGMA table_info(shots)").fetchall()}
+            if shotcols and "long_take_group_id" not in shotcols:
+                conn.execute("ALTER TABLE shots ADD COLUMN long_take_group_id TEXT NOT NULL DEFAULT ''")
+            if shotcols and "splice_overlap_frames" not in shotcols:
+                conn.execute("ALTER TABLE shots ADD COLUMN splice_overlap_frames INTEGER NOT NULL DEFAULT 1")
             tlcols = {r[1] for r in conn.execute("PRAGMA table_info(tools_loras)").fetchall()}
             if tlcols and "cover_path" not in tlcols:
                 conn.execute("ALTER TABLE tools_loras ADD COLUMN cover_path TEXT NOT NULL DEFAULT ''")
@@ -933,6 +938,8 @@ def get_project_full(
                 "dialogue_sfx": s["dialogue_sfx"],
                 "active_version_id": s["active_version_id"],
                 "asset_id": s["asset_id"],
+                "long_take_group_id": str(s["long_take_group_id"] or "") if "long_take_group_id" in s.keys() else "",
+                "splice_overlap_frames": int(s["splice_overlap_frames"] or 1) if "splice_overlap_frames" in s.keys() else 1,
                 "lifecycle": s["lifecycle"] or "active",
                 "media": media.get(s["asset_id"] or ""),
                 "versions": [
@@ -1208,13 +1215,20 @@ def create_shot(project_id: str, episode_id: str, payload: dict[str, Any]) -> di
         prompt = str(payload.get("prompt") if "prompt" in payload else payload.get("description") or "").strip()[:4000]
         dialogue_sfx = str(payload.get("dialogue_sfx") or "").strip()[:1000]
         asset_id = str(payload.get("asset_id") or "").strip()
+        long_take_group_id = str(payload.get("long_take_group_id") or "").strip()[:40]
+        splice_overlap_frames = max(1, min(60, int(payload.get("splice_overlap_frames") or 1)))
         active_vid = ""
         conn.execute(
             """INSERT INTO shots
                (id, project_id, episode_id, timeline_order, code, act, scene, title, shot_size, camera_move,
-                seconds, trim_in_sec, trim_out_sec, prompt, dialogue_sfx, active_version_id, asset_id, lifecycle, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
-            (sid, project_id, episode_id, order, code, act, scene, title, shot_size, camera_move, seconds, trim_in, trim_out, prompt, dialogue_sfx, active_vid, asset_id, now, now),
+                seconds, trim_in_sec, trim_out_sec, prompt, dialogue_sfx, active_version_id, asset_id,
+                long_take_group_id, splice_overlap_frames, lifecycle, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+            (
+                sid, project_id, episode_id, order, code, act, scene, title, shot_size, camera_move,
+                seconds, trim_in, trim_out, prompt, dialogue_sfx, active_vid, asset_id,
+                long_take_group_id, splice_overlap_frames, now, now,
+            ),
         )
         if asset_id:
             vid = _new_id("sv")
@@ -1273,6 +1287,16 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
             "dialogue_sfx": str(payload["dialogue_sfx"]).strip()[:1000] if "dialogue_sfx" in payload else row["dialogue_sfx"],
             "asset_id": str(payload["asset_id"]).strip() if "asset_id" in payload else row["asset_id"],
             "active_version_id": str(payload["active_version_id"]).strip() if "active_version_id" in payload else row["active_version_id"],
+            "long_take_group_id": (
+                str(payload["long_take_group_id"]).strip()[:40]
+                if "long_take_group_id" in payload
+                else (str(row["long_take_group_id"] or "") if "long_take_group_id" in row.keys() else "")
+            ),
+            "splice_overlap_frames": (
+                max(1, min(60, int(payload["splice_overlap_frames"] or 1)))
+                if "splice_overlap_frames" in payload
+                else (int(row["splice_overlap_frames"] or 1) if "splice_overlap_frames" in row.keys() else 1)
+            ),
         }
         if "active_version_id" in payload and "asset_id" not in payload:
             vrow = conn.execute(
@@ -1284,12 +1308,14 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
 
         conn.execute(
             """UPDATE shots SET code=?, act=?, scene=?, title=?, shot_size=?, camera_move=?, seconds=?,
-                      trim_in_sec=?, trim_out_sec=?, prompt=?, dialogue_sfx=?, active_version_id=?, asset_id=?, updated_at=?
+                      trim_in_sec=?, trim_out_sec=?, prompt=?, dialogue_sfx=?, active_version_id=?, asset_id=?,
+                      long_take_group_id=?, splice_overlap_frames=?, updated_at=?
                 WHERE id=?""",
             (
                 fields["code"], fields["act"], fields["scene"], fields["title"], fields["shot_size"], fields["camera_move"],
                 fields["seconds"], fields["trim_in_sec"], fields["trim_out_sec"], fields["prompt"],
-                fields["dialogue_sfx"], fields["active_version_id"], fields["asset_id"], now, shot_id,
+                fields["dialogue_sfx"], fields["active_version_id"], fields["asset_id"],
+                fields["long_take_group_id"], fields["splice_overlap_frames"], now, shot_id,
             ),
         )
         if "asset_refs" in payload and isinstance(payload["asset_refs"], list):
@@ -1538,7 +1564,114 @@ def split_at_shot(
                         "UPDATE shots SET scene = ?, updated_at = ? WHERE id = ?",
                         (new_scene, now, r["id"]),
                     )
+        _cleanup_singleton_long_takes(conn, episode_id, now)
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+
+
+def _cleanup_singleton_long_takes(conn: sqlite3.Connection, episode_id: str, now: str) -> None:
+    """Clear ``long_take_group_id`` on any group that has fewer than 2 active shots in the same ACT/SCN."""
+    rows = conn.execute(
+        "SELECT id, act, scene, long_take_group_id FROM shots "
+        "WHERE episode_id = ? AND lifecycle != 'archived' AND long_take_group_id != '' "
+        "ORDER BY timeline_order ASC, created_at ASC",
+        (episode_id,),
+    ).fetchall()
+    if not rows:
+        return
+    counts: dict[tuple[str, str, str], list[str]] = {}
+    for r in rows:
+        key = (str(r["long_take_group_id"]), str(r["act"] or "第一幕"), str(r["scene"] or "SCN 1"))
+        counts.setdefault(key, []).append(str(r["id"]))
+    for (_gid, _act, _scn), ids in counts.items():
+        if len(ids) < 2:
+            ph = ",".join("?" * len(ids))
+            conn.execute(
+                f"UPDATE shots SET long_take_group_id = '', updated_at = ? WHERE id IN ({ph})",
+                [now, *ids],
+            )
+
+
+def link_long_take(
+    project_id: str, episode_id: str, left_shot_id: str, right_shot_id: str
+) -> dict[str, Any]:
+    """Link two adjacent same-scene shots into a continuous long-take group."""
+    now = _now()
+    with connect() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, act, scene, long_take_group_id FROM shots "
+                "WHERE project_id = ? AND episode_id = ? AND lifecycle != 'archived' "
+                "ORDER BY timeline_order ASC, created_at ASC",
+                (project_id, episode_id),
+            ).fetchall()
+        ]
+        idx_l = next((i for i, r in enumerate(rows) if r["id"] == left_shot_id), -1)
+        idx_r = next((i for i, r in enumerate(rows) if r["id"] == right_shot_id), -1)
+        if idx_l < 0 or idx_r != idx_l + 1:
+            raise ValueError("shots_must_be_adjacent")
+        left, right = rows[idx_l], rows[idx_r]
+        if (left["act"] or "第一幕") != (right["act"] or "第一幕") or (left["scene"] or "SCN 1") != (right["scene"] or "SCN 1"):
+            raise ValueError("shots_must_be_in_same_scene")
+        lgid = str(left.get("long_take_group_id") or "").strip()
+        rgid = str(right.get("long_take_group_id") or "").strip()
+        target_gid = lgid or rgid or _new_id("lt")
+        to_update = {left["id"], right["id"]}
+        if rgid and rgid != target_gid:
+            for r in rows:
+                if str(r.get("long_take_group_id") or "") == rgid:
+                    to_update.add(r["id"])
+        if lgid and lgid != target_gid:
+            for r in rows:
+                if str(r.get("long_take_group_id") or "") == lgid:
+                    to_update.add(r["id"])
+        ph = ",".join("?" * len(to_update))
+        conn.execute(
+            f"UPDATE shots SET long_take_group_id = ?, updated_at = ? WHERE id IN ({ph})",
+            [target_gid, now, *to_update],
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return {"long_take_group_id": target_gid, "count": len(to_update)}
+
+
+def unlink_long_take(
+    project_id: str, episode_id: str, left_shot_id: str, right_shot_id: str
+) -> dict[str, Any]:
+    """Split a continuous long-take group at the boundary between ``left_shot_id`` and ``right_shot_id``."""
+    now = _now()
+    with connect() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, act, scene, long_take_group_id FROM shots "
+                "WHERE project_id = ? AND episode_id = ? AND lifecycle != 'archived' "
+                "ORDER BY timeline_order ASC, created_at ASC",
+                (project_id, episode_id),
+            ).fetchall()
+        ]
+        idx_l = next((i for i, r in enumerate(rows) if r["id"] == left_shot_id), -1)
+        idx_r = next((i for i, r in enumerate(rows) if r["id"] == right_shot_id), -1)
+        if idx_l < 0 or idx_r != idx_l + 1:
+            raise ValueError("shots_must_be_adjacent")
+        gid = str(rows[idx_l].get("long_take_group_id") or "").strip()
+        if not gid or gid != str(rows[idx_r].get("long_take_group_id") or "").strip():
+            return {"ok": True, "changed": 0}
+        left_ids = [r["id"] for r in rows[: idx_l + 1] if str(r.get("long_take_group_id") or "") == gid]
+        right_ids = [r["id"] for r in rows[idx_r:] if str(r.get("long_take_group_id") or "") == gid]
+        if len(left_ids) == 1:
+            conn.execute("UPDATE shots SET long_take_group_id = '', updated_at = ? WHERE id = ?", (now, left_ids[0]))
+        if len(right_ids) == 1:
+            conn.execute("UPDATE shots SET long_take_group_id = '', updated_at = ? WHERE id = ?", (now, right_ids[0]))
+        elif len(right_ids) >= 2:
+            new_gid = _new_id("lt")
+            ph = ",".join("?" * len(right_ids))
+            conn.execute(
+                f"UPDATE shots SET long_take_group_id = ?, updated_at = ? WHERE id IN ({ph})",
+                [new_gid, now, *right_ids],
+            )
+        _cleanup_singleton_long_takes(conn, episode_id, now)
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return {"ok": True, "left_count": len(left_ids), "right_count": len(right_ids)}
 
 
 def archive_shots_batch(project_id: str, shot_ids: list[str], archived: bool = True) -> int:
