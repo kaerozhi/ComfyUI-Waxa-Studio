@@ -3953,7 +3953,8 @@ html, body {
 
 /* Apple-like readable max-width for non-masonry pages */
 .waxa-ep-home,
-.waxa-studio-home-container {
+.waxa-studio-home-container,
+.waxa-studio-main > .waxa-apple-head {
     max-width: 1120px;
     width: 100%;
     margin-left: auto;
