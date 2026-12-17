@@ -1413,7 +1413,10 @@ async def asset_recipes_get(request: web.Request) -> web.Response:
     if not sa_id:
         return web.json_response({"error": "studio_asset_id_required"}, status=400)
     items = await asyncio.to_thread(_tools().list_asset_lora_recipes, sa_id)
-    return web.json_response({"ok": True, "recipes": items})
+    auto_items = await asyncio.to_thread(_tools().extract_character_recipes_from_asset, sa_id, save=False)
+    saved_bms = {str(r.get("base_model") or "").strip().lower() for r in items}
+    auto_unpinned = [r for r in auto_items if str(r.get("base_model") or "").strip().lower() not in saved_bms]
+    return web.json_response({"ok": True, "recipes": items, "auto_recipes": auto_unpinned})
 
 
 async def asset_recipes_post(request: web.Request) -> web.Response:
@@ -1424,6 +1427,18 @@ async def asset_recipes_post(request: web.Request) -> web.Response:
     if action == "delete":
         ok = await asyncio.to_thread(_tools().delete_asset_lora_recipe, str(payload.get("id") or ""))
         return web.json_response({"ok": ok}, status=200 if ok else 404)
+    if action == "extract":
+        sa_id = str(payload.get("studio_asset_id") or "").strip()
+        if not sa_id:
+            return web.json_response({"error": "studio_asset_id_required"}, status=400)
+        saved = await asyncio.to_thread(
+            _tools().extract_character_recipes_from_asset,
+            sa_id,
+            save=True,
+            overwrite=bool(payload.get("overwrite", True)),
+        )
+        all_recipes = await asyncio.to_thread(_tools().list_asset_lora_recipes, sa_id)
+        return web.json_response({"ok": True, "extracted": saved, "recipes": all_recipes})
     try:
         item = await asyncio.to_thread(_tools().save_asset_lora_recipe, payload)
     except ValueError as err:

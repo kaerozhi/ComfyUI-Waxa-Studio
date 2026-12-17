@@ -498,18 +498,20 @@ function openStudioAssetDetailModal(proj, item) {
                     call("/waxa/tools/loras"),
                 ]);
                 const recipes = recRes?.recipes || [];
+                const autoRecipes = recRes?.auto_recipes || [];
                 const workflows = wfRes?.workflows || [];
                 const allLoras = loraRes?.loras || [];
                 const baseModels = [...new Set([
                     ...workflows.map((w) => String(w.base_model || "").trim()).filter(Boolean),
                     ...allLoras.map((l) => String(l.base_model || "").trim()).filter(Boolean),
                     ...recipes.map((r) => String(r.base_model || "").trim()).filter(Boolean),
+                    ...autoRecipes.map((r) => String(r.base_model || "").trim()).filter(Boolean),
                 ])];
 
                 const renderRecipes = () => {
                     recList.replaceChildren();
-                    if (!recipes.length) {
-                        recList.append(element("div", "waxa-studio-hint", "暂未配置角色 LoRA 配方。可按工作流底模（如 Moss / Krea2）分别指定角色 LoRA 搭配与触发词。"));
+                    if (!recipes.length && !autoRecipes.length) {
+                        recList.append(element("div", "waxa-studio-hint", "暂未配置角色 LoRA 配方（若设定图由 ComfyUI 生成且包含 characters 路径 LoRA，将自动识别）。"));
                     } else {
                         for (const r of recipes) {
                             const row = element("div", "waxa-ep-pub-row");
@@ -530,6 +532,37 @@ function openStudioAssetDetailModal(proj, item) {
                                 renderRecipes();
                             });
                             row.append(left, delBtn);
+                            recList.append(row);
+                        }
+                        for (const ar of autoRecipes) {
+                            const row = element("div", "waxa-ep-pub-row");
+                            const left = element("div", "");
+                            const lDesc = (ar.loras || []).map((l) => `${l.name}(${l.model_weight ?? 1})`).join(" + ") || "未选 LoRA";
+                            left.append(
+                                element("div", "waxa-studio-proj-title", `底模：${ar.base_model}（✨ 从设定图自动识别）`),
+                                element("div", "waxa-studio-hint", `${lDesc}${ar.trigger_words ? ` · 触发词：${ar.trigger_words}` : ""}`),
+                            );
+                            const pinBtn = element("button", "waxa-studio-btn is-subtle", "固定保存");
+                            pinBtn.type = "button";
+                            pinBtn.addEventListener("click", async () => {
+                                const res = await call("/waxa/projects/asset_recipes", {
+                                    json: {
+                                        studio_asset_id: item.id,
+                                        base_model: ar.base_model,
+                                        loras: ar.loras,
+                                        trigger_words: ar.trigger_words || "",
+                                        notes: ar.notes || "",
+                                    },
+                                });
+                                if (res?.recipe) {
+                                    recipes.push(res.recipe);
+                                    const idx = autoRecipes.findIndex((x) => x.base_model === ar.base_model);
+                                    if (idx >= 0) autoRecipes.splice(idx, 1);
+                                    renderRecipes();
+                                    flash("已固定保存角色 LoRA 配方", "success");
+                                }
+                            });
+                            row.append(left, pinBtn);
                             recList.append(row);
                         }
                     }

@@ -240,6 +240,44 @@ class StudioToolsPhase1Tests(unittest.TestCase):
         self.assertEqual(len(res_ep["character_recipes"]), 1)
         self.assertEqual(res_ep["character_recipes"][0]["base_model"], "Krea2")
 
+    def test_auto_extract_character_recipe_from_generation_metadata(self) -> None:
+        from unittest import mock
+
+        wf_root = os.path.join(self._tmp.name, "wf2")
+        os.makedirs(os.path.join(wf_root, "图片生成"), exist_ok=True)
+        with open(os.path.join(wf_root, "图片生成", "moss.json"), "w", encoding="utf-8") as fh:
+            json.dump({"1": {"class_type": "UNETLoader", "inputs": {"unet_name": "moss.safetensors"}}}, fh)
+        studio_tools.save_tools_settings({"workflow_root": wf_root})
+        studio_tools.scan_workflows_directory()
+        moss_wf = studio_tools.list_tools_workflows(capability="image_gen")[0]
+        studio_tools.save_scope_binding({"scope_type": "global", "capability": "image_gen", "workflow_id": moss_wf["id"]})
+
+        proj = studio_db.create_project({"title": "AutoRecipeTest"})
+        char_sa = studio_db.create_studio_asset(
+            proj["id"],
+            {"type": "character", "name": "自动提取角色", "active_asset_id": "asset_fake_123"},
+        )
+        fake_meta = {
+            "resources": [
+                {"type": "checkpoint", "name": "Moss\\pornmasterMoss_v1.safetensors"},
+                {"type": "lora", "name": "Moss\\Turbo\\fast_step.safetensors", "weight": 1.0},
+                {"type": "lora", "name": "Moss\\characters\\xiaowu_moss.safetensors", "weight": 0.85},
+            ]
+        }
+        import assets_query
+        with mock.patch.object(assets_query, "_meta_sync", return_value=fake_meta):
+            extracted = studio_tools.extract_character_recipes_from_asset(char_sa["id"])
+            self.assertEqual(len(extracted), 1)
+            self.assertEqual(extracted[0]["base_model"], "Moss")
+            self.assertEqual(extracted[0]["loras"][0]["name"], "xiaowu_moss")
+            self.assertAlmostEqual(extracted[0]["loras"][0]["model_weight"], 0.85)
+
+            resolved = studio_tools.resolve_effective_tools(
+                "image_gen", project_id=proj["id"], studio_asset_ids=[char_sa["id"]]
+            )
+            self.assertEqual(len(resolved["character_recipes"]), 1)
+            self.assertEqual(resolved["character_recipes"][0]["source"], "auto_extracted")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

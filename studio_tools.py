@@ -1237,6 +1237,144 @@ def save_scope_binding(payload: dict[str, Any]) -> dict[str, Any]:
     return get_scope_bindings(st, sid).get(cap, {})
 
 
+def _is_character_lora_path(raw_name: str, lora_row: dict[str, Any] | None = None) -> bool:
+    if lora_row and str(lora_row.get("category") or "") == "characters":
+        return True
+    parts = [p.strip().lower() for p in re.split(r"[\\/]+", str(raw_name or "")) if p.strip()]
+    return any(seg in ("characters", "character", "char", "角色") for seg in parts[:-1])
+
+
+def extract_character_recipes_from_asset(
+    studio_asset_id: str,
+    *,
+    save: bool = False,
+    overwrite: bool = False,
+) -> list[dict[str, Any]]:
+    """Extract character LoRA recipes automatically from ComfyUI generation metadata of an asset."""
+    sa_id = str(studio_asset_id or "").strip()
+    if not sa_id:
+        return []
+    with _db().connect() as conn:
+        sa_row = conn.execute(
+            "SELECT id, active_asset_id FROM studio_assets WHERE id = ?",
+            (sa_id,),
+        ).fetchone()
+        if not sa_row:
+            return []
+        ver_rows = conn.execute(
+            "SELECT asset_id FROM studio_asset_versions WHERE studio_asset_id = ? ORDER BY version DESC",
+            (sa_id,),
+        ).fetchall()
+        lora_rows = [dict(r) for r in conn.execute("SELECT * FROM tools_loras").fetchall()]
+
+    cand_asset_ids: list[str] = []
+    for aid in [sa_row["active_asset_id"], *[r["asset_id"] for r in ver_rows]]:
+        s = str(aid or "").strip()
+        if s and s not in cand_asset_ids:
+            cand_asset_ids.append(s)
+    if not cand_asset_ids:
+        return []
+
+    by_rel: dict[str, dict[str, Any]] = {}
+    by_stem: dict[str, dict[str, Any]] = {}
+    for lr in lora_rows:
+        rel_n = str(lr.get("rel_path") or "").replace("\\", "/").lower()
+        if rel_n:
+            by_rel[rel_n] = lr
+        stem_n = os.path.splitext(os.path.basename(str(lr.get("file_path") or lr.get("name") or "")))[0].lower()
+        if stem_n and stem_n not in by_stem:
+            by_stem[stem_n] = lr
+
+    try:
+        try:
+            from . import assets_query  # type: ignore
+        except ImportError:
+            import assets_query  # type: ignore
+    except Exception:  # noqa: BLE001
+        return []
+
+    extracted_by_bm: dict[str, dict[str, Any]] = {}
+    for aid in cand_asset_ids:
+        try:
+            meta = assets_query._meta_sync(aid, light=False)
+        except Exception:  # noqa: BLE001
+            meta = None
+        if not isinstance(meta, dict):
+            continue
+        resources = meta.get("resources") or []
+        if not isinstance(resources, list):
+            continue
+
+        ckpt_bm = ""
+        for res in resources:
+            if isinstance(res, dict) and res.get("type") == "checkpoint":
+                ckpt_bm = infer_base_model(str(res.get("name") or ""))
+                if ckpt_bm:
+                    break
+
+        char_loras: list[dict[str, Any]] = []
+        trig_parts: list[str] = []
+        inferred_bm = ckpt_bm
+        for res in resources:
+            if not isinstance(res, dict) or res.get("type") != "lora":
+                continue
+            raw_name = str(res.get("name") or "").strip()
+            if not raw_name:
+                continue
+            norm_rel = raw_name.replace("\\", "/").lstrip("/").lower()
+            stem = os.path.splitext(os.path.basename(norm_rel))[0]
+            matched = by_rel.get(norm_rel) or by_stem.get(stem)
+            if not _is_character_lora_path(raw_name, matched):
+                continue
+            lora_bm = (
+                str((matched or {}).get("base_model") or "").strip()
+                or infer_base_model(raw_name)
+                or ckpt_bm
+            )
+            if not inferred_bm and lora_bm:
+                inferred_bm = lora_bm
+            w_val = res.get("weight")
+            try:
+                weight = float(w_val) if w_val is not None else 1.0
+            except (TypeError, ValueError):
+                weight = 1.0
+            char_loras.append({
+                "lora_id": str((matched or {}).get("id") or ""),
+                "name": str((matched or {}).get("name") or stem),
+                "rel_path": str((matched or {}).get("rel_path") or raw_name.replace("\\", "/")),
+                "base_model": lora_bm or inferred_bm,
+                "model_weight": weight,
+            })
+            tw = str((matched or {}).get("trigger_words") or "").strip()
+            if tw and tw not in trig_parts:
+                trig_parts.append(tw)
+
+        if not char_loras or not inferred_bm:
+            continue
+        bm_key = inferred_bm.lower()
+        if bm_key not in extracted_by_bm:
+            extracted_by_bm[bm_key] = {
+                "studio_asset_id": sa_id,
+                "base_model": inferred_bm,
+                "loras": char_loras,
+                "trigger_words": ", ".join(trig_parts),
+                "notes": "从设定图生成信息自动提取",
+                "source": "auto_extracted",
+                "source_asset_id": aid,
+            }
+
+    results = list(extracted_by_bm.values())
+    if save and results:
+        existing_bms = {r["base_model"].strip().lower() for r in list_asset_lora_recipes(sa_id)}
+        saved_out: list[dict[str, Any]] = []
+        for rec in results:
+            if not overwrite and rec["base_model"].strip().lower() in existing_bms:
+                continue
+            saved_out.append(save_asset_lora_recipe(rec))
+        return saved_out
+    return results
+
+
 def list_asset_lora_recipes(studio_asset_id: str) -> list[dict[str, Any]]:
     aid = str(studio_asset_id or "").strip()
     if not aid:
@@ -1356,9 +1494,17 @@ def resolve_effective_tools(
     character_recipes: list[dict[str, Any]] = []
     if studio_asset_ids and base_model:
         for sa_id in dict.fromkeys(str(i).strip() for i in studio_asset_ids if str(i).strip()):
-            for rec in list_asset_lora_recipes(sa_id):
-                if rec["base_model"].strip().lower() == base_model.lower():
-                    character_recipes.append(rec)
+            matched_manual = [
+                rec
+                for rec in list_asset_lora_recipes(sa_id)
+                if rec["base_model"].strip().lower() == base_model.lower()
+            ]
+            if matched_manual:
+                character_recipes.extend(matched_manual)
+            else:
+                for auto_rec in extract_character_recipes_from_asset(sa_id, save=False):
+                    if auto_rec["base_model"].strip().lower() == base_model.lower():
+                        character_recipes.append(auto_rec)
 
     return {
         "ok": True,
