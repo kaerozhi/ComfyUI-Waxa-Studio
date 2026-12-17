@@ -497,7 +497,12 @@ class SecurityTestCase(unittest.IsolatedAsyncioTestCase):
 
     def test_known_xss_sink_and_protocol_check_are_gone(self) -> None:
         shell = (PACK_DIR / "web" / "waxa_shell_v080.js").read_text(encoding="utf-8")
-        project = (PACK_DIR / "web" / "waxa_project_v070.js").read_text(encoding="utf-8")
+        project = "\n".join(
+            [
+                (PACK_DIR / "web" / "waxa_project_v070.js").read_text(encoding="utf-8"),
+                *(p.read_text(encoding="utf-8") for p in sorted((PACK_DIR / "web" / "waxa").glob("*.js"))),
+            ]
+        )
         auth_js = (PACK_DIR / "web" / "waxa_auth_v081.js").read_text(encoding="utf-8")
         self.assertNotIn('modelSelect.innerHTML = `<option value="${cur}">${cur}</option>`', shell)
         self.assertIn("currentOption.textContent = cur", shell)
