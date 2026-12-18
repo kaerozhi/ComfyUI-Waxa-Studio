@@ -9,8 +9,6 @@ import { PLUGIN_VERSION } from "./waxa/version.js";
 import {
     safeExternalHttpUrl,
     toCnNum,
-    parseActNum,
-    nextActLabel,
     mediaThumbUrl,
     mediaKindShortCode,
 } from "./waxa/project_utils.js";
@@ -81,7 +79,27 @@ const state = {
     showAllShotFields: false,
     loading: false,
     hideArchived: true,
+    collapsedGroups: new Set(),
+    focusGroup: null,
 };
+
+function loadCollapsedGroups() {
+    try {
+        const raw = window.localStorage?.getItem("waxa_collapsed_groups");
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) state.collapsedGroups = new Set(parsed.map(String));
+        }
+    } catch {}
+}
+
+function persistCollapsedGroups() {
+    try {
+        window.localStorage?.setItem("waxa_collapsed_groups", JSON.stringify([...state.collapsedGroups]));
+    } catch {}
+}
+
+loadCollapsedGroups();
 
 function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -148,7 +166,7 @@ function archivedShots() {
         .sort((a, b) => (a.timeline_order || 0) - (b.timeline_order || 0));
 }
 
-function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultAct = "第一幕", defaultScene = "SCN 1", defaultClip = 1 }) {
+function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", level = "scene", defaultAct = "第一幕", defaultScene = "SCN 1", defaultClip = 1 }) {
     const isCopy = mode === "copy";
     const NEW_PROJECT = "__new_project__";
     const NEW_EPISODE = "__new_episode__";
@@ -170,6 +188,7 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
     let projects = [];
     let episodes = [];
     let episodesToken = 0;
+    let destShots = [];
 
     const episodeLabel = (ep) => {
         const code = String(ep?.code || "").trim();
@@ -183,18 +202,6 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
         row.append(element("span", "waxa-studio-label", label));
         row.append(control);
         return row;
-    };
-
-    const mkRow = (label, value, placeholder, min = 1) => {
-        const inp = element("input", "waxa-studio-input");
-        inp.type = "number";
-        inp.min = String(min);
-        inp.step = "1";
-        inp.inputMode = "numeric";
-        inp.value = String(value);
-        inp.placeholder = placeholder;
-        const row = mkField(label, inp);
-        return { row, inp };
     };
 
     const projSel = element("select", "waxa-studio-select");
@@ -272,6 +279,7 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
         if (pid === NEW_PROJECT) {
             newEpInput.placeholder = "首个单集名称（默认：第一集）";
             renderNewProjectEpisodes();
+            void loadDestShots(NEW_PROJECT, "");
             return;
         }
         newEpInput.placeholder = "输入新单集名称";
@@ -285,6 +293,7 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
             const res = await call(`/waxa/projects/episode_choices?project=${encodeURIComponent(pid)}&structured=1`);
             if (token !== episodesToken || !backdrop.isConnected) return;
             renderEpisodeOptions(res.items || [], preferredId);
+            void loadDestShots(pid, epSel.value);
         } catch (err) {
             if (token !== episodesToken || !backdrop.isConnected) return;
             if (pid === projectId && Array.isArray(state.project?.episodes)) {
@@ -292,6 +301,7 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
                     state.project.episodes.filter((ep) => ep && ep.lifecycle !== "archived"),
                     preferredId,
                 );
+                void loadDestShots(pid, epSel.value);
             } else {
                 epSel.replaceChildren();
                 const newOpt = element("option", "", "＋ 新建单集…");
@@ -305,22 +315,117 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
         }
     };
 
-    const defActNum = parseActNum(defaultAct);
-    const scnMatch = String(defaultScene || "").match(/(\d+)/);
-    const defScnNum = scnMatch ? (Number(scnMatch[1]) || 1) : 1;
-
-    const actF = mkRow("幕次 (ACT · 0=已归档)", defActNum, "1", 0);
-    const scnF = mkRow("场景 (SCN)", defScnNum, "1");
-    const clipF = mkRow("片段位置 (CLIP)", Math.max(1, Number(defaultClip) || 1), "1");
+    const actSel = element("select", "waxa-studio-select");
+    const scnSel = element("select", "waxa-studio-select");
+    const shotSel = element("select", "waxa-studio-select");
+    const splitChk = document.createElement("input");
+    splitChk.type = "checkbox";
+    splitChk.checked = true;
+    const splitChkRow = mkField("独立成组（插入后在位置划分新幕/场景）", splitChk);
+    const scnRow = mkField("场景", scnSel);
+    const isActLevel = level === "act";
+    scnRow.hidden = isActLevel;
     body.append(
         mkField("目标项目", projSel),
         newProjRow,
         mkField("目标单集", epSel),
         newEpRow,
-        actF.row,
-        scnF.row,
-        clipF.row,
+        mkField("幕", actSel),
+        scnRow,
+        mkField("插入到分镜后", shotSel),
+        splitChkRow,
     );
+
+    const groupDestShots = () => {
+        const acts = [];
+        const byAct = new Map();
+        for (const s of destShots) {
+            const a = String(s.act || "第一幕").trim() || "第一幕";
+            const sc = String(s.scene || "SCN 1").trim() || "SCN 1";
+            if (!byAct.has(a)) {
+                byAct.set(a, new Map());
+                acts.push(a);
+            }
+            const scMap = byAct.get(a);
+            if (!scMap.has(sc)) scMap.set(sc, []);
+            scMap.get(sc).push(s);
+        }
+        return { acts, byAct };
+    };
+
+    const shotLabel = (s) => `${s.code || "Clip"} · ${s.title || "未命名"}`;
+
+    const renderShotOptions = () => {
+        shotSel.replaceChildren();
+        const { byAct } = groupDestShots();
+        const scMap = byAct.get(actSel.value);
+        const shots = scMap?.get(scnSel.value) || [];
+        const endOpt = element("option", "", "（插入到组末尾）");
+        endOpt.value = "end";
+        shotSel.append(endOpt);
+        for (const s of shots) {
+            const opt = element("option", "", shotLabel(s));
+            opt.value = s.id;
+            shotSel.append(opt);
+        }
+        shotSel.disabled = !shots.length;
+    };
+
+    const renderScnOptions = () => {
+        scnSel.replaceChildren();
+        const { byAct } = groupDestShots();
+        const scMap = byAct.get(actSel.value);
+        const scenes = scMap ? [...scMap.keys()] : [];
+        for (const sc of scenes) {
+            const opt = element("option", "", sc);
+            opt.value = sc;
+            scnSel.append(opt);
+        }
+        scnSel.disabled = !scenes.length;
+        renderShotOptions();
+    };
+
+    const renderActOptions = () => {
+        actSel.replaceChildren();
+        const { acts } = groupDestShots();
+        for (const a of acts) {
+            const opt = element("option", "", a);
+            opt.value = a;
+            actSel.append(opt);
+        }
+        actSel.disabled = !acts.length;
+        renderScnOptions();
+    };
+
+    const refreshSplitState = () => {
+        const hasDest = destShots.length > 0;
+        splitChk.disabled = !hasDest;
+        if (!hasDest) splitChk.checked = true;
+    };
+
+    const loadDestShots = async (pid, eid) => {
+        destShots = [];
+        refreshSplitState();
+        if (!pid || !eid || pid === NEW_PROJECT || eid === NEW_EPISODE) {
+            renderActOptions();
+            return;
+        }
+        try {
+            const proj = pid === projectId && state.project?.id === projectId
+                ? state.project
+                : await call(`/waxa/projects/get?id=${encodeURIComponent(pid)}`);
+            destShots = (proj.shots || [])
+                .filter((s) => s.episode_id === eid && s.lifecycle !== "archived")
+                .sort((a, b) => (a.timeline_order || 0) - (b.timeline_order || 0));
+        } catch {
+            destShots = [];
+        }
+        refreshSplitState();
+        renderActOptions();
+    };
+
+    actSel.addEventListener("change", renderScnOptions);
+    scnSel.addEventListener("change", renderShotOptions);
 
     // Paint the current project immediately from state, then refresh the full
     // lists from the server so the modal stays responsive on slow connections.
@@ -331,6 +436,7 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
         .filter((ep) => ep && ep.id && ep.lifecycle !== "archived");
     if (initialEpisodes.length) {
         renderEpisodeOptions(initialEpisodes, episodeId);
+        void loadDestShots(projectId, epSel.value);
     } else {
         epSel.disabled = true;
         const loading = element("option", "", "正在加载单集…");
@@ -344,7 +450,10 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
         if (projSel.value === NEW_PROJECT) void loadEpisodesFor(NEW_PROJECT);
         else void loadEpisodesFor(projSel.value);
     });
-    epSel.addEventListener("change", syncNewRows);
+    epSel.addEventListener("change", () => {
+        syncNewRows();
+        void loadDestShots(projSel.value, epSel.value);
+    });
 
     void (async () => {
         const initialProjectValue = projSel.value;
@@ -435,15 +544,10 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
             }
             if (!targetProjectId || !targetEpisodeId) throw new Error("请选择目标项目和单集");
 
-            const parseIntField = (inp, min, fallback) => {
-                const raw = String(inp.value ?? "").trim();
-                if (!raw) return fallback;
-                const parsed = Number.parseInt(raw, 10);
-                return Number.isFinite(parsed) ? Math.max(min, parsed) : fallback;
-            };
-            const nextAct = parseIntField(actF.inp, 0, 1);
-            const nextScn = parseIntField(scnF.inp, 1, 1);
-            const nextClip = parseIntField(clipF.inp, 1, 1);
+            const afterShotId = shotSel.value && shotSel.value !== "end" ? shotSel.value : "";
+            const splitNewGroup = splitChk.checked && destShots.length > 0;
+            const nextAct = actSel.value || defaultAct;
+            const nextScn = isActLevel ? "" : scnSel.value || defaultScene;
             await call("/waxa/projects/shots", {
                 json: {
                     action: isCopy ? "copy" : "move",
@@ -452,9 +556,12 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
                     target_project_id: targetProjectId,
                     target_episode_id: targetEpisodeId,
                     shot_ids: shotIds,
-                    act: String(nextAct),
-                    scene: String(nextScn),
-                    clip: nextClip,
+                    act: nextAct,
+                    scene: nextScn,
+                    clip: 1,
+                    after_shot_id: afterShotId,
+                    split_new_group: splitNewGroup,
+                    split_level: level,
                 },
             });
             close();
@@ -463,8 +570,9 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
                 state.lastShotIdx = -1;
             }
             const destText = [destProjectName, destEpisodeName].filter(Boolean).join(" / ");
+            const groupTag = splitNewGroup ? "（独立成组）" : "（并入目标组）";
             flash(
-                `${isCopy ? "已复制" : "已移动"} ${shotIds.length} 个片段${destText ? `到「${destText}」` : ""}${nextAct === 0 ? "的已归档" : ""}`,
+                `${isCopy ? "已复制" : "已移动"} ${shotIds.length} 个片段${destText ? `到「${destText}」` : ""}${groupTag}`,
                 "success",
             );
             await reloadProject();
@@ -478,7 +586,7 @@ function openPlaceModal({ projectId, episodeId, shotIds, mode = "move", defaultA
     backdrop.append(modal);
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
     document.body.append(backdrop);
-    actF.inp.focus();
+    projSel.focus();
 }
 
 function openReconcileModal(proj, ep, mode = "all") {
@@ -1221,6 +1329,8 @@ function paint() {
     const curKey = state.project ? `${state.project.id}:${state.episodeId || ""}:${state.tab}` : "";
     const prevStripTop = prevKey === curKey ? (main.querySelector(".waxa-studio-strip")?.scrollTop || 0) : 0;
     const prevDetailTop = prevKey === curKey ? (main.querySelector(".waxa-studio-detail")?.scrollTop || 0) : 0;
+    const prevDetailShot = state._detailShotId || "";
+    const detailShotChanged = prevDetailShot !== (state.selectedShotId || "");
     state._scrollKey = curKey;
 
     if (!state.project || state.tab !== "timeline" || state.mobileDetailOpen) {
@@ -1248,10 +1358,13 @@ function paint() {
         const s = main.querySelector(".waxa-studio-strip");
         if (s) s.scrollTop = prevStripTop;
     }
-    if (prevDetailTop > 0) {
+    // Only preserve the inspector scroll position when repainting the same shot;
+    // switching to another shot opens the inspector at its top.
+    if (!detailShotChanged && prevDetailTop > 0) {
         const d = main.querySelector(".waxa-studio-detail");
         if (d) d.scrollTop = prevDetailTop;
     }
+    state._detailShotId = state.selectedShotId || "";
 }
 
 function attachChromeScroll(scrollEl) {

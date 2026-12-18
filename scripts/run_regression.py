@@ -11,6 +11,7 @@ PATTERNS = (
     "test_phase2_hardening.py",
     "test_phase3_optimization.py",
     "test_projects.py",
+    "test_validation.py",
     "test_v080_standalone.py",
     "test_security.py",
     "test_assets_query.py",
@@ -19,6 +20,8 @@ PATTERNS = (
     "test_stitch.py",
     "test_thumbs.py",
     "test_organize.py",
+    "test_group_ops.py",
+    "test_tools.py",
 )
 
 

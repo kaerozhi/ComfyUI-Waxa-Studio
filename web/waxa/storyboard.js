@@ -369,6 +369,152 @@ function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) {
     openShotMenuEl = menu;
 }
 
+function groupKey(level, act, scene) {
+    return level === "act" ? `act||${act}` : `scene||${act}||${scene}`;
+}
+
+function toggleCollapse(key) {
+    if (state.collapsedGroups.has(key)) state.collapsedGroups.delete(key);
+    else state.collapsedGroups.add(key);
+    try {
+        window.localStorage?.setItem("waxa_collapsed_groups", JSON.stringify([...state.collapsedGroups]));
+    } catch {}
+    paint();
+}
+
+function toggleFocus(group) {
+    const same =
+        state.focusGroup &&
+        state.focusGroup.level === group.level &&
+        state.focusGroup.act === group.act &&
+        state.focusGroup.scene === group.scene;
+    state.focusGroup = same ? null : group;
+    paint();
+}
+
+function openGroupMenu(anchorBtn, proj, ep, level, act, scene, groupShots) {
+    const key = groupKey(level, act, scene);
+    const wasSame = openShotMenuEl && openShotMenuEl.dataset.groupKey === key;
+    closeShotCardMenu();
+    if (wasSame) return;
+    const menu = element("div", "waxa-studio-cardmenu");
+    menu.dataset.groupKey = key;
+    const ids = groupShots.map((s) => s.id);
+    const isAct = level === "act";
+    const scopeLabel = isAct ? act : `${act} · ${scene}`;
+    const focused =
+        state.focusGroup &&
+        state.focusGroup.level === level &&
+        state.focusGroup.act === act &&
+        state.focusGroup.scene === scene;
+
+    const addItem = (label, cls, handler) => {
+        const item = element("button", `waxa-studio-cardmenu-item${cls ? ` ${cls}` : ""}`, label);
+        item.type = "button";
+        item.addEventListener("click", async (ev) => {
+            ev.stopPropagation();
+            closeShotCardMenu();
+            try {
+                await handler();
+            } catch (err) {
+                flash(err?.message || "操作失败", "error");
+            }
+        });
+        menu.append(item);
+    };
+
+    addItem(focused ? "退出专注模式" : "专注模式", "", () => toggleFocus({ level, act, scene }));
+    addItem("移动到…", "", () => {
+        openPlaceModal({
+            projectId: proj.id,
+            episodeId: ep.id,
+            shotIds: ids,
+            mode: "move",
+            level,
+            defaultAct: act,
+            defaultScene: scene,
+            defaultClip: 1,
+        });
+    });
+    addItem("复制到…", "", () => {
+        openPlaceModal({
+            projectId: proj.id,
+            episodeId: ep.id,
+            shotIds: ids,
+            mode: "copy",
+            level,
+            defaultAct: act,
+            defaultScene: scene,
+            defaultClip: 1,
+        });
+    });
+    addItem("解散", "", async () => {
+        const ok = await openConfirmModal({
+            title: `解散${isAct ? "幕" : "场景"}`,
+            message: `确定解散「${scopeLabel}」？其内片段将并入上一${isAct ? "幕" : "场景"}，并自动重排编号。`,
+            confirmLabel: "解散",
+        });
+        if (!ok) return;
+        await call("/waxa/projects/shots", {
+            json: { action: "dissolve_group", project_id: proj.id, episode_id: ep.id, level, act, scene },
+        });
+        flash("已解散并重新编号", "success");
+        await reloadProject();
+    });
+    addItem("导出 XML (Resolve / Premiere)", "", async () => {
+        const res = await call("/waxa/projects/export", {
+            json: { project_id: proj.id, episode_id: ep.id, format: "fcp7_xml", act, scene },
+        });
+        flash(res.hint || "导出成功", "success");
+        if (res.url) {
+            const a = document.createElement("a");
+            a.href = res.url;
+            a.download = res.filename || "export";
+            a.click();
+        }
+    });
+    addItem("归档", "", async () => {
+        const ok = await openConfirmModal({
+            title: `归档${isAct ? "幕" : "场景"}`,
+            message: `归档「${scopeLabel}」内 ${ids.length} 个片段？被改过的片段进入归档区，初始空占位将直接移除。`,
+            confirmLabel: "归档",
+        });
+        if (!ok) return;
+        const res = await call("/waxa/projects/shots", {
+            json: { action: "archive_group", project_id: proj.id, episode_id: ep.id, level, act, scene },
+        });
+        flash(`已归档 ${res?.archived ?? 0} 个片段，移除空占位 ${res?.deleted ?? 0} 个`, "success");
+        await reloadProject();
+    });
+    addItem("删除", "is-danger", async () => {
+        const ok = await openConfirmModal({
+            title: `删除${isAct ? "幕" : "场景"}`,
+            message: `确定删除「${scopeLabel}」内 ${ids.length} 个片段？分镜将从项目移除，素材仍保留在资产库。`,
+            confirmLabel: "删除",
+            danger: true,
+        });
+        if (!ok) return;
+        const res = await call("/waxa/projects/shots", {
+            json: { action: "delete_group", project_id: proj.id, episode_id: ep.id, level, act, scene },
+        });
+        flash(`已删除 ${res?.removed ?? 0} 个片段`, "success");
+        await reloadProject();
+    });
+
+    const rect = anchorBtn.getBoundingClientRect();
+    menu.style.position = "fixed";
+    menu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
+    menu.style.left = "auto";
+    menu.style.zIndex = "120";
+    document.body.append(menu);
+    const mh = menu.offsetHeight || 220;
+    const top = rect.bottom + 6 + mh > window.innerHeight
+        ? Math.max(8, Math.round(rect.top - mh - 6))
+        : Math.round(rect.bottom + 6);
+    menu.style.top = `${top}px`;
+    openShotMenuEl = menu;
+}
+
 function paintTimelineTab(host) {
     const proj = state.project;
     const ep = currentEpisode();
@@ -1310,48 +1456,106 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
     };
 
     const epAudioCues = (proj.audio_cues || []).filter((c) => c.episode_id === ep.id);
+    const focus = state.focusGroup;
     for (const actGroup of actGroups) {
-        const actBox = element("section", "waxa-studio-act");
+        if (focus && focus.level === "act" && actGroup.name !== focus.act) continue;
+        if (focus && focus.level === "scene" && actGroup.name !== focus.act) continue;
+        const actKey = groupKey("act", actGroup.name, "");
+        const actCollapsed = state.collapsedGroups.has(actKey);
+        const actBox = element("section", `waxa-studio-act${actCollapsed ? " is-collapsed" : ""}`);
         const actHead = element("div", "waxa-studio-act-head");
+        const actChev = element("span", "waxa-studio-group-chevron", actCollapsed ? "▸" : "▾");
+        actChev.addEventListener("click", (e) => {
+            e.stopPropagation();
+            toggleCollapse(actKey);
+        });
         const actCueCount = epAudioCues.filter((c) => c.scope_type === "act" && c.scope_key === actGroup.name).length;
-        const actAudioBtn = element("button", "waxa-studio-btn", actCueCount ? `🎵 ${actCueCount}` : "🎵");
+        const actAudioBtn = element("button", "waxa-studio-head-audio", actCueCount ? `🎵 ${actCueCount}` : "🎵");
         actAudioBtn.type = "button";
         actAudioBtn.title = `管理「${actGroup.name}」的 BGM / 音效`;
-        actAudioBtn.style.cssText = "padding:2px 8px;font-size:11px;min-height:22px;margin-left:auto;";
-        actAudioBtn.addEventListener("click", () => {
+        actAudioBtn.style.marginLeft = "auto";
+        actAudioBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
             openAudioCueModal(proj, ep, {
                 scopeType: "act",
                 scopeKey: actGroup.name,
                 scopeTitle: `${actGroup.name} · 音频挂载`,
             });
         });
+        const actMore = element("button", "waxa-studio-head-more", "⋯");
+        actMore.type = "button";
+        actMore.title = `「${actGroup.name}」操作`;
+        actMore.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openGroupMenu(
+                actMore,
+                proj,
+                ep,
+                "act",
+                actGroup.name,
+                "",
+                actGroup.scenes.flatMap((sc) => sc.items.map((i) => i.shot)),
+            );
+        });
+        actHead.addEventListener("click", () => toggleCollapse(actKey));
+        actHead.addEventListener("dblclick", () => toggleFocus({ level: "act", act: actGroup.name, scene: "" }));
         actHead.append(
+            actChev,
             element("span", "waxa-studio-act-badge", actGroup.name),
             element("span", "waxa-studio-act-stats", `${actGroup.scenes.length} 场景 · ${actGroup.count} 片段 · ${actGroup.totalSec.toFixed(1)}s`),
             actAudioBtn,
+            actMore,
         );
         actBox.append(actHead);
 
         for (const sceneGroup of actGroup.scenes) {
-            const sceneBox = element("div", "waxa-studio-scene");
+            if (focus && focus.level === "scene" && !(focus.act === actGroup.name && focus.scene === sceneGroup.name)) continue;
+            const sceneKey = groupKey("scene", actGroup.name, sceneGroup.name);
+            const sceneKeyCue = `${actGroup.name}||${sceneGroup.name}`;
+            const scnCollapsed = state.collapsedGroups.has(sceneKey);
+            const sceneBox = element("div", `waxa-studio-scene${scnCollapsed ? " is-collapsed" : ""}`);
             const sceneHead = element("div", "waxa-studio-scene-head");
-            const sceneKey = `${actGroup.name}||${sceneGroup.name}`;
-            const scnCueCount = epAudioCues.filter((c) => c.scope_type === "scene" && c.scope_key === sceneKey).length;
-            const scnAudioBtn = element("button", "waxa-studio-btn", scnCueCount ? `🎵 ${scnCueCount}` : "🎵");
+            const scnChev = element("span", "waxa-studio-group-chevron", scnCollapsed ? "▸" : "▾");
+            scnChev.addEventListener("click", (e) => {
+                e.stopPropagation();
+                toggleCollapse(sceneKey);
+            });
+            const scnCueCount = epAudioCues.filter((c) => c.scope_type === "scene" && c.scope_key === sceneKeyCue).length;
+            const scnAudioBtn = element("button", "waxa-studio-head-audio", scnCueCount ? `🎵 ${scnCueCount}` : "🎵");
             scnAudioBtn.type = "button";
             scnAudioBtn.title = `管理「${actGroup.name} · ${sceneGroup.name}」的 BGM / 音效`;
-            scnAudioBtn.style.cssText = "padding:1px 7px;font-size:11px;min-height:20px;margin-left:auto;";
-            scnAudioBtn.addEventListener("click", () => {
+            scnAudioBtn.style.marginLeft = "auto";
+            scnAudioBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
                 openAudioCueModal(proj, ep, {
                     scopeType: "scene",
-                    scopeKey: sceneKey,
+                    scopeKey: sceneKeyCue,
                     scopeTitle: `${actGroup.name} · ${sceneGroup.name} · 音频挂载`,
                 });
             });
+            const scnMore = element("button", "waxa-studio-head-more", "⋯");
+            scnMore.type = "button";
+            scnMore.title = `「${actGroup.name} · ${sceneGroup.name}」操作`;
+            scnMore.addEventListener("click", (e) => {
+                e.stopPropagation();
+                openGroupMenu(
+                    scnMore,
+                    proj,
+                    ep,
+                    "scene",
+                    actGroup.name,
+                    sceneGroup.name,
+                    sceneGroup.items.map((i) => i.shot),
+                );
+            });
+            sceneHead.addEventListener("click", () => toggleCollapse(sceneKey));
+            sceneHead.addEventListener("dblclick", () => toggleFocus({ level: "scene", act: actGroup.name, scene: sceneGroup.name }));
             sceneHead.append(
+                scnChev,
                 element("span", "waxa-studio-scene-badge", sceneGroup.name),
                 element("span", "waxa-studio-scene-stats", `${sceneGroup.items.length} 片段 · ${sceneGroup.totalSec.toFixed(1)}s`),
                 scnAudioBtn,
+                scnMore,
             );
             sceneBox.append(sceneHead);
 
@@ -1779,6 +1983,17 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
             actBox.append(sceneBox);
         }
         strip.append(actBox);
+    }
+
+    if (focus) {
+        const focusBar = element("div", "waxa-studio-focus-bar");
+        const focusLabel = focus.level === "act" ? `专注：${focus.act}` : `专注：${focus.act} · ${focus.scene}`;
+        focusBar.append(element("span", "waxa-studio-focus-label", focusLabel));
+        const exitBtn = element("button", "waxa-studio-btn", "退出专注");
+        exitBtn.type = "button";
+        exitBtn.addEventListener("click", () => toggleFocus(focus));
+        focusBar.append(exitBtn);
+        strip.append(focusBar);
     }
 
     // "已归档" section right after the last Act (same card layout, dimmed, supports drag-in / drag-out)

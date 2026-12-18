@@ -47,6 +47,15 @@ try:
 except ImportError:  # standalone top-level import
     import waxa_version  # type: ignore
 
+
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:  # standalone top-level import
+        import waxa_common  # type: ignore
+    return waxa_common
+
+
 _ROUTES_REGISTERED = False
 
 #: Sidecar database, next to ComfyUI's own DB in the user directory.
@@ -678,7 +687,8 @@ def _merge_duplicate_records() -> dict[str, Any]:
         from app.assets.database.models import Asset, AssetContent, AssetTag
         from app.database.db import create_write_session
     except Exception as error:  # noqa: BLE001 - older ComfyUI without the asset system
-        return {"error": "assets_unavailable", "message": str(error)}
+        _common().log_exception("assets_unavailable", error)
+        return {"error": "assets_unavailable", "message": "当前 ComfyUI 版本不支持该资产操作。"}
 
     removed = retired = skipped = 0
     try:
@@ -745,7 +755,8 @@ def _merge_duplicate_records() -> dict[str, Any]:
             session.commit()
     except Exception as error:  # noqa: BLE001 - report, never 500 the caller
         _reset_dupe_cache()
-        return {"error": str(error)}
+        _common().log_exception("merge_dupes", error)
+        return {"error": "merge_failed", "message": "合并失败，请稍后重试。"}
 
     _reset_dupe_cache()
     return {
@@ -894,7 +905,9 @@ async def asset_batches(request: web.Request) -> web.Response:
             limit=limit,
         )
     except sqlite3.Error as error:
-        return web.json_response({"error": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="read_failed", public="批次信息读取失败，请稍后重试。", status=500
+        )
     return web.json_response(report, headers={"Cache-Control": "no-store"})
 
 
@@ -2167,7 +2180,8 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
                     return {"error": "asset_not_found"}
             except PermissionError as error:
                 if target == asset_id:
-                    return {"error": "forbidden", "message": str(error)}
+                    _common().log_exception("delete_forbidden", error)
+                    return {"error": "forbidden", "message": "该资产受保护，无法删除。"}
     else:
         con = sqlite3.connect(db_path, timeout=15)
         try:
@@ -2216,7 +2230,8 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
             os.remove(path)
             result["file_removed"] = True
     except OSError as error:
-        result["reason"] = f"unlink_failed: {error}"
+        _common().log_exception("unlink", error)
+        result["reason"] = "unlink_failed"
 
     try:
         index_path = _index_path()
@@ -2310,7 +2325,8 @@ def _move_sync(asset_id: str, folder: str) -> dict[str, Any]:
     try:
         os.makedirs(destination_dir, exist_ok=True)
     except OSError as error:
-        return {"error": f"mkdir_failed: {error}"}
+        _common().log_exception("mkdir", error)
+        return {"error": "mkdir_failed", "message": "创建目标文件夹失败，请稍后重试。"}
     if os.path.abspath(destination_dir) == current_dir:
         return {"ok": True, "path": path, "unchanged": True}
 
@@ -2318,14 +2334,16 @@ def _move_sync(asset_id: str, folder: str) -> dict[str, Any]:
     try:
         shutil.move(path, target)
     except OSError as error:
-        return {"error": f"move_failed: {error}"}
+        _common().log_exception("move", error)
+        return {"error": "move_failed", "message": "移动文件失败，请稍后重试。"}
 
     try:
         from .organize import _reseed_output, _retarget_content
     except ImportError:  # loaded as a top-level module by ComfyUI
         from organize import _reseed_output, _retarget_content  # type: ignore[no-redef]
 
-    if not _retarget_content(path, target):
+    retargeted, _retarget_error = _retarget_content(path, target)
+    if not retargeted:
         # The row still points at the old path; ask ComfyUI to walk output so
         # the asset does not disappear from the list until the next restart.
         _reseed_output()
@@ -2453,7 +2471,8 @@ def _zip_sync(ids: list[str]) -> dict[str, Any]:
             os.remove(archive)
         except OSError:
             pass
-        return {"error": f"zip_failed: {error}"}
+        _common().log_exception("zip", error)
+        return {"error": "zip_failed", "message": "打包失败，请稍后重试。"}
     if not added:
         try:
             os.remove(archive)
@@ -2666,9 +2685,11 @@ def _index_status() -> dict[str, Any]:
         mv_state["current"] = waxa_assets_mv.is_current(_assets_db_path(), path)
         status["materialized"] = mv_state
     except Exception as error:  # noqa: BLE001
+        _common().log_exception("materialized_state", error)
         status["materialized"] = {
             "state": "error",
-            "error": str(error),
+            "error": "state_unavailable",
+            "message": "物化状态暂不可用。",
             "current": False,
         }
     return status
@@ -2815,7 +2836,10 @@ def _build_index_blocking() -> None:
         except Exception:  # noqa: BLE001 - canonical queries remain available
             pass
     except Exception as error:  # noqa: BLE001 - surfaced through the status route
-        _set_index_state(state="error", error=str(error), finished_at=time.time())
+        _common().log_exception("asset_index", error)
+        _set_index_state(
+            state="error", error="index_failed", message="索引构建失败，详情见本地日志。", finished_at=time.time()
+        )
     finally:
         if index is not None:
             try:
@@ -2863,8 +2887,8 @@ async def query_assets(request: web.Request) -> web.Response:
     try:
         payload = await asyncio.to_thread(_query_sync, params)
     except Exception as error:  # noqa: BLE001 - report, never 500 the loop
-        return web.json_response(
-            {"error": "query_failed", "message": str(error)}, status=500
+        return _common().internal_error_response(
+            error, code="query_failed", public="资产查询失败，请稍后重试。", status=500
         )
     if payload.get("error") == "index_missing":
         return web.json_response(payload, status=409)
@@ -2875,8 +2899,9 @@ async def asset_stats(_request: web.Request) -> web.Response:
     try:
         payload = await asyncio.to_thread(_stats_sync)
     except Exception as error:  # noqa: BLE001 - a missing index just means no numbers
+        _common().log_exception("stats", error)
         return web.json_response(
-            {"error": "stats_failed", "message": str(error)}, status=200
+            {"error": "stats_failed", "message": "统计信息暂不可用。"}, status=200
         )
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
@@ -2933,8 +2958,8 @@ async def asset_meta(request: web.Request) -> web.Response:
     try:
         payload = await asyncio.to_thread(_meta_sync, asset_id, light)
     except Exception as error:  # noqa: BLE001 - report, never 500 the loop
-        return web.json_response(
-            {"error": "meta_failed", "message": str(error)}, status=500
+        return _common().internal_error_response(
+            error, code="meta_failed", public="资产详情读取失败，请稍后重试。", status=500
         )
     if payload is None:
         return web.json_response({"error": "asset_not_found"}, status=404)
@@ -2949,7 +2974,8 @@ async def asset_tags(request: web.Request) -> web.Response:
     try:
         payload = await asyncio.to_thread(_tags_sync, limit)
     except Exception as error:  # noqa: BLE001 - autocomplete must not break the UI
-        return web.json_response({"tags": [], "error": str(error)}, status=200)
+        _common().log_exception("tags", error)
+        return web.json_response({"tags": [], "error": "tags_unavailable"}, status=200)
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
 
@@ -2967,7 +2993,9 @@ async def asset_delete(request: web.Request) -> web.Response:
     try:
         result = await asyncio.to_thread(_delete_sync, asset_id, delete_file)
     except Exception as error:  # noqa: BLE001 - report, never 500 the loop
-        return web.json_response({"error": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="delete_failed", public="删除失败，请稍后重试。", status=500
+        )
     if result.get("error") == "asset_not_found":
         return web.json_response(result, status=404)
     if result.get("error") == "forbidden":
@@ -3049,7 +3077,8 @@ async def asset_versions(request: web.Request) -> web.Response:
     try:
         payload = await asyncio.to_thread(_versions_sync, asset_id)
     except Exception as error:  # noqa: BLE001 - a strip is not worth a 500
-        return web.json_response({"set": None, "versions": [], "error": str(error)})
+        _common().log_exception("versions", error)
+        return web.json_response({"set": None, "versions": [], "error": "versions_unavailable"})
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
 
@@ -3063,8 +3092,8 @@ async def asset_batch(request: web.Request) -> web.Response:
     try:
         result, status = await asyncio.to_thread(_asset_batch_sync, payload)
     except Exception as error:  # noqa: BLE001 - report, never 500 the loop
-        return web.json_response(
-            {"ok": False, "error": str(error)}, status=500
+        return _common().internal_error_response(
+            error, code="batch_failed", public="批量操作失败，请稍后重试。", status=500
         )
     return web.json_response(result, status=status, headers={"Cache-Control": "no-store"})
 
@@ -3074,7 +3103,8 @@ async def asset_duplicates(_request: web.Request) -> web.Response:
     try:
         payload = await asyncio.to_thread(_duplicates_report)
     except Exception as error:  # noqa: BLE001 - a count must not break the panel
-        return web.json_response({"groups": 0, "records": 0, "error": str(error)})
+        _common().log_exception("duplicates", error)
+        return web.json_response({"groups": 0, "records": 0, "error": "duplicates_unavailable"})
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
 
@@ -3082,7 +3112,9 @@ async def asset_merge_duplicates(_request: web.Request) -> web.Response:
     try:
         result = await asyncio.to_thread(_merge_duplicate_records)
     except Exception as error:  # noqa: BLE001 - report, never 500 the loop
-        return web.json_response({"error": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="merge_failed", public="合并失败，请稍后重试。", status=500
+        )
     if result.get("error"):
         status = 500 if result["error"] != "assets_unavailable" else 409
         return web.json_response(result, status=status)
@@ -3181,11 +3213,15 @@ async def asset_scan_output(_request: web.Request) -> web.Response:
     try:
         from app.assets.seeder import asset_seeder
     except Exception as error:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="scan_unavailable", public="当前 ComfyUI 版本不支持后台扫描。", status=500
+        )
     try:
         started = bool(asset_seeder.start(roots=("output",)))
     except Exception as error:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="scan_failed", public="后台扫描启动失败，请稍后重试。", status=500
+        )
     return web.json_response({"ok": True, "started": started}, headers={"Cache-Control": "no-store"})
 
 

@@ -98,7 +98,7 @@ def _export_dir() -> Path:
 
 
 def _collect_episode_clips(
-    project_id: str, episode_id: str
+    project_id: str, episode_id: str, act: str = "", scene: str = ""
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     proj = _db().get_project_full(project_id)
     if not proj:
@@ -108,10 +108,16 @@ def _collect_episode_clips(
     if not ep:
         ep = episodes[0] if episodes else {"id": episode_id, "code": "EP01", "title": proj["title"]}
 
+    act_filter = str(act or "").strip()
+    scene_filter = str(scene or "").strip()
     shots = [
         s for s in (proj.get("shots") or [])
         if s.get("episode_id") == ep["id"] and s.get("lifecycle", "active") != "archived"
     ]
+    if act_filter:
+        shots = [s for s in shots if (s.get("act") or "第一幕").strip() == act_filter]
+    if scene_filter:
+        shots = [s for s in shots if (s.get("scene") or "SCN 1").strip() == scene_filter]
     shots.sort(key=lambda x: int(x.get("timeline_order") or 0))
 
     clips: list[dict[str, Any]] = []
@@ -215,15 +221,30 @@ def _project_dims(project: dict[str, Any]) -> tuple[int, int, str]:
     return w, h, ratio
 
 
-def export_fcp7_xmeml(project_id: str, episode_id: str, fps: int = 24) -> dict[str, Any]:
-    proj, ep, vclips = _collect_episode_clips(project_id, episode_id)
+def export_fcp7_xmeml(
+    project_id: str, episode_id: str, fps: int = 24, act: str = "", scene: str = ""
+) -> dict[str, Any]:
+    proj, ep, vclips = _collect_episode_clips(project_id, episode_id, act=act, scene=scene)
     if not vclips:
-        return {"ok": False, "error": "当前剧集暂无分镜可导出。"}
+        return {"ok": False, "error": "当前范围暂无分镜可导出。"}
+
+    act_filter = str(act or "").strip()
+    scene_filter = str(scene or "").strip()
+    scope_label = ""
+    if act_filter and scene_filter:
+        scope_label = f"{act_filter} · {scene_filter}"
+    elif act_filter:
+        scope_label = act_filter
+    elif scene_filter:
+        scope_label = scene_filter
 
     total_frames = sum(int(round(c["duration_sec"] * fps)) for c in vclips)
     xmeml = ET.Element("xmeml", version="5")
     seq = ET.SubElement(xmeml, "sequence", id=f"seq_{ep['id']}")
-    ET.SubElement(seq, "name").text = f"{proj['title']} - {ep['title']}"
+    seq_name = f"{proj['title']} - {ep['title']}"
+    if scope_label:
+        seq_name = f"{seq_name} - {scope_label}"
+    ET.SubElement(seq, "name").text = seq_name
     ET.SubElement(seq, "duration").text = str(total_frames)
     rate = ET.SubElement(seq, "rate")
     ET.SubElement(rate, "timebase").text = str(fps)
@@ -316,8 +337,10 @@ def export_fcp7_xmeml(project_id: str, episode_id: str, fps: int = 24) -> dict[s
 
     out_dir = _export_dir()
     safe_code = (ep.get("code") or "EP01").replace("/", "_").replace("\\", "_")
+    scope_seg = _safe_export_name(scope_label, "") if scope_label else ""
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    filename = f"{safe_code}_{stamp}_resolve_premiere.xml"
+    name_parts = [safe_code, scope_seg, stamp, "resolve_premiere.xml"]
+    filename = "_".join(p for p in name_parts if p)
     out_file = out_dir / filename
     ET.indent(xmeml, space="  ")
     xml_bytes = b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n' + ET.tostring(xmeml, encoding="utf-8")
@@ -509,7 +532,8 @@ def export_jianying_draft(project_id: str, episode_id: str) -> dict[str, Any]:
         os.replace(meta_tmp, dest_dir / "draft_meta_info.json")
     except OSError as error:
         shutil.rmtree(dest_dir, ignore_errors=True)
-        return {"ok": False, "error": f"剪映草稿写入失败：{error}"}
+        _common().log_exception("jianying_write", error)
+        return {"ok": False, "error": "draft_write_failed", "message": "剪映草稿写入失败，请稍后重试。"}
 
     return {
         "ok": True,

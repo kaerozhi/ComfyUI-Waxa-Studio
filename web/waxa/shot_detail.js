@@ -508,6 +508,9 @@ function paintShotDetail(host, proj, ep, shot, shots) {
         shot.prompt = promptIn.value;
         shot.description = promptIn.value;
         shot.tags = nextTags;
+        // Repaint so the list card title / shot-size meta reflect the saved values
+        // immediately instead of waiting for the next selection or move.
+        paint();
         if (!silent) flash("已自动保存", "success");
     };
 

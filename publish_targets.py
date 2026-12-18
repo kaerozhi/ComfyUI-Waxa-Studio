@@ -25,6 +25,14 @@ from urllib.parse import urlparse
 import aiohttp
 from aiohttp import web
 
+
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:  # standalone top-level import
+        import waxa_common  # type: ignore
+    return waxa_common
+
 DEFAULT_PICLIST_URL = "http://127.0.0.1:36677"
 SETTINGS_FILENAME = "publish_targets.json"
 _ROUTES_REGISTERED = False
@@ -300,10 +308,7 @@ async def _piclist_request(
                 try:
                     body = json.loads(text) if text else {}
                 except ValueError:
-                    return False, (
-                        f"PicList 返回了非 JSON 内容（HTTP {response.status}）："
-                        f"{text[:200]}"
-                    )
+                    return False, "PicList 返回了非 JSON 内容，请检查其服务状态。"
                 if not isinstance(body, dict):
                     return False, "PicList 返回了意外的内容。"
                 if not body.get("success"):
@@ -311,14 +316,16 @@ async def _piclist_request(
                     return False, str(message or f"PicList 返回失败（HTTP {response.status}）")
                 return True, body
     except aiohttp.ClientConnectorError as error:
+        _common().log_exception("piclist_connect", error)
         return False, (
-            f"连不上 PicList（{base}）：请确认 PicList 正在运行，并在"
-            f"设置 → 高级设置里开启了上传 API。原始错误：{error}"
+            "连不上 PicList：请确认 PicList 正在运行，并在"
+            "设置 → 高级设置里开启了上传 API。"
         )
     except asyncio.TimeoutError:
         return False, f"PicList 在 {timeout:.0f} 秒内没有响应（{base}）。"
     except aiohttp.ClientError as error:
-        return False, f"请求 PicList 失败：{error}"
+        _common().log_exception("piclist_request", error)
+        return False, "请求 PicList 失败，请稍后重试。"
 
 
 # ---------------------------------------------------------------------- routes
@@ -397,7 +404,10 @@ async def settings_post(request: web.Request) -> web.Response:
             try:
                 next_url = _normalize_url(piclist["url"])
             except ValueError as error:
-                return web.json_response({"error": str(error)}, status=400)
+                return web.json_response(
+                    {"error": "invalid_url", "message": _common().public_validation_message(error)},
+                    status=400,
+                )
         current_key = str(current.get("key") or "").strip()
         supplied_key = (
             piclist["key"].strip()
@@ -430,7 +440,9 @@ async def piclist_heartbeat(_request: web.Request) -> web.Response:
     try:
         base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
     except ValueError as error:
-        return web.json_response({"ok": False, "message": str(error)}, status=400)
+        return web.json_response(
+            {"ok": False, "message": _common().public_validation_message(error)}, status=400
+        )
     if piclist.get("key") and str(piclist.get("key_origin") or "") != _url_origin(base):
         return web.json_response(_credential_rebind_message(), status=400)
     ok, result = await _piclist_request(
@@ -471,7 +483,9 @@ async def piclist_upload(request: web.Request) -> web.Response:
     try:
         base = _normalize_url(str(piclist.get("url") or DEFAULT_PICLIST_URL))
     except ValueError as error:
-        return web.json_response({"ok": False, "message": str(error)}, status=400)
+        return web.json_response(
+            {"ok": False, "message": _common().public_validation_message(error)}, status=400
+        )
     if piclist.get("key") and str(piclist.get("key_origin") or "") != _url_origin(base):
         return web.json_response(_credential_rebind_message(), status=400)
     # Uploading several full-size images takes longer than a metadata call.

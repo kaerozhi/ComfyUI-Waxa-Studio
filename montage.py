@@ -334,7 +334,8 @@ def build_montage(
         try:
             w, h = _probe_dimensions(path)
         except Exception as error:  # noqa: BLE001 - one bad file must not stop the sheet
-            notes.append(f"{os.path.basename(path)}: {error}")
+            _common().log_exception("probe_dimensions", error)
+            notes.append(f"{os.path.basename(path)}: 无法读取，已跳过")
             continue
         valid_items.append((path, item.get("title") or "", max(1, w), max(1, h)))
     if not valid_items:
@@ -598,26 +599,25 @@ async def compose(request: web.Request) -> web.Response:
             "main_title": str(payload.get("main_title") or "").strip(),
         }
     except (TypeError, ValueError) as error:
-        return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
+        msg = _common().public_validation_message(error)
+        return web.json_response({"error": "bad_input", "message": msg}, status=400)
 
     async with _compose_sem():
         try:
             sheet, notes = await asyncio.to_thread(build_montage, items, **kwargs)
         except ValueError as error:
-            return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
+            msg = _common().public_validation_message(error)
+            return web.json_response({"error": "bad_input", "message": msg}, status=400)
         except Exception as error:  # noqa: BLE001 - HTTP boundary
-            import traceback
-
-            traceback.print_exc()
-            return web.json_response(
-                {"error": "internal_error", "message": f"拼接失败：{error}"}, status=500
+            return _common().internal_error_response(
+                error, code="internal_error", public="拼接失败，请稍后重试。", status=500
             )
 
         try:
             saved = await asyncio.to_thread(_save, sheet)
         except Exception as error:  # noqa: BLE001 - HTTP boundary
-            return web.json_response(
-                {"error": "write_failed", "message": f"写入文件失败：{error}"}, status=500
+            return _common().internal_error_response(
+                error, code="write_failed", public="写入文件失败，请稍后重试。", status=500
             )
         finally:
             sheet.close()

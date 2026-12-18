@@ -959,18 +959,20 @@ class StudioDbTests(unittest.TestCase):
         self.assertEqual(cue_row["scope_key"], s2["id"])
 
         # Invalid destinations are rejected.
-        with self.assertRaises(KeyError):
+        with self.assertRaises(KeyError) as ctx_proj:
             studio_db.place_shots(
                 proj_a["id"], ep_a1["id"], [s1["id"]], "1", "1", 1,
                 mode="move", target_project_id="proj_missing",
                 target_episode_id=ep_b1["id"],
             )
-        with self.assertRaises(KeyError):
+        self.assertEqual(ctx_proj.exception.args[0], "target_project_not_found")
+        with self.assertRaises(KeyError) as ctx_ep:
             studio_db.place_shots(
                 proj_a["id"], ep_a1["id"], [s1["id"]], "1", "1", 1,
                 mode="move", target_project_id=proj_b["id"],
                 target_episode_id=ep_a1["id"],
             )
+        self.assertEqual(ctx_ep.exception.args[0], "target_episode_not_found")
 
         # Copy to another project: versions and shot-scoped audio follow the copy.
         copied = studio_db.place_shots(
@@ -1041,6 +1043,38 @@ class StudioDbTests(unittest.TestCase):
             [item["title"] for item in studio_db.list_episode_options(proj_b["id"])],
             ["第一集", "目标二集"],
         )
+
+    def test_copy_shots_refs_same_project_kept_cross_project_omitted(self) -> None:
+        proj = studio_db.create_project({"title": "引用携带测试"})
+        ep1 = studio_db.create_episode(proj["id"], {"code": "EP01", "title": "第一集"})
+        ep2 = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "第二集"})
+        other = studio_db.create_project({"title": "目标项目"})
+        ep_other = other["episodes"][0]
+        sa = studio_db.create_studio_asset(
+            proj["id"], {"type": "character", "name": "角色甲", "active_asset_id": "sa_ref"}
+        )
+        shot = studio_db.create_shot(proj["id"], ep1["id"], {"title": "带引用分镜"})
+        studio_db.update_shot(proj["id"], shot["id"], {"asset_refs": [sa["id"]]})
+
+        # Same-project copy keeps the project-scoped studio asset ref.
+        studio_db.place_shots(
+            proj["id"], ep1["id"], [shot["id"]], "第一幕", "SCN 1", 1,
+            mode="copy", target_project_id=proj["id"], target_episode_id=ep2["id"],
+        )
+        full = studio_db.get_project_full(proj["id"])
+        same_copy = next(
+            s for s in full["shots"] if s["episode_id"] == ep2["id"] and s["id"] != shot["id"]
+        )
+        self.assertEqual(same_copy["asset_refs"], [sa["id"]])
+
+        # Cross-project copy omits project-scoped studio asset refs.
+        studio_db.place_shots(
+            proj["id"], ep1["id"], [shot["id"]], "第一幕", "SCN 1", 1,
+            mode="copy", target_project_id=other["id"], target_episode_id=ep_other["id"],
+        )
+        full_other = studio_db.get_project_full(other["id"])
+        cross_copy = next(s for s in full_other["shots"] if s["id"] != shot["id"])
+        self.assertEqual(cross_copy["asset_refs"], [])
 
     def test_asset_collections_and_episode_publish_home(self) -> None:
         proj = studio_db.create_project({"title": "Collection & EpHome"})

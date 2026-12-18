@@ -208,6 +208,8 @@ Switch to **Project View** (`/waxa/projects`) from the header dropdown to organi
 
 - **Aspect ratio presets & NLE export**: switch project aspect ratios (`16:9`, `9:16`, `4:3`, `3:4`, `1:1`) and export rendered MP4, **Resolve / Premiere XML**, or **Jianying (CapCut) Draft**.
 
+- **Agent integration (optional)**: the backend has no built-in AI chat or generation interface and keeps no separate model config. External agents reach it through the running service's HTTP+JSON API (endpoint list and auth in `skills/waxa-studio/SKILL.md`), or via the optional stdio MCP server `mcp_server.py` (`python mcp_server.py --db <waxa_studio.db> [--output-dir <output>]`) for MCP-compatible agents.
+
 ![Storyboard export options](https://media.kaerozhi.com/2026/12/9d23bdc63b5d0db1e2084b499cb16d1c.png)
 
 ### 8. Save Image / Video to Waxa Project Nodes

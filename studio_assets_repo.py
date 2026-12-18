@@ -39,6 +39,18 @@ def create_studio_asset(project_id: str, payload: dict[str, Any]) -> dict[str, A
         if active_asset_id not in version_asset_ids:
             version_asset_ids.insert(0, active_asset_id)
     with _db().connect() as conn:
+        if not _db()._project_exists(conn, project_id):
+            raise KeyError("project_not_found")
+        if parent_id:
+            row = conn.execute(
+                "SELECT 1 FROM studio_assets WHERE id = ? AND project_id = ?",
+                (parent_id, project_id),
+            ).fetchone()
+            if not row:
+                raise KeyError("studio_asset_not_found")
+        if episode_id:
+            if not _db()._episode_exists(conn, project_id, episode_id):
+                raise KeyError("episode_not_found")
         conn.execute(
             """INSERT INTO studio_assets
                (id, project_id, type, name, summary, appearance_prompt, active_asset_id, parent_id, episode_id, lifecycle, created_at, updated_at)

@@ -56,7 +56,7 @@ def create_standalone_app() -> web.Application:
         media_prefixes=("/view", "/api/view", "/api/assets", "/waxa/media", "/api/waxa/media"),
     )
     app = web.Application(
-        client_max_size=64 * 1024 * 1024,
+        client_max_size=waxa_common.MAX_UPLOAD_BYTES,
         middlewares=[security.middleware],
     )
     security.bind(app)
@@ -686,10 +686,6 @@ def create_standalone_app() -> web.Application:
     app.router.add_post("/waxa/inspirations/delete", projects.inspirations_delete)
     app.router.add_post("/waxa/inspirations/promote", projects.inspirations_promote)
     app.router.add_post("/waxa/create/interpret", projects.create_interpret)
-    app.router.add_get("/waxa/ai/settings", projects.ai_settings_get)
-    app.router.add_post("/waxa/ai/settings", projects.ai_settings_post)
-    app.router.add_post("/waxa/ai/test", projects.ai_test_post)
-    app.router.add_post("/waxa/ai/chat", projects.ai_chat_post)
     app.router.add_get(prefix, projects.projects_page)
     app.router.add_get(f"{prefix}/", projects.projects_page)
     app.router.add_get(f"{prefix}/list", projects.projects_list)

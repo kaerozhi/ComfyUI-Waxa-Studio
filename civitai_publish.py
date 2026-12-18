@@ -49,6 +49,14 @@ except ImportError:  # standalone / top-level import
 
 USER_AGENT = f"ComfyUI-Waxa-Studio/{PLUGIN_VERSION}"
 
+
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:  # standalone top-level import
+        import waxa_common  # type: ignore
+    return waxa_common
+
 #: Shown in the publish dialog so a stale frontend/backend is obvious.
 
 #: PNG text chunks this feature owns. Everything else in the file is copied
@@ -703,7 +711,8 @@ async def _mcp_call(
         except CivitaiError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as error:
-            describe = str(error).strip() or type(error).__name__
+            _common().log_exception("mcp_connect", error)
+            describe = type(error).__name__
             timed_out = isinstance(error, TimeoutError)
             problems.append((label, describe, timed_out))
             # A read timeout may mean the server already ran the tool, so only
@@ -814,7 +823,7 @@ def _resolve_asset_path(filename: str, subfolder: str, asset_type: str) -> str:
         try:
             path = folder_paths.get_annotated_filepath(relative, default_dir=base_dir)
         except ValueError as error:
-            raise CivitaiError(f"非法文件路径：{error}",
+            raise CivitaiError("非法文件路径。",
                                code="bad_request", status=400) from error
     if not os.path.isfile(path):
         raise CivitaiError(f"找不到文件：{filename}",
@@ -922,7 +931,7 @@ def _prepare_image(path: str) -> tuple[bytes, str, int | None, int | None, str]:
             )
             with open(path, "rb") as handle:
                 return handle.read(), mapped, None, None, ""
-        raise CivitaiError(f"无法读取图片：{error}",
+        raise CivitaiError("无法读取图片，格式或文件可能已损坏。",
                            code="bad_image", status=400) from error
 
 
@@ -2207,7 +2216,8 @@ def _embed_png_metadata(
     try:
         return _rewrite_png(data, replacements), embedded, notes
     except (ValueError, struct.error) as error:
-        notes.append(f"写入 PNG 元数据失败（{error}），已按原图上传")
+        _common().log_exception("png_metadata_rewrite", error)
+        notes.append("写入 PNG 元数据失败，已按原图上传")
         return data, [], notes
 
 
@@ -2333,9 +2343,8 @@ async def settings_post(request: web.Request) -> web.Response:
     except CivitaiError as error:
         return _json_error(str(error), code=error.code, status=error.status)
     except Exception as error:  # noqa: BLE001 - HTTP boundary
-        import traceback
-        traceback.print_exc()
-        return _json_error(f"保存设置失败：{error}",
+        _common().log_exception("save_settings", error)
+        return _json_error("保存设置失败，请稍后重试。",
                            code="internal_error", status=500)
 
 
@@ -2401,9 +2410,8 @@ async def whoami(request: web.Request) -> web.Response:
             )
         return _json_error(str(error), code=error.code, status=error.status)
     except Exception as error:  # noqa: BLE001 - HTTP boundary
-        import traceback
-        traceback.print_exc()
-        return _json_error(f"连接测试失败：{error}",
+        _common().log_exception("whoami", error)
+        return _json_error("连接测试失败，请稍后重试。",
                            code="internal_error", status=500)
 
 
@@ -2585,9 +2593,8 @@ async def publish(request: web.Request) -> web.Response:
     except CivitaiError as error:
         return _json_error(str(error), code=error.code, status=error.status)
     except Exception as error:  # noqa: BLE001 - HTTP boundary
-        import traceback
-        traceback.print_exc()
-        return _json_error(f"发布失败：{error}", code="internal_error", status=500)
+        _common().log_exception("publish", error)
+        return _json_error("发布失败，请稍后重试。", code="internal_error", status=500)
 
 
 def register_routes() -> None:

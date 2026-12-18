@@ -165,6 +165,14 @@ def _atomic_json_write(path: str, payload: dict[str, Any]) -> None:
             pass
 
 
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:
+        import waxa_common  # type: ignore
+    return waxa_common
+
+
 def _default_state_path() -> str:
     override = os.environ.get("WAXA_AUTH_STATE", "").strip()
     if override:
@@ -857,9 +865,10 @@ class WaxaSecurity:
         try:
             svg = render_qr_svg(url)
         except Exception as error:  # noqa: BLE001
+            _common().log_exception("qr_create", error)
             return self._json_error(
                 "qr_unavailable",
-                f"当前环境无法生成二维码（{error}），请继续使用安全认证码登录。",
+                "当前环境无法生成二维码，请继续使用安全认证码登录。",
                 status=503,
             )
         return web.json_response(

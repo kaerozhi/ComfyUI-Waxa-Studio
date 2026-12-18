@@ -202,8 +202,6 @@ class V080StandaloneAndMcpTests(unittest.TestCase):
         self.assertIn(("GET", "/waxa/assets/query"), routes)
         self.assertIn(("GET", "/waxa/assets/stats"), routes)
         self.assertIn(("POST", "/waxa/create/interpret"), routes)
-        self.assertIn(("GET", "/waxa/ai/settings"), routes)
-        self.assertIn(("POST", "/waxa/ai/chat"), routes)
         self.assertIs(routes[("GET", "/waxa/media/thumb")], thumbs.media_thumb)
 
     def test_standalone_civitai_routes_cover_rooted_and_legacy_api_paths(self) -> None:
@@ -224,31 +222,6 @@ class V080StandaloneAndMcpTests(unittest.TestCase):
                 ("POST", "/waxa/civitai/publish"),
             ):
                 self.assertIn((method, f"{prefix}{path}"), routes)
-
-    def test_ai_settings_roundtrip_and_key_masking(self) -> None:
-        import ai_client
-
-        os.environ["WAXA_USER_DIR"] = self.out_dir
-        try:
-            saved = ai_client.save_settings({
-                "provider": "deepseek",
-                "base_url": "https://api.deepseek.com/v1",
-                "model": "deepseek-chat",
-                "api_key": "sk-test-1234567890abcd",
-            })
-            self.assertTrue(saved["has_key"])
-            self.assertTrue(saved["configured"])
-            self.assertNotIn("1234567890", saved["key_hint"])
-            pub = ai_client.public_settings()
-            self.assertEqual(pub["provider"], "deepseek")
-            self.assertEqual(pub["model"], "deepseek-chat")
-            proj = studio_db.create_project({"title": "古寺奇谭", "aspect_ratio": "9:16", "style": "水墨国风"})
-            ctx = ai_client._build_project_context(proj["id"])
-            self.assertIn("古寺奇谭", ctx)
-            self.assertIn("9:16", ctx)
-            self.assertIn("水墨国风", ctx)
-        finally:
-            os.environ.pop("WAXA_USER_DIR", None)
 
     def test_global_inspirations_and_intent_parser(self) -> None:
         parsed_vid = studio_db.interpret_creation_intent("帮我做一个5秒的运镜视频", [{"kind": "image", "name": "ref.png"}])

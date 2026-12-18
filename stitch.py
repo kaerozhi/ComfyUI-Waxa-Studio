@@ -532,7 +532,8 @@ def _run_job(
         )
     except OSError as error:
         _remove_partial(out_path)
-        _job_update(job_id, state="error", message=f"无法启动 ffmpeg：{error}")
+        _common().log_exception("ffmpeg_launch", error)
+        _job_update(job_id, state="error", message="无法启动 ffmpeg，请确认已安装 ffmpeg。")
         return
 
     with _PROC_LOCK:
@@ -579,7 +580,8 @@ def _run_job(
         except OSError:
             pass
         _remove_partial(out_path)
-        _job_update(job_id, state="error", message=f"ffmpeg 执行异常：{error}")
+        _common().log_exception("ffmpeg_run", error)
+        _job_update(job_id, state="error", message="视频拼接执行异常，请稍后重试。")
         return
     finally:
         watchdog.cancel()
@@ -592,8 +594,9 @@ def _run_job(
         return
     if code != 0:
         _remove_partial(out_path)
-        message = "；".join(tail[-3:]) or f"ffmpeg 退出码 {code}"
-        _job_update(job_id, state="error", message=message)
+        detail = "；".join(tail[-3:])
+        _common().log_exception("ffmpeg_exit", RuntimeError(f"ffmpeg exit {code}: {detail}"))
+        _job_update(job_id, state="error", message=f"ffmpeg 处理失败（退出码 {code}），详情见本地日志。")
         return
 
     _register(out_path, filename, "video/mp4")
@@ -854,7 +857,10 @@ async def stitch(request: web.Request) -> web.Response:
     try:
         clips = await asyncio.to_thread(_prepare_clips_sync, requested)
     except ValueError as error:
-        return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
+        return web.json_response(
+            {"error": "bad_input", "message": _common().public_validation_message(error)},
+            status=400,
+        )
     if len(clips) < 2:
         return web.json_response(
             {"error": "no_clips", "message": "选中的资产里可用的视频不足两段。"},
@@ -888,7 +894,10 @@ async def stitch(request: web.Request) -> web.Response:
     try:
         width, height, fps = _plan(clips, height_cap, fps_choice)
     except ValueError as error:
-        return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
+        return web.json_response(
+            {"error": "bad_input", "message": _common().public_validation_message(error)},
+            status=400,
+        )
 
     project_id = str(payload.get("project_id") or "").strip()
     episode_id = str(payload.get("episode_id") or "").strip()
@@ -978,7 +987,10 @@ async def project(request: web.Request) -> web.Response:
     try:
         clips = await asyncio.to_thread(_prepare_clips_sync, requested)
     except ValueError as error:
-        return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
+        return web.json_response(
+            {"error": "bad_input", "message": _common().public_validation_message(error)},
+            status=400,
+        )
     if not clips:
         return web.json_response({"error": "no_clips"}, status=400)
 
@@ -999,7 +1011,10 @@ async def project(request: web.Request) -> web.Response:
     try:
         width, height, fps = _plan(clips, height_cap, fps_choice)
     except ValueError as error:
-        return web.json_response({"error": "bad_input", "message": str(error)}, status=400)
+        return web.json_response(
+            {"error": "bad_input", "message": _common().public_validation_message(error)},
+            status=400,
+        )
 
     name = str(payload.get("name") or "").strip()
     if not name:

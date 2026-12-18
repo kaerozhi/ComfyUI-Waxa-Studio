@@ -20,6 +20,14 @@ RATING_PREFIX = "waxa:rating:"
 SYSTEM_TAGS = frozenset({"missing", "preview"})
 
 
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:  # standalone top-level import
+        import waxa_common  # type: ignore
+    return waxa_common
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(tzinfo=None).strftime(
         "%Y-%m-%d %H:%M:%S.%f"
@@ -246,7 +254,8 @@ def batch_delete(
         try:
             result = delete_one(asset_id, bool(delete_file))
         except Exception as error:  # noqa: BLE001 - isolate item failures
-            failed.append({"id": asset_id, "error": str(error)})
+            _common().log_exception("batch_item", error)
+            failed.append({"id": asset_id, "error": "item_failed", "reason": "操作失败，请稍后重试。"})
             continue
         if result.get("error"):
             failed.append({"id": asset_id, **result})

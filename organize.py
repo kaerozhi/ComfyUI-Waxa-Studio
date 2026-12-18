@@ -24,6 +24,15 @@ from typing import Any
 
 from aiohttp import web
 
+
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:  # standalone top-level import
+        import waxa_common  # type: ignore
+    return waxa_common
+
+
 try:
     from .assets_query import read_generation_meta
 except ImportError:  # standalone script / top-level test import
@@ -452,8 +461,9 @@ def _organize_file(
         raise
     # Keep the asset row in step with the file. Only when that is impossible does
     # the (throttled) full rescan run.
+    retarget_error = ""
     try:
-        retargeted = bool(_retarget_content(source, target))
+        retargeted, retarget_error = _retarget_content(source, target)
         if not retargeted:
             _reseed_output()
     except Exception as error:
@@ -483,6 +493,7 @@ def _organize_file(
             source=source,
             target=target,
             retargeted=retargeted,
+            retarget_error=retarget_error,
         )
     return {
         "moved": True,
@@ -562,7 +573,7 @@ def _scan_blocking_locked(config: dict[str, Any], limit: int = 200, dry_run: boo
 # --------------------------------------------------------------------------- reseed
 
 
-def _retarget_content(old_abs: str, new_abs: str) -> bool:
+def _retarget_content(old_abs: str, new_abs: str) -> tuple[bool, str]:
     """Point the existing asset row at the moved file instead of rescanning output.
 
     A move keeps the bytes, so the row only needs a new ``path`` (and the display
@@ -571,8 +582,10 @@ def _retarget_content(old_abs: str, new_abs: str) -> bool:
     every open ComfyUI tab drop its asset list and reload, which on a six-figure
     library is a multi-second gray screen.
 
-    Returns False when the DB cannot be touched (older ComfyUI, no row at the old
-    path, schema change); the caller then falls back to the throttled rescan.
+    Returns ``(ok, error)``. ``ok=False`` means the DB could not be touched
+    (older ComfyUI, no row at the old path, schema change) and the caller falls
+    back to the throttled rescan; ``error`` carries the real exception only for
+    runtime failures, not for the expected missing-import path.
     """
     try:
         from sqlalchemy import false, select
@@ -580,7 +593,7 @@ def _retarget_content(old_abs: str, new_abs: str) -> bool:
         from app.assets.database.models import AssetContent
         from app.database.db import create_session
     except Exception:  # noqa: BLE001 - older ComfyUI without the asset system
-        return False
+        return False, ""
     old = os.path.abspath(old_abs)
     new = os.path.abspath(new_abs)
     try:
@@ -598,15 +611,15 @@ def _retarget_content(old_abs: str, new_abs: str) -> bool:
             # A live row already sitting on the new path means someone else owns
             # it; a scan is the only thing that can decide which one survives.
             if row is None or taken is not None:
-                return False
+                return False, ""
             row.path = new
             for record in row.records:
                 record.name = os.path.basename(new)
             session.commit()
-        return True
+        return True, ""
     except Exception as error:  # noqa: BLE001 - never break the organise pass
-        print(f"[waxa-tools] asset path update skipped: {error}")
-        return False
+        _common().log_exception("retarget_content", error)
+        return False, "路径更新失败，已跳过"
 
 
 def _reseed_output() -> bool:

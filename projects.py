@@ -69,6 +69,34 @@ def _assets_query():
     return assets_query
 
 
+# Local resource ids (proj/ep/shot/sa/doc/slot/cut/pub/ac/...) match the
+# ``prefix_hex8`` shape; ComfyUI asset ids are UUIDs and are NOT validated here.
+_NOT_FOUND_CODES = {
+    "project_not_found",
+    "episode_not_found",
+    "shot_not_found",
+    "studio_asset_not_found",
+    "target_project_not_found",
+    "target_episode_not_found",
+    "group_not_found",
+    "inspiration_not_found",
+}
+
+
+def _invalid_id(value: Any, code: str) -> web.Response | None:
+    """Return a 400 response when ``value`` is a non-empty but malformed local id."""
+    raw = _common().clean_id(value)
+    if raw and not _common().is_local_id(raw):
+        return web.json_response({"error": code}, status=400)
+    return None
+
+
+def _keyerror_response(error: KeyError) -> web.Response:
+    """Map a DB-layer KeyError to 404 for missing resources, 400 otherwise."""
+    code = str(error.args[0] if error.args else error).strip("'\"")
+    return web.json_response({"error": code}, status=404 if code in _NOT_FOUND_CODES else 400)
+
+
 def _stitch_module():
     try:
         from . import stitch
@@ -121,7 +149,9 @@ async def projects_list(_request: web.Request) -> web.Response:
             for item in items
         ]
     except Exception as error:  # noqa: BLE001
-        return web.json_response({"error": "read_failed", "message": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="read_failed", public="项目列表读取失败，请稍后重试。", status=500
+        )
     return web.json_response({"projects": summaries}, headers={"Cache-Control": "no-store"})
 
 
@@ -160,7 +190,7 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
     temp_path = ""
     head = b""
     size_bytes = 0
-    max_bytes = 64 * 1024 * 1024
+    max_bytes = _common().MAX_UPLOAD_BYTES
 
     async def spool(part: Any, root: str) -> tuple[str, int, bytes]:
         fd, path = tempfile.mkstemp(prefix="waxa-upload-", suffix=".part", dir=root)
@@ -215,8 +245,16 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
                 except ValueError as error:
                     code = str(error)
                     status = 413 if code == "too_large" else 400
+                    limit_mb = _common().UPLOAD_LIMIT_MB
                     return web.json_response(
-                        {"error": code, "message": "单个上传文件不能超过 64 MB。" if status == 413 else "请选择有效文件。"},
+                        {
+                            "error": code,
+                            "message": (
+                                f"单个上传文件不能超过 {limit_mb} MB。"
+                                if status == 413
+                                else "请选择有效文件。"
+                            ),
+                        },
                         status=status,
                     )
     except Exception as error:  # noqa: BLE001 - aiohttp multipart errors share no stable base
@@ -226,7 +264,11 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
             except OSError:
                 pass
         if getattr(error, "status", 0) == 413:
-            return web.json_response({"error": "too_large", "message": "单个上传文件不能超过 64 MB。"}, status=413)
+            limit_mb = _common().UPLOAD_LIMIT_MB
+            return web.json_response(
+                {"error": "too_large", "message": f"单个上传文件不能超过 {limit_mb} MB。"},
+                status=413,
+            )
         return web.json_response({"error": "invalid_upload"}, status=400)
 
     project_id = db.parse_project_choice(project_raw)
@@ -366,16 +408,25 @@ async def project_audio_cues(request: web.Request) -> web.Response:
     project_id = str(payload.get("project_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
     if action == "create":
         episode_id = str(payload.get("episode_id") or "").strip()
         if not episode_id:
             return web.json_response({"error": "episode_id_required"}, status=400)
+        resp = _invalid_id(episode_id, "invalid_episode_id")
+        if resp:
+            return resp
         cue = await asyncio.to_thread(_db().add_episode_audio_cue, project_id, episode_id, payload)
         return web.json_response({"ok": True, "cue": cue}, status=201)
     if action == "delete":
         cue_id = str(payload.get("cue_id") or "").strip()
         if not cue_id:
             return web.json_response({"error": "cue_id_required"}, status=400)
+        resp = _invalid_id(cue_id, "invalid_cue_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(_db().delete_episode_audio_cue, project_id, cue_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     return web.json_response({"error": "unknown_action"}, status=400)
@@ -390,6 +441,9 @@ async def project_import_script(request: web.Request) -> web.Response:
     raw_text = str(payload.get("text") or payload.get("script") or "")
     if not project_id or not episode_id:
         return web.json_response({"error": "project_and_episode_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id") or _invalid_id(episode_id, "invalid_episode_id")
+    if resp:
+        return resp
     res = await asyncio.to_thread(_db().import_storyboard_script, project_id, episode_id, raw_text)
     return web.json_response(res, status=200 if res.get("ok") else 400, headers={"Cache-Control": "no-store"})
 
@@ -399,6 +453,13 @@ async def project_plan(request: web.Request) -> web.Response:
     episode_id = (request.query.get("episode_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
+    if episode_id:
+        resp = _invalid_id(episode_id, "invalid_episode_id")
+        if resp:
+            return resp
     if episode_id:
         plan = await asyncio.to_thread(_db().get_episode_production_plan, project_id, episode_id)
     elif (request.query.get("scope") or "").strip().lower() == "workspace":
@@ -418,6 +479,9 @@ async def project_documents(request: web.Request) -> web.Response:
     project_id = str(payload.get("project_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
     db = _db()
     if action == "create":
         doc = await asyncio.to_thread(db.create_document, project_id, payload)
@@ -426,30 +490,45 @@ async def project_documents(request: web.Request) -> web.Response:
         doc_id = str(payload.get("document_id") or "").strip()
         if not doc_id:
             return web.json_response({"error": "document_id_required"}, status=400)
+        resp = _invalid_id(doc_id, "invalid_document_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(db.update_document, project_id, doc_id, payload)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "delete":
         doc_id = str(payload.get("document_id") or "").strip()
         if not doc_id:
             return web.json_response({"error": "document_id_required"}, status=400)
+        resp = _invalid_id(doc_id, "invalid_document_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(db.delete_document, project_id, doc_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "create_slot":
         doc_id = str(payload.get("document_id") or "").strip()
         if not doc_id:
             return web.json_response({"error": "document_id_required"}, status=400)
+        resp = _invalid_id(doc_id, "invalid_document_id")
+        if resp:
+            return resp
         slot = await asyncio.to_thread(db.create_document_slot, project_id, doc_id, payload)
         return web.json_response({"ok": True, "slot": slot}, status=201)
     if action == "update_slot":
         slot_id = str(payload.get("slot_id") or "").strip()
         if not slot_id:
             return web.json_response({"error": "slot_id_required"}, status=400)
+        resp = _invalid_id(slot_id, "invalid_slot_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(db.update_document_slot, project_id, slot_id, payload)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "delete_slot":
         slot_id = str(payload.get("slot_id") or "").strip()
         if not slot_id:
             return web.json_response({"error": "slot_id_required"}, status=400)
+        resp = _invalid_id(slot_id, "invalid_slot_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(db.delete_document_slot, project_id, slot_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "promote":
@@ -457,6 +536,9 @@ async def project_documents(request: web.Request) -> web.Response:
         episode_id = str(payload.get("episode_id") or "").strip()
         if not doc_id or not episode_id:
             return web.json_response({"error": "document_and_episode_required"}, status=400)
+        resp = _invalid_id(doc_id, "invalid_document_id") or _invalid_id(episode_id, "invalid_episode_id")
+        if resp:
+            return resp
         res = await asyncio.to_thread(db.promote_document_to_storyboard, project_id, doc_id, episode_id)
         return web.json_response(res, status=200 if res.get("ok") else 400)
     return web.json_response({"error": "unknown_action"}, status=400)
@@ -470,11 +552,18 @@ async def project_cuts(request: web.Request) -> web.Response:
     project_id = str(payload.get("project_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
     if action == "create":
         asset_id = str(payload.get("asset_id") or "").strip()
         if not asset_id:
             return web.json_response({"error": "asset_id_required"}, status=400)
         episode_id = str(payload.get("episode_id") or "").strip() or None
+        if episode_id:
+            resp = _invalid_id(episode_id, "invalid_episode_id")
+            if resp:
+                return resp
         title = str(payload.get("title") or "外部成片").strip()[:120]
         try:
             duration_sec = float(payload.get("duration_sec") or 0.0)
@@ -484,29 +573,44 @@ async def project_cuts(request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "cut": cut}, status=201)
     if action == "scan":
         episode_id = str(payload.get("episode_id") or "").strip()
+        if episode_id:
+            resp = _invalid_id(episode_id, "invalid_episode_id")
+            if resp:
+                return resp
         try:
             res = await asyncio.to_thread(_db().sync_project_cuts_from_directory, project_id, episode_id=episode_id)
-        except KeyError as err:
-            return web.json_response({"error": str(err)}, status=404)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response(res)
     if action == "scan_preview":
         episode_id = str(payload.get("episode_id") or "").strip()
+        if episode_id:
+            resp = _invalid_id(episode_id, "invalid_episode_id")
+            if resp:
+                return resp
         try:
             res = await asyncio.to_thread(_db().scan_episode_cuts_directory, project_id, episode_id)
-        except KeyError as err:
-            return web.json_response({"error": str(err)}, status=404)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response(res)
     if action == "confirm_scan":
         episode_id = str(payload.get("episode_id") or "").strip()
+        if episode_id:
+            resp = _invalid_id(episode_id, "invalid_episode_id")
+            if resp:
+                return resp
         items = payload.get("items") if isinstance(payload.get("items"), list) else []
         try:
             res = await asyncio.to_thread(_db().confirm_scanned_cuts, project_id, episode_id, items)
-        except KeyError as err:
-            return web.json_response({"error": str(err)}, status=404)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response(res)
     cut_id = str(payload.get("cut_id") or "").strip()
     if not cut_id:
         return web.json_response({"error": "project_and_cut_required"}, status=400)
+    resp = _invalid_id(cut_id, "invalid_cut_id")
+    if resp:
+        return resp
     if action == "delete":
         ok = await asyncio.to_thread(_db().delete_cut, project_id, cut_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
@@ -530,6 +634,9 @@ async def project_get(request: web.Request) -> web.Response:
     project_id = (request.query.get("id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
     view = (request.query.get("view") or "").strip().lower()
     if view in {"summary", "brief", "light"}:
         proj = await asyncio.to_thread(_db().get_project_summary, project_id)
@@ -552,6 +659,9 @@ async def project_summary(request: web.Request) -> web.Response:
     project_id = (request.query.get("id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
     proj = await asyncio.to_thread(_db().get_project_summary, project_id)
     if proj is None:
         return web.json_response({"error": "project_not_found"}, status=404)
@@ -568,7 +678,9 @@ async def project_create(request: web.Request) -> web.Response:
     try:
         proj = await asyncio.to_thread(_db().create_project, payload)
     except Exception as error:  # noqa: BLE001
-        return web.json_response({"error": "write_failed", "message": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="write_failed", public="项目创建失败，请稍后重试。", status=500
+        )
     return web.json_response(proj, status=201, headers={"Cache-Control": "no-store"})
 
 
@@ -579,7 +691,13 @@ async def project_update(request: web.Request) -> web.Response:
     project_id = str(payload.get("id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
-    proj = await asyncio.to_thread(_db().update_project, project_id, payload)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
+    try:
+        proj = await asyncio.to_thread(_db().update_project, project_id, payload)
+    except KeyError as error:
+        return _keyerror_response(error)
     if proj is None:
         return web.json_response({"error": "project_not_found"}, status=404)
     return web.json_response(proj, headers={"Cache-Control": "no-store"})
@@ -589,6 +707,9 @@ async def project_delete(request: web.Request) -> web.Response:
     project_id = (request.query.get("id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
     removed = await asyncio.to_thread(_db().delete_project, project_id)
     if not removed:
         return web.json_response({"error": "project_not_found"}, status=404)
@@ -603,27 +724,45 @@ async def project_episodes(request: web.Request) -> web.Response:
     project_id = str(payload.get("project_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
 
     db = _db()
     if action == "create":
-        ep = await asyncio.to_thread(db.create_episode, project_id, payload)
+        try:
+            ep = await asyncio.to_thread(db.create_episode, project_id, payload)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response({"ok": True, "episode": ep}, status=201)
     episode_id = str(payload.get("episode_id") or "").strip()
     if not episode_id:
         return web.json_response({"error": "episode_id_required"}, status=400)
+    resp = _invalid_id(episode_id, "invalid_episode_id")
+    if resp:
+        return resp
     if action == "update":
-        ok = await asyncio.to_thread(db.update_episode, project_id, episode_id, payload)
+        try:
+            ok = await asyncio.to_thread(db.update_episode, project_id, episode_id, payload)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "update_publish":
         ok = await asyncio.to_thread(db.update_episode_publish, project_id, episode_id, payload)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "save_publication":
-        pub = await asyncio.to_thread(db.save_episode_publication, project_id, episode_id, payload)
+        try:
+            pub = await asyncio.to_thread(db.save_episode_publication, project_id, episode_id, payload)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response({"ok": True, "publication": pub})
     if action == "delete_publication":
         pub_id = str(payload.get("publication_id") or "").strip()
         if not pub_id:
             return web.json_response({"error": "publication_id_required"}, status=400)
+        resp = _invalid_id(pub_id, "invalid_publication_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(db.delete_episode_publication, project_id, episode_id, pub_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "delete":
@@ -640,13 +779,22 @@ async def project_shots(request: web.Request) -> web.Response:
     project_id = str(payload.get("project_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
 
     db = _db()
     if action == "create":
         episode_id = str(payload.get("episode_id") or "").strip()
         if not episode_id:
             return web.json_response({"error": "episode_id_required"}, status=400)
-        shot = await asyncio.to_thread(db.create_shot, project_id, episode_id, payload)
+        resp = _invalid_id(episode_id, "invalid_episode_id")
+        if resp:
+            return resp
+        try:
+            shot = await asyncio.to_thread(db.create_shot, project_id, episode_id, payload)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response({"ok": True, "shot": shot}, status=201)
     if action == "reorder":
         episode_id = str(payload.get("episode_id") or "").strip()
@@ -668,6 +816,26 @@ async def project_shots(request: web.Request) -> web.Response:
         archived = bool(payload.get("archived", True))
         changed = await asyncio.to_thread(db.archive_shots_batch, project_id, [str(i) for i in shot_ids], archived)
         return web.json_response({"ok": True, "changed": changed})
+    if action in ("dissolve_group", "archive_group", "delete_group"):
+        episode_id = str(payload.get("episode_id") or "").strip()
+        level = str(payload.get("level") or "scene").lower()
+        act = str(payload.get("act") or "").strip()
+        scene = str(payload.get("scene") or "").strip()
+        if not episode_id or level not in ("act", "scene") or not act:
+            return web.json_response({"error": "bad_input"}, status=400)
+        resp = _invalid_id(episode_id, "invalid_episode_id")
+        if resp:
+            return resp
+        if action == "dissolve_group":
+            res = await asyncio.to_thread(db.dissolve_group, project_id, episode_id, level, act, scene)
+            if not res.get("ok"):
+                return web.json_response({"error": res.get("error", "dissolve_failed")}, status=404)
+            return web.json_response({"ok": True})
+        if action == "archive_group":
+            res = await asyncio.to_thread(db.archive_group, project_id, episode_id, level, act, scene)
+            return web.json_response({"ok": True, **res})
+        removed = await asyncio.to_thread(db.delete_group, project_id, episode_id, level, act, scene)
+        return web.json_response({"ok": True, "removed": removed})
     if action == "merge_versions":
         shot_ids = payload.get("shot_ids")
         if not isinstance(shot_ids, list) or len(shot_ids) < 2:
@@ -682,6 +850,9 @@ async def project_shots(request: web.Request) -> web.Response:
         level = str(payload.get("level") or "scene").lower()
         if not episode_id or not after_shot_id:
             return web.json_response({"error": "bad_input"}, status=400)
+        resp = _invalid_id(episode_id, "invalid_episode_id") or _invalid_id(after_shot_id, "invalid_shot_id")
+        if resp:
+            return resp
         await asyncio.to_thread(db.split_at_shot, project_id, episode_id, after_shot_id, level)
         return web.json_response({"ok": True})
     if action in ("link_long_take", "unlink_long_take"):
@@ -690,6 +861,9 @@ async def project_shots(request: web.Request) -> web.Response:
         right_id = str(payload.get("right_shot_id") or "").strip()
         if not episode_id or not left_id or not right_id:
             return web.json_response({"error": "bad_input"}, status=400)
+        resp = _invalid_id(episode_id, "invalid_episode_id") or _invalid_id(left_id, "invalid_shot_id") or _invalid_id(right_id, "invalid_shot_id")
+        if resp:
+            return resp
         fn = db.link_long_take if action == "link_long_take" else db.unlink_long_take
         try:
             res = await asyncio.to_thread(fn, project_id, episode_id, left_id, right_id)
@@ -703,6 +877,20 @@ async def project_shots(request: web.Request) -> web.Response:
             return web.json_response({"error": "bad_input"}, status=400)
         target_project_id = str(payload.get("target_project_id") or project_id).strip() or project_id
         target_episode_id = str(payload.get("target_episode_id") or episode_id).strip() or episode_id
+        after_shot_id = str(payload.get("after_shot_id") or "").strip()
+        resp = (
+            _invalid_id(episode_id, "invalid_episode_id")
+            or _invalid_id(target_project_id, "invalid_project_id")
+            or _invalid_id(target_episode_id, "invalid_episode_id")
+        )
+        if resp:
+            return resp
+        if after_shot_id:
+            resp = _invalid_id(after_shot_id, "invalid_shot_id")
+            if resp:
+                return resp
+        split_new_group = payload.get("split_new_group", True)
+        split_level = str(payload.get("split_level") or "scene").lower()
         try:
             count = await asyncio.to_thread(
                 db.place_shots,
@@ -715,6 +903,9 @@ async def project_shots(request: web.Request) -> web.Response:
                 mode=action,
                 target_project_id=target_project_id,
                 target_episode_id=target_episode_id,
+                after_shot_id=after_shot_id,
+                split_new_group=bool(split_new_group),
+                split_level=split_level,
             )
         except KeyError as error:
             code = str(error.args[0] if error.args else error).strip("'\"")
@@ -724,7 +915,8 @@ async def project_shots(request: web.Request) -> web.Response:
             }.get(code, "目标位置无效。")
             return web.json_response({"error": code, "message": message}, status=404)
         except ValueError as error:
-            return web.json_response({"error": str(error), "message": "目标位置参数无效。"}, status=400)
+            msg = _common().public_validation_message(error, public="目标位置参数无效。")
+            return web.json_response({"error": "invalid_target", "message": msg}, status=400)
         return web.json_response(
             {
                 "ok": True,
@@ -738,6 +930,9 @@ async def project_shots(request: web.Request) -> web.Response:
         asset_id = str(payload.get("asset_id") or "").strip()
         if not shot_id or not asset_id:
             return web.json_response({"error": "bad_input"}, status=400)
+        resp = _invalid_id(shot_id, "invalid_shot_id")
+        if resp:
+            return resp
         try:
             res = await asyncio.to_thread(db.replace_shot_asset, project_id, shot_id, asset_id)
         except KeyError:
@@ -747,6 +942,9 @@ async def project_shots(request: web.Request) -> web.Response:
     shot_id = str(payload.get("shot_id") or "").strip()
     if not shot_id:
         return web.json_response({"error": "shot_id_required"}, status=400)
+    resp = _invalid_id(shot_id, "invalid_shot_id")
+    if resp:
+        return resp
     if action == "update":
         ok = await asyncio.to_thread(db.update_shot, project_id, shot_id, payload)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
@@ -759,6 +957,7 @@ async def project_shots(request: web.Request) -> web.Response:
                 db.add_shot_version,
                 shot_id,
                 asset_id,
+                project_id=project_id,
                 feedback=str(payload.get("feedback") or ""),
                 workflow_name=str(payload.get("workflow_name") or ""),
             )
@@ -779,10 +978,16 @@ async def project_studio_assets(request: web.Request) -> web.Response:
     project_id = str(payload.get("project_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
 
     db = _db()
     if action == "create":
-        item = await asyncio.to_thread(db.create_studio_asset, project_id, payload)
+        try:
+            item = await asyncio.to_thread(db.create_studio_asset, project_id, payload)
+        except KeyError as error:
+            return _keyerror_response(error)
         return web.json_response({"ok": True, "asset": item}, status=201)
     if action == "group":
         ids = payload.get("studio_asset_ids") or []
@@ -825,6 +1030,9 @@ async def project_studio_assets(request: web.Request) -> web.Response:
     studio_asset_id = str(payload.get("studio_asset_id") or "").strip()
     if not studio_asset_id:
         return web.json_response({"error": "studio_asset_id_required"}, status=400)
+    resp = _invalid_id(studio_asset_id, "invalid_studio_asset_id")
+    if resp:
+        return resp
     if action == "update":
         ok = await asyncio.to_thread(db.update_studio_asset, project_id, studio_asset_id, payload)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
@@ -832,6 +1040,9 @@ async def project_studio_assets(request: web.Request) -> web.Response:
         version_id = str(payload.get("version_id") or "").strip()
         if not version_id:
             return web.json_response({"error": "version_id_required"}, status=400)
+        resp = _invalid_id(version_id, "invalid_version_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(db.remove_studio_asset_version, project_id, studio_asset_id, version_id)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
     if action == "set_default":
@@ -842,6 +1053,9 @@ async def project_studio_assets(request: web.Request) -> web.Response:
         ).strip()
         if not child_id:
             return web.json_response({"error": "default_asset_id_required"}, status=400)
+        resp = _invalid_id(child_id, "invalid_studio_asset_id")
+        if resp:
+            return resp
         ok = await asyncio.to_thread(
             db.set_studio_asset_default_child,
             project_id,
@@ -902,7 +1116,8 @@ async def project_studio_assets(request: web.Request) -> web.Response:
                 try:
                     res = assets_query._delete_sync(aid, True)
                 except Exception as error:  # noqa: BLE001 - report per-file failure
-                    res = {"error": str(error)}
+                    _common().log_exception("delete_sync", error)
+                    res = {"error": "delete_failed", "reason": "删除失败，请稍后重试。"}
                 results.append({"asset_id": aid, **res})
             return {"ok": True, "media": results}
 
@@ -921,6 +1136,9 @@ async def project_add_clips(request: web.Request) -> web.Response:
     project_id = str(payload.get("id") or payload.get("project_id") or "").strip()
     if not project_id:
         return web.json_response({"error": "id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
     asset_ids = payload.get("asset_ids")
     if isinstance(asset_ids, str):
         asset_ids = [asset_ids]
@@ -928,6 +1146,10 @@ async def project_add_clips(request: web.Request) -> web.Response:
         return web.json_response({"error": "asset_ids_required"}, status=400)
 
     episode_id = str(payload.get("episode_id") or "").strip()
+    if episode_id:
+        resp = _invalid_id(episode_id, "invalid_episode_id")
+        if resp:
+            return resp
     def _run() -> dict[str, Any]:
         db = _db()
         target_kind = db._normalize_studio_asset_type(
@@ -1011,16 +1233,10 @@ async def project_add_clips(request: web.Request) -> web.Response:
     try:
         res = await asyncio.to_thread(_run)
     except KeyError as error:
-        code = str(error.args[0] if error.args else error).strip("'\"")
-        status = 404 if code in {
-            "project_not_found",
-            "episode_not_found",
-            "target_project_not_found",
-            "target_episode_not_found",
-        } else 400
-        return web.json_response({"error": code}, status=status)
+        return _keyerror_response(error)
     except ValueError as error:
-        return web.json_response({"error": str(error)}, status=400)
+        msg = _common().public_validation_message(error)
+        return web.json_response({"error": "invalid_parameter", "message": msg}, status=400)
     return web.json_response(res, headers={"Cache-Control": "no-store"})
 
 
@@ -1033,10 +1249,13 @@ async def project_sync_dir(request: web.Request) -> web.Response:
     episode_id = str(payload.get("episode_id") or "").strip()
     if not project_id or not episode_id:
         return web.json_response({"error": "project_and_episode_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id") or _invalid_id(episode_id, "invalid_episode_id")
+    if resp:
+        return resp
     try:
         res = await asyncio.to_thread(_db().sync_episode_from_directory, project_id, episode_id)
-    except KeyError as err:
-        return web.json_response({"error": str(err)}, status=404)
+    except KeyError as error:
+        return _keyerror_response(error)
     return web.json_response(res)
 
 
@@ -1049,6 +1268,9 @@ async def project_reconcile(request: web.Request) -> web.Response:
     episode_id = str(payload.get("episode_id") or "").strip()
     if not project_id or not episode_id:
         return web.json_response({"error": "project_and_episode_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id") or _invalid_id(episode_id, "invalid_episode_id")
+    if resp:
+        return resp
     action = str(payload.get("action") or "reconcile").strip().lower()
     try:
         if action == "normalize":
@@ -1070,8 +1292,8 @@ async def project_reconcile(request: web.Request) -> web.Response:
                 copy_shared=bool(payload.get("copy_shared", False)),
                 archive_unmatched=bool(payload.get("archive_unmatched", True)),
             )
-    except KeyError as err:
-        return web.json_response({"error": str(err)}, status=404)
+    except KeyError as error:
+        return _keyerror_response(error)
     return web.json_response(res)
 
 
@@ -1081,9 +1303,18 @@ async def project_export(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid_json"}, status=400)
     project_id = str(payload.get("project_id") or "").strip()
     episode_id = str(payload.get("episode_id") or "").strip()
+    export_act = str(payload.get("act") or "").strip()
+    export_scene = str(payload.get("scene") or "").strip()
     fmt = str(payload.get("format") or "fcp7_xml").lower()
     if not project_id:
         return web.json_response({"error": "project_id_required"}, status=400)
+    resp = _invalid_id(project_id, "invalid_project_id")
+    if resp:
+        return resp
+    if episode_id:
+        resp = _invalid_id(episode_id, "invalid_episode_id")
+        if resp:
+            return resp
     try:
         fps = int(payload.get("fps") or 24)
     except (TypeError, ValueError):
@@ -1098,11 +1329,16 @@ async def project_export(request: web.Request) -> web.Response:
         elif fmt == "edl":
             result = await asyncio.to_thread(nle.export_cmx3600_edl, project_id, episode_id, fps)
         else:
-            result = await asyncio.to_thread(nle.export_fcp7_xmeml, project_id, episode_id, fps)
+            result = await asyncio.to_thread(
+                nle.export_fcp7_xmeml, project_id, episode_id, fps, export_act, export_scene
+            )
     except ValueError as error:
-        return web.json_response({"ok": False, "error": str(error)}, status=404)
+        msg = _common().public_validation_message(error, public="未找到可导出的项目内容。")
+        return web.json_response({"ok": False, "error": "export_failed", "message": msg}, status=404)
     except Exception as error:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": str(error)}, status=500)
+        return _common().internal_error_response(
+            error, code="export_failed", public="导出失败，请稍后重试。", status=500
+        )
     return web.json_response(result, status=200 if result.get("ok") else 400, headers={"Cache-Control": "no-store"})
 
 
@@ -1163,6 +1399,11 @@ async def inspirations_delete(request: web.Request) -> web.Response:
     if payload is None:
         return web.json_response({"error": "invalid_json"}, status=400)
     iid = str(payload.get("id") or "").strip()
+    if not iid:
+        return web.json_response({"error": "inspiration_id_required"}, status=400)
+    resp = _invalid_id(iid, "invalid_inspiration_id")
+    if resp:
+        return resp
     ok = await asyncio.to_thread(_db().delete_inspiration, iid)
     return web.json_response({"ok": ok}, status=200 if ok else 404)
 
@@ -1174,10 +1415,19 @@ async def inspirations_promote(request: web.Request) -> web.Response:
     iid = str(payload.get("id") or "").strip()
     pid = str(payload.get("project_id") or "").strip()
     title = str(payload.get("new_project_title") or "").strip()
+    if not iid:
+        return web.json_response({"error": "inspiration_id_required"}, status=400)
+    resp = _invalid_id(iid, "invalid_inspiration_id")
+    if resp:
+        return resp
+    if pid:
+        resp = _invalid_id(pid, "invalid_project_id")
+        if resp:
+            return resp
     try:
         res = await asyncio.to_thread(_db().promote_inspiration_to_project, iid, pid, title)
-    except KeyError as err:
-        return web.json_response({"error": str(err)}, status=404)
+    except KeyError as error:
+        return _keyerror_response(error)
     return web.json_response(res)
 
 
@@ -1198,74 +1448,6 @@ async def create_interpret(request: web.Request) -> web.Response:
         )
         parsed["inspiration"] = item
     return web.json_response({"ok": True, **parsed}, headers={"Cache-Control": "no-store"})
-
-
-def _ai():
-    try:
-        from . import ai_client  # type: ignore
-    except ImportError:
-        import ai_client  # type: ignore
-    return ai_client
-
-
-async def ai_settings_get(_request: web.Request) -> web.Response:
-    return web.json_response(_ai().public_settings(), headers={"Cache-Control": "no-store"})
-
-
-async def ai_settings_post(request: web.Request) -> web.Response:
-    payload = await _common().read_json_dict(request)
-    if payload is None:
-        return web.json_response({"error": "invalid_json"}, status=400)
-    try:
-        saved = await asyncio.to_thread(_ai().save_settings, payload)
-    except ValueError as error:
-        return web.json_response(
-            {
-                "error": "credential_rebind_required",
-                "code": "credential_rebind_required",
-                "message": str(error),
-            },
-            status=400,
-        )
-    return web.json_response({"ok": True, **saved}, headers={"Cache-Control": "no-store"})
-
-
-async def ai_test_post(_request: web.Request) -> web.Response:
-    res = await _ai().test_connection()
-    return web.json_response(res, headers={"Cache-Control": "no-store"})
-
-
-async def ai_chat_post(request: web.Request) -> web.Response:
-    payload = await _common().read_json_dict(request)
-    if payload is None:
-        return web.json_response({"error": "invalid_json"}, status=400)
-    prompt = str(payload.get("prompt") or "").strip()
-    attachments = payload.get("attachments") if isinstance(payload.get("attachments"), list) else []
-    history = payload.get("history") if isinstance(payload.get("history"), list) else []
-    project_id = str(payload.get("project_id") or "").strip()
-    if not prompt and not attachments:
-        return web.json_response({"error": "prompt_or_attachments_required"}, status=400)
-    res = await _ai().chat_complete(
-        prompt,
-        attachments=attachments,
-        history=history,
-        project_id=project_id,
-        model_override=str(payload.get("model") or "").strip(),
-        thinking=bool(payload.get("thinking")),
-    )
-    if payload.get("save", False):
-        combined_text = prompt
-        if res.get("ok") and res.get("reply"):
-            combined_text = f"{prompt}\n\n---\nAI 回复：\n{res['reply']}" if prompt else res["reply"]
-        insp = await asyncio.to_thread(
-            _db().create_inspiration,
-            combined_text,
-            attachments,
-            project_id,
-            str(payload.get("intent") or res.get("intent") or "").strip(),
-        )
-        res["inspiration"] = insp
-    return web.json_response(res, headers={"Cache-Control": "no-store"})
 
 
 async def static_asset(request: web.Request) -> web.Response:
@@ -1435,6 +1617,9 @@ async def asset_recipes_get(request: web.Request) -> web.Response:
     sa_id = (request.query.get("studio_asset_id") or "").strip()
     if not sa_id:
         return web.json_response({"error": "studio_asset_id_required"}, status=400)
+    resp = _invalid_id(sa_id, "invalid_studio_asset_id")
+    if resp:
+        return resp
     items = await asyncio.to_thread(_tools().list_asset_lora_recipes, sa_id)
     auto_items = await asyncio.to_thread(_tools().extract_character_recipes_from_asset, sa_id, save=False)
     saved_bms = {str(r.get("base_model") or "").strip().lower() for r in items}
@@ -1454,6 +1639,9 @@ async def asset_recipes_post(request: web.Request) -> web.Response:
         sa_id = str(payload.get("studio_asset_id") or "").strip()
         if not sa_id:
             return web.json_response({"error": "studio_asset_id_required"}, status=400)
+        resp = _invalid_id(sa_id, "invalid_studio_asset_id")
+        if resp:
+            return resp
         saved = await asyncio.to_thread(
             _tools().extract_character_recipes_from_asset,
             sa_id,
@@ -1509,10 +1697,6 @@ def register_routes() -> None:
     routes.post("/waxa/inspirations/delete")(inspirations_delete)
     routes.post("/waxa/inspirations/promote")(inspirations_promote)
     routes.post("/waxa/create/interpret")(create_interpret)
-    routes.get("/waxa/ai/settings")(ai_settings_get)
-    routes.post("/waxa/ai/settings")(ai_settings_post)
-    routes.post("/waxa/ai/test")(ai_test_post)
-    routes.post("/waxa/ai/chat")(ai_chat_post)
     routes.get(f"{ROUTE_PREFIX}/list")(projects_list)
     routes.get(f"{ROUTE_PREFIX}/choices")(project_choices)
     routes.get(f"{ROUTE_PREFIX}/episode_choices")(episode_choices)

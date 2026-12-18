@@ -44,7 +44,6 @@ waxa_security = _load("waxa_security", "waxa_security.py")
 studio_db = _load("studio_db", "studio_db.py")
 projects = _load("projects", "projects.py")
 standalone = _load("standalone", "standalone.py")
-ai_client = _load("ai_client", "ai_client.py")
 publish_targets = _load("publish_targets", "publish_targets.py")
 civitai_publish = _load("civitai_publish", "civitai_publish.py")
 
@@ -416,28 +415,7 @@ class SecurityTestCase(unittest.IsolatedAsyncioTestCase):
             ]
             self.assertEqual(leftovers, [])
 
-    async def test_ai_piclist_and_civitai_credentials_stay_bound_to_their_target(self) -> None:
-        # AI settings API helper.
-        first = ai_client.save_settings(
-            {
-                "provider": "custom",
-                "base_url": "https://api.example.com/v1",
-                "api_key": "sk-test-original-123456",
-                "model": "m",
-            }
-        )
-        self.assertTrue(first["has_key"])
-        with self.assertRaises(ValueError):
-            ai_client.save_settings({"base_url": "https://attacker.example/v1"})
-        # A path change on the same origin does not move the credential.
-        same_host = ai_client.save_settings({"base_url": "https://api.example.com/v2"})
-        self.assertTrue(same_host["has_key"])
-        changed = ai_client.save_settings(
-            {"base_url": "https://new.example.com/v1", "api_key": "sk-test-new-987654"}
-        )
-        self.assertTrue(changed["has_key"])
-        self.assertFalse(changed["credential_rebind_required"])
-
+    async def test_piclist_and_civitai_credentials_stay_bound_to_their_target(self) -> None:
         app = standalone.create_standalone_app()
         async with TestClient(TestServer(app)) as client:
             await self._login(client, app)

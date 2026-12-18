@@ -18,6 +18,14 @@ import threading
 import time
 from typing import Any
 
+
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:  # standalone top-level import
+        import waxa_common  # type: ignore
+    return waxa_common
+
 MV_TABLE = "waxa_asset_mv"
 META_TABLE = "waxa_meta"
 SEP = "\x1f"
@@ -556,7 +564,14 @@ def refresh_materialized(
                 index_con.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
-        _set_state(index_path, state="error", error=str(error), finished_at=time.time())
+        _common().log_exception("assets_mv", error)
+        _set_state(
+            index_path,
+            state="error",
+            error="index_failed",
+            message="索引构建失败，详情见本地日志。",
+            finished_at=time.time(),
+        )
         return False
     finally:
         if source_con is not None:

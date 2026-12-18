@@ -356,7 +356,7 @@ def _retarget_asset_path_in_db(old_path: str, new_path: str, asset_id: str = "")
             from .organize import _retarget_content
         except ImportError:
             from organize import _retarget_content  # type: ignore[no-redef]
-        retargeted = bool(_retarget_content(old_path, new_path))
+        retargeted, _retarget_error = _retarget_content(old_path, new_path)
     except Exception:  # noqa: BLE001
         retargeted = False
     if retargeted:

@@ -3,13 +3,39 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
+
+logger = logging.getLogger("waxa-tools")
+
+# Local Waxa Studio resource ids look like ``proj_c58b1ef4`` / ``ep_ed041ab9`` /
+# ``shot_xxxxxxxx``.  ComfyUI asset ids are UUIDs and are intentionally NOT matched here.
+_LOCAL_ID_RE = re.compile(r"^[a-z]+_[0-9a-f]{8}$")
+
+# Hard cap for a single uploaded media file.  The standalone app's framework
+# limit and the project asset upload handler both reuse this value so the
+# threshold lives in one place.  In embedded mode ComfyUI's own
+# ``--max-upload-size`` (default 100 MB) governs the pre-handler framework cap;
+# this handler still rejects anything above ``MAX_UPLOAD_BYTES`` with 413.
+UPLOAD_LIMIT_MB = 64
+MAX_UPLOAD_BYTES = UPLOAD_LIMIT_MB * 1024 * 1024
+
+
+def clean_id(value: Any) -> str:
+    """Strip a raw id value down to a plain string (empty when missing)."""
+    return str(value or "").strip()
+
+
+def is_local_id(value: Any) -> bool:
+    """Return True when ``value`` matches the local resource id format."""
+    return bool(_LOCAL_ID_RE.fullmatch(clean_id(value)))
 
 
 def assets_db_path() -> str:
@@ -178,3 +204,29 @@ async def read_json_dict(request: web.Request) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def log_exception(scope: str, error: BaseException) -> None:
+    """Record exception detail server-side; the detail must never be echoed to a LAN client."""
+    logger.exception("[waxa-tools] %s failed: %s", scope, error)
+
+
+def internal_error_response(
+    error: BaseException,
+    *,
+    code: str = "internal_error",
+    public: str = "内部错误，请稍后重试。",
+    status: int = 500,
+) -> web.Response:
+    """Log the real exception locally and return a sanitized 5xx response without internal detail."""
+    log_exception(code, error)
+    return web.json_response({"error": code, "message": public}, status=status)
+
+
+def public_validation_message(error: BaseException, *, public: str = "请求参数无效。") -> str:
+    """Keep our own curated ValueError/TypeError messages; collapse unknown exceptions to a generic message."""
+    if isinstance(error, (ValueError, TypeError, AttributeError)):
+        msg = str(error).strip()
+        if msg:
+            return msg
+    return public

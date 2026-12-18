@@ -250,7 +250,7 @@ class MoveSyncTests(unittest.TestCase):
         import sqlite3
 
         self._organize_patch = mock.patch(
-            "organize._retarget_content", return_value=True
+            "organize._retarget_content", return_value=(True, "")
         )
         self._organize_patch.start()
         self.addCleanup(self._organize_patch.stop)

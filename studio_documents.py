@@ -261,45 +261,52 @@ def import_storyboard_script(project_id: str, episode_id: str, raw_text: str) ->
     if not items:
         return {"ok": False, "error": "未能解析出任何分镜条目，请检查格式（支持 Markdown / CSV / JSON）。", "format": fmt}
 
+    now = _db()._now()
+    created: list[dict[str, Any]] = []
     with _db().connect() as conn:
+        if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+            raise KeyError("project_not_found")
+        if not conn.execute(
+            "SELECT 1 FROM episodes WHERE id = ? AND project_id = ?", (episode_id, project_id)
+        ).fetchone():
+            raise KeyError("episode_not_found")
         sa_rows = conn.execute(
             "SELECT id, name FROM studio_assets WHERE project_id = ? AND lifecycle != 'archived'",
             (project_id,),
         ).fetchall()
-    sa_by_id = {str(r["id"]): str(r["id"]) for r in sa_rows}
-    sa_by_name = {str(r["name"]).strip().lower(): str(r["id"]) for r in sa_rows if r["name"]}
+        sa_by_id = {str(r["id"]): str(r["id"]) for r in sa_rows}
+        sa_by_name = {str(r["name"]).strip().lower(): str(r["id"]) for r in sa_rows if r["name"]}
 
-    created: list[dict[str, Any]] = []
-    for item in items:
-        shot = _db().create_shot(
-            project_id,
-            episode_id,
-            {
-                "act": item["act"],
-                "scene": item["scene"],
-                "title": item["title"],
-                "shot_size": item["shot_size"],
-                "camera_move": item["camera_move"],
-                "seconds": item["seconds"],
-                "prompt": item["prompt"],
-                "dialogue_sfx": item["dialogue_sfx"],
-                "asset_id": "",
-            },
-        )
-        matched_refs: list[str] = []
-        for token in item.get("refs") or []:
-            rid = sa_by_id.get(token) or sa_by_name.get(token.lower())
-            if rid and rid not in matched_refs:
-                matched_refs.append(rid)
-        if matched_refs:
-            with _db().connect() as conn:
-                for order, rid in enumerate(matched_refs):
-                    conn.execute(
-                        "INSERT OR IGNORE INTO shot_asset_refs (shot_id, studio_asset_id, sort_order) VALUES (?, ?, ?)",
-                        (shot["id"], rid, order),
-                    )
-        shot["asset_refs"] = matched_refs
-        created.append(shot)
+        for item in items:
+            shot = _db()._insert_shot_in_tx(
+                conn,
+                project_id,
+                episode_id,
+                {
+                    "act": item["act"],
+                    "scene": item["scene"],
+                    "title": item["title"],
+                    "shot_size": item["shot_size"],
+                    "camera_move": item["camera_move"],
+                    "seconds": item["seconds"],
+                    "prompt": item["prompt"],
+                    "dialogue_sfx": item["dialogue_sfx"],
+                    "asset_id": "",
+                },
+                now,
+            )
+            matched_refs: list[str] = []
+            for token in item.get("refs") or []:
+                rid = sa_by_id.get(token) or sa_by_name.get(token.lower())
+                if rid and rid not in matched_refs:
+                    matched_refs.append(rid)
+            for order, rid in enumerate(matched_refs):
+                conn.execute(
+                    "INSERT OR IGNORE INTO shot_asset_refs (shot_id, studio_asset_id, sort_order) VALUES (?, ?, ?)",
+                    (shot["id"], rid, order),
+                )
+            shot["asset_refs"] = matched_refs
+            created.append(shot)
 
     return {"ok": True, "format": fmt, "created_count": len(created), "shots": created}
 
@@ -432,9 +439,9 @@ _DOC_KINDS = {"note", "chapter", "script", "outline"}
 _SLOT_KINDS = {"image", "video", "audio"}
 
 
-def create_document(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    now = _db()._now()
-    did = _db()._new_id("doc")
+def _insert_document_in_tx(
+    conn: Any, project_id: str, payload: dict[str, Any], did: str, now: str
+) -> dict[str, Any]:
     kind = str(payload.get("kind") or "note").strip().lower()
     if kind not in _DOC_KINDS:
         kind = "note"
@@ -448,17 +455,15 @@ def create_document(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         tags = [t.strip() for t in re.split(r"[,，]+", tags) if t.strip()]
     elif not isinstance(tags, list):
         tags = []
-
-    with _db().connect() as conn:
-        row = conn.execute("SELECT MAX(sort_order) AS m FROM studio_documents WHERE project_id = ?", (project_id,)).fetchone()
-        next_order = int(row["m"] if row and row["m"] is not None else 0) + 1
-        conn.execute(
-            "INSERT INTO studio_documents "
-            "(id, project_id, episode_id, kind, sort_order, title, content, tags_json, lifecycle, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
-            (did, project_id, episode_id, kind, next_order, title, content, json.dumps(tags, ensure_ascii=False), now, now),
-        )
-        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    row = conn.execute("SELECT MAX(sort_order) AS m FROM studio_documents WHERE project_id = ?", (project_id,)).fetchone()
+    next_order = int(row["m"] if row and row["m"] is not None else 0) + 1
+    conn.execute(
+        "INSERT INTO studio_documents "
+        "(id, project_id, episode_id, kind, sort_order, title, content, tags_json, lifecycle, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+        (did, project_id, episode_id, kind, next_order, title, content, json.dumps(tags, ensure_ascii=False), now, now),
+    )
+    conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
     return {
         "id": did,
         "episode_id": episode_id,
@@ -471,6 +476,14 @@ def create_document(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "created_at": now,
         "updated_at": now,
     }
+
+
+def create_document(project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    now = _db()._now()
+    did = _db()._new_id("doc")
+    with _db().connect() as conn:
+        result = _insert_document_in_tx(conn, project_id, payload, did, now)
+    return result
 
 
 def update_document(project_id: str, document_id: str, payload: dict[str, Any]) -> bool:
@@ -864,30 +877,36 @@ def promote_inspiration_to_project(
     new_project_title: str = "",
 ) -> dict[str, Any]:
     iid = str(inspiration_id or "").strip()
+    now = _db()._now()
+    doc: dict[str, Any] = {}
     with _db().connect() as conn:
         row = conn.execute("SELECT * FROM studio_inspirations WHERE id = ?", (iid,)).fetchone()
-    if not row:
-        raise KeyError("inspiration_not_found")
-    insp = _inspiration_row_to_dict(row)
-    pid = str(project_id or "").strip()
-    if not pid:
-        title = str(new_project_title or "").strip() or (insp["prompt"][:24] or "灵感新项目")
-        proj = _db().create_project({"title": title})
-        pid = proj["id"]
-    doc_title = (insp["prompt"].splitlines()[0][:36] if insp["prompt"] else "") or insp["intent_label"] or "灵感创作"
-    doc = create_document(
-        pid,
-        {
-            "title": doc_title,
-            "kind": "script" if insp["intent"] == "script" else "note",
-            "content": insp["prompt"],
-        },
-    )
-    now = _db()._now()
-    with _db().connect() as conn:
+        if not row:
+            raise KeyError("inspiration_not_found")
+        insp = _inspiration_row_to_dict(row)
+        pid = str(project_id or "").strip()
+        if pid:
+            if not conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone():
+                raise KeyError("project_not_found")
+        else:
+            title = str(new_project_title or "").strip() or (insp["prompt"][:24] or "灵感新项目")
+            proj = _db()._create_project_in_tx(conn, {"title": title}, now)
+            pid = proj["id"]
+        doc_title = (insp["prompt"].splitlines()[0][:36] if insp["prompt"] else "") or insp["intent_label"] or "灵感创作"
+        did = _db()._new_id("doc")
+        doc = _insert_document_in_tx(
+            conn,
+            pid,
+            {
+                "title": doc_title,
+                "kind": "script" if insp["intent"] == "script" else "note",
+                "content": insp["prompt"],
+            },
+            did,
+            now,
+        )
         conn.execute(
             "UPDATE studio_inspirations SET project_id = ?, status = 'promoted', updated_at = ? WHERE id = ?",
             (pid, now, iid),
         )
-        conn.commit()
     return {"ok": True, "project_id": pid, "document": doc}
