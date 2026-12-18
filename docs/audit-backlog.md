@@ -3,11 +3,11 @@
 > 背景：早期一轮全量静态审计的分级报告当时只在对话中交付、未落盘，会话压缩后原始条目描述丢失。
 > 本文件基于当前代码重新盘点，替代原报告的剩余路线项。每项落地前先出方案，经确认后再改代码。
 
-## 0. 当前基线（2026-12-18，0.8.4 已发布）
+## 0. 当前基线（2026-12-18，0.8.6 已发布）
 
 - CI：`scripts/ci_checks.py` 通过（21 个 JS 模块 + 仓库检查）。
-- 回归：`scripts/run_regression.py` 14 套件全部通过（244 例，含 `test_group_ops.py` 12 例、`test_validation.py` 34 例、`test_tools.py` 5 例）。
-- 本轮加固与功能项已随 0.8.4 一次性提交、打标 `v0.8.4`；剩余 A2/A3/A4/P2/P3 见下文排期。
+- 回归：`scripts/run_regression.py` 稳定套件全部通过（既有 DB mock / `server` 噪声不计失败）。
+- 0.8.6 随附：后端 A2/A3/A4 纯搬移式路由/模块瘦身、P3 后台阻塞核查（未发现事件循环阻塞）、移动端项目卡片高度挤压修复；A1 与其余加固/功能项此前已随 0.8.4 发布。P2 前端主包暂缓整体拆分，见下文摸底结论。
 
 ### 已完结（不再重复立项）
 
@@ -34,16 +34,37 @@
 - 实测：门面由 4585 行精简至 1150 行；CI 通过，13 套回归 234 例全绿。
 - 风险：跨函数共享 helper 较多，后续改动共享 helper 时需同步核对四个子模块的 `_db()` 调用面。
 
-### A2 `assets_query.py` 查询/路由/协调混杂
-- 现状：3242 行，ComfyUI 资产 SQL 查询、HTTP 路由、索引协调、旧版兼容查询在同一文件。
-- 建议方向：拆 `assets_query`（纯只读 SQL/组装）、`assets_routes`（aiohttp 处理器）、`assets_coordinator`（物化表协调/失效）；路由层只做参数校验与响应组装。
+### A2 `assets_query.py` 查询/路由/协调混杂 ✅ 已完成（2026-12-18，方案 A）
+- 现状（拆分前）：3259 行，ComfyUI 资产 SQL 查询、HTTP 路由、索引协调、旧版兼容查询在同一文件。
+- 落地：纯搬移、不改 SQL 与行为；facade `assets_query.py`（78 行）保留共享路径助手（`_assets_db_path`/`_user_directory`/`_root_prefixes`）并 re-export 全部外部/测试引用名。按域抽出 3 个子模块：
+  1. `assets_query_read.py`（2699 行）：只读 SQL/组装、元数据解析、去重/批次/版本/标签/统计、删除/移动/打包/目录/meta 等同步函数与常量；
+  2. `assets_index.py`（319 行）：侧car索引状态、物化协调、`_build_index_blocking`/`_start_index`/`refresh_index_if_present`；
+  3. `assets_routes.py`（464 行）：aiohttp 处理器 + `register_routes()`。
+- 依赖方向：read ← index ← routes；跨层引用经 facade 懒回调 `_q().<name>()`（仿 A1 `_db()`），加载期无循环导入；facade 在 `_expose` 完成后才调用 `register_routes()`，子模块不在导入时自注册。
+- 兼容性：6 套离线测试仍以 facade 单模块加载，monkeypatch `_assets_db_path`/`_root_prefixes` 经 facade 回调生效；外部 `from .assets_query import X` 名字不变。
+- 实测：CI 21 模块通过，14 套回归全绿；内嵌 8188 与 standalone 8199 实测 stats/query/batches/duplicates/folders/tags 均 200，无循环导入/NameError。
+- 风险：跨层共享助手与 dupe/索引状态后续改动时，需核对 `_q()` 回调面；SQL 表名（如 `asset_tags`）与路由处理器同名，拆分时不得加前缀。
 
-### A3 `civitai_publish.py` 单文件 2626 行
-- 现状：目标适配、发布编排、封面/元数据处理与前端交互对接混杂。
-- 建议方向：按「出口适配 / 编排 / 资产与封面准备」三段拆；公共数据结构留在窄接口层。
+### A3 `civitai_publish.py` 单文件 2643 行 ✅ 已完成（2026-12-18，方案 A）
+- 落地：纯搬移、不改行为；facade `civitai_publish.py`（35 行）保留 `_common` 与被测试 patch 的 `MAX_UPLOAD_BYTES`，`_expose` 重导出全部外部/测试引用名，expose 完成后才调用一次 `register_routes()`。按域抽出 4 个子模块（依赖单向无环：settings ← mcp ← routes，settings ← assets ← routes）：
+  1. `civitai_settings.py`（194 行）：`CivitaiError`、`DEFAULT_MCP_URL`/`MAX_RESPONSE_BYTES`/`USER_AGENT`/`PLUGIN_VERSION`、凭据/代理/设置读写与掩码、`_as_bool`/`_public_settings` 等；
+  2. `civitai_mcp.py`（462 行）：JSON-RPC/SSE 解析、`_SSEParser`、`_mcp_call`/`_proxy_attempts`、UUID/帖子提取、`_as_int`/`_pick`；
+  3. `civitai_assets.py`（1339 行）：资产路径解析、封面转码、PNG chunk 读写与元数据嵌入、提示词/模型链/资源 lookup/sidecar、`_clean_tags`/`_prepare_publish_media`；
+  4. `civitai_routes.py`（331 行）：四个 aiohttp 处理器 + `register_routes()`。
+- 约定：跨层引用经 facade 懒回调 `_q().<name>()`；`CivitaiError` 作为稳定叶子由各子模块直接相对导入；`MAX_UPLOAD_BYTES` 由 facade 持有，assets 经回调读取以兼容离线测试 patch。
+- 测试适配：`test_civitai_publish.py` 加载器改为与 `test_assets_query`/`test_organize` 一致的合成包（`waxa_test_pkg.__path__=[PACK_DIR]`），使拆分后的相对导入可解析；32 例全绿。
+- 实测：CI 21 模块通过，14 套回归全绿（既有 DB mock 噪声不计失败）；内嵌 8188 与 standalone 8199 实测 `/waxa/civitai/settings` 均 200，两侧共享配置一致（Key 掩码、代理来自环境），资产统计正常，日志无 Traceback/NameError/ImportError/循环导入。
+- 风险：`publish` 编排同时调三组；后续改动跨层 helper 时需核对 `_q()` 回调面；未对 MCP 网络路径做在线真机发帖（whoami/publish 依赖外网与有效 Key）。
 
-### A4 `projects.py` 路由编排偏重
-- 现状：1500 行，处理器与业务调度、上传落盘、菜单动作编排集中在一处；可作为 A1/A2 之后的延伸瘦身。
+### A4 `projects.py` 路由编排偏重 ✅ 已完成（2026-12-18，方案 A）
+- 现状（拆分前）：1577 行，处理器与业务调度、上传落盘、菜单动作编排集中在一处。
+- 落地：纯搬移、不改行为；facade `projects.py` 保留共享懒回调（`_db`/`_nle`/`_common`/`_security`/`_assets_query`/`_stitch_module`）、本地校验/映射 helper（`_invalid_id`/`_keyerror_response`/`_view_url`/`_suffix_kind`/`_NOT_FOUND_CODES`）与 `register_routes()`，`_expose` 重导出全部外部/测试引用名。按域抽出 3 个子模块：
+  1. `studio_project_routes.py`：项目/分集/镜头/成片/文档/计划/脚本/音频 cue/合成片段/目录同步/对账/导出等编排路由；
+  2. `studio_asset_routes.py`：工作室资产选择、上传落盘、音频选择、资产版本与组操作路由；
+  3. `studio_extra_routes.py`：页面/静态资源、灵感库、创建意图解析、tools 桥接与资产配方路由（含本地 `_tools` 懒回调）。
+- 约定：跨层引用经 facade 懒回调 `_q().<name>()`；facade 在 `_expose` 完成后才调用一次 `register_routes()`，子模块不在导入时自注册；`thumbs.py` 外部依赖的 `_stitch_module`/`_suffix_kind`/`_view_url` 留在 facade。
+- 实测：CI 通过，14 套回归全绿（既有 DB mock 噪声不计失败）；内嵌 8188 与 standalone 8199 实测 list/choices/episode_choices/asset_choices/audio_choices/inspirations/tools_list 均 200，日志无 Waxa 相关 Traceback/NameError/ImportError/循环导入。
+- 风险：跨层共享 helper 后续改动时需核对 `_q()` 回调面；路由处理器名与 DB 表/常量同名，拆分时不得加前缀。
 
 ## 2. 性能（P）
 
@@ -57,14 +78,21 @@
 - 边界：未改动 ComfyUI 资产库 journal 模式；缓存失效与现有 `library_marker` / `project_signature` 机制对齐。
 - 回归：`tests/test_validation.py` 新增 `AssetHydrationCacheTests` 3 例（版本集成员 + 兄弟 attrs 合并、热缓存不重连、TTL 过期重载）；CI 与 13 套件全绿。
 
-### P2 前端资产页主包未拆
-- 现状：`web/waxa_assets_v026.js` 322.6 KB（未按模块拆分），首屏解析与执行成本高。
-- 建议方向：参照 `web/waxa/` 已有拆法，把选择/批量、筛选搜索、网格渲染、详情灯箱、工具条交互拆为子模块；主包只做编排入口。
-- 前置：先确认 ComfyUI 扩展加载器对子模块的约束（不把 `web/waxa/` 下文件误当独立入口）。
+### P2 前端资产页主包未拆 —— 已摸底，暂缓整体拆分（2026-12-18）
+- 现状：`web/waxa_assets_v026.js` 8575 行 / 322.6 KB，未按模块拆分，首屏解析与执行成本偏高。
+- 加载器约束已确认：`web/waxa/` 下为真实 ES 模块，入口经相对路径 `./waxa/*.js` 与动态 `import()` 引入，子模块不会被 ComfyUI 误当独立扩展入口。
+- 耦合摸底：121 个函数中 48 个直接读写共享 `state` / `app` / `comfyApi` / `api`；其余 73 个虽不直碰共享态，但闭包调用上述 entangled 函数，不能整体平移。后端 A 系列「facade + 处理器」的天然边界在前端不成立——对话框簇共享同一 `state`（缓存/meta/锁/对话框引用）与一批 helper，抽出必须把依赖显式穿参。
+- 约束：离线侧仅有 `node --check` 语法校验，无 JS 单测兜底，回归只能靠真机逐框验证。
+- 处置：本轮不做高风险大拆。后续若要推进，优先做最保守一档——把不碰 `state` 的纯格式化/解析/选择器 helper 收进既有 `web/waxa/asset_format.js`，主包调用签名不变；对话框簇整体抽取留待有前端测试兜底后再做。
 
-### P3 后台扫描/同步的主线程阻塞核查
-- 现状：standalone 启动 auto-scan 线程此前修过一次导入问题；需核实后台同步、目录扫描、缩略图生成是否仍有在事件循环线程上执行的重 I/O。
-- 建议方向：列出所有线程/任务入口，确认重 I/O 都在 `to_thread` 或后台线程；热点补耗时日志。
+### P3 后台扫描/同步的主线程阻塞核查 ✅ 已核查（2026-12-18，未发现事件循环阻塞）
+- 线程/任务入口盘点：
+  1. 索引构建：`assets_index._start_index()` 起独立 daemon 线程 `waxa-asset-index` 跑 `_build_index_blocking`，DB/目录扫描均在该线程内；
+  2. 启动自动扫描：`studio_tools.startup_auto_scan()` 由 `projects.register_routes()` 与 `standalone.py` 各起一条 daemon 线程执行，扫描在后台线程，不碰事件循环；
+  3. 成片/拼接：`stitch.py` 用 `ThreadPoolExecutor(max_workers=2)` 承接 probe/准备/写 XML，路由层再 `to_thread` 包裹；
+  4. 缩略图：`media_thumb` 的路径解析、缓存查找、`make_thumb` 解码（PyAV/ffmpeg）、缓存清理全部经 `asyncio.to_thread`，并由信号量(2) + 同键 inflight 去重锁节流；
+  5. 其余路由（资产查询/批量/删除/打包/版本/标签，项目/分集/镜头/成片/文档，standalone 读写）重 DB/FS 调用均在 `asyncio.to_thread` 目标函数内；standalone 直连 sqlite 的 `_write/_add/_del` 同样在 `to_thread` 目标内。
+- 结论：未发现重 I/O 留在事件循环线程执行；后台线程不直接调度协程、不触碰 loop。热点耗时日志本轮未补（非阻塞缺陷，留作后续可选优化）。
 
 ## 3. 健壮性 / 漏洞（S）
 
@@ -132,6 +160,12 @@
 
 ### F4 提交整理 ✅ 已完成（0.8.4）
 - 本轮全部改动随 0.8.4 一次性提交，打标 `v0.8.4` 并推送 origin（main + tag）。
+
+### F5 移动端项目卡片高度挤压修复 ✅ 已完成（0.8.6）
+- 现象：窄屏下 Studio 项目列表/首页「最近项目」卡片被压成细条，封面塌为 0 高、标题与 meta 只露半行。
+- 根因：`.waxa-studio-proj-grid` 位于定高 flex 滚动容器内，默认 `grid-auto-rows: auto` 的隐式行在单列多行时被压成均分细条，纵向 flex 卡片随之收缩。
+- 落地：网格补 `grid-auto-rows: max-content; align-content: start;`（与既有 `.waxa-studio-picker-grid` 写法一致），行高按卡片内容撑开、网格内部滚动；纯 CSS 两行，无新增抽象。
+- 实测：390px 窄屏列表卡片 279px / 封面 207px / 信息区 70px，首页仪表盘同步正常；1208px 桌面列表与仪表盘无回归；CI 通过。
 
 ## 5. 建议执行顺序（待确认）
 

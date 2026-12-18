@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -24,11 +25,18 @@ COMFY_ROOT = PACK_DIR.parents[1]
 sys.path.insert(0, str(COMFY_ROOT))
 os.environ["WAXA_DISABLE_ROUTES"] = "1"
 
+# Synthetic package so the split submodule relative imports resolve without
+# installing the pack (same loader pattern as test_assets_query / test_organize).
+pkg = types.ModuleType("waxa_test_pkg")
+pkg.__path__ = [str(PACK_DIR)]
+sys.modules["waxa_test_pkg"] = pkg
+
 spec = importlib.util.spec_from_file_location(
-    "waxa_civitai_publish", PACK_DIR / "civitai_publish.py"
+    "waxa_test_pkg.civitai_publish", PACK_DIR / "civitai_publish.py"
 )
 assert spec and spec.loader
 civitai = importlib.util.module_from_spec(spec)
+sys.modules["waxa_test_pkg.civitai_publish"] = civitai
 spec.loader.exec_module(civitai)
 
 
