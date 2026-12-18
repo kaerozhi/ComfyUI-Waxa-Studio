@@ -101,28 +101,19 @@ def _assets_db_path() -> str:
     override = os.environ.get("WAXA_ASSETS_DB")
     if override:
         return os.path.abspath(override)
-    if os.environ.get("WAXA_USER_DIR"):
-        candidate = os.path.join(os.path.abspath(os.environ["WAXA_USER_DIR"]), "comfyui.db")
-        if os.path.exists(candidate):
-            return candidate
-    from app.database.db import get_db_path
+    candidate = os.path.join(_common().user_dir(), "comfyui.db")
+    if os.path.exists(candidate):
+        return candidate
+    try:
+        from app.database.db import get_db_path
 
-    return get_db_path()
+        return get_db_path()
+    except Exception:  # noqa: BLE001 - standalone, no ComfyUI asset database
+        return ""
 
 
 def _user_directory() -> str:
-    if os.environ.get("WAXA_USER_DIR"):
-        return os.path.abspath(os.environ["WAXA_USER_DIR"])
-    try:
-        import folder_paths
-
-        return folder_paths.get_user_directory()
-    except Exception:  # noqa: BLE001
-        try:
-            from . import waxa_common  # type: ignore
-        except ImportError:
-            import waxa_common  # type: ignore
-        return waxa_common.user_dir()
+    return _common().user_dir()
 
 
 def _index_path() -> str:
@@ -154,19 +145,10 @@ def _root_prefixes() -> dict[str, str]:
         value = os.path.abspath(value)
         return value if value.endswith(os.sep) else value + os.sep
 
-    if os.environ.get("WAXA_OUTPUT_DIR"):
-        return {
-            "output": norm(os.environ["WAXA_OUTPUT_DIR"]),
-            "input": norm(os.environ.get("WAXA_INPUT_DIR")),
-            "temp": "",
-        }
-
-    import folder_paths
-
     return {
-        "output": norm(folder_paths.get_output_directory()),
-        "input": norm(folder_paths.get_input_directory()),
-        "temp": norm(folder_paths.get_temp_directory()),
+        "output": norm(_common().output_dir()),
+        "input": norm(_common().input_dir()),
+        "temp": norm(_common().temp_dir()),
     }
 
 

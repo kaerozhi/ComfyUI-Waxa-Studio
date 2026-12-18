@@ -48,6 +48,21 @@ def _common():
     return waxa_common
 
 
+try:
+    from ._prefix import sanitize_save_prefix, unresolved_prefix_error
+except ImportError:  # noqa: F401 - standalone/top-level load fallback
+    from _prefix import sanitize_save_prefix, unresolved_prefix_error  # type: ignore
+
+
+def _prepared_prefix(raw_prefix: str) -> str:
+    """Sanitize the prefix and reject unresolved browser tokens with a clear message."""
+    prefix = sanitize_save_prefix(raw_prefix)
+    problem = unresolved_prefix_error(prefix)
+    if problem:
+        raise ValueError(problem)
+    return prefix
+
+
 def _project_options() -> list[str]:
     try:
         return _studio_db().list_node_project_choices()
@@ -250,7 +265,7 @@ class WaxaSaveImageToProject(io.ComfyNode):
         description: str = "",
         tags: str = "",
     ) -> io.NodeOutput:
-        prefix = (filename_prefix or "ComfyUI").strip()
+        prefix = _prepared_prefix(filename_prefix or "ComfyUI")
         output_dir = folder_paths.get_output_directory()
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             prefix, output_dir, images[0].shape[1], images[0].shape[0]
@@ -285,7 +300,6 @@ class WaxaSaveImageToProject(io.ComfyNode):
             else:
                 save_folder = full_output_folder
                 save_subfolder = subfolder
-                os.makedirs(save_folder, exist_ok=True)
                 fname_base = filename.replace("%batch_num%", str(batch_idx))
                 file_name = f"{fname_base}_{counter:05}_.png"
                 counter += 1
@@ -408,7 +422,7 @@ class WaxaSaveVideoToProject(io.ComfyNode):
 
         width, height = video.get_dimensions()
         output_dir = folder_paths.get_output_directory()
-        prefix = (filename_prefix or "video/ComfyUI").strip()
+        prefix = _prepared_prefix(filename_prefix or "video/ComfyUI")
         full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
             prefix, output_dir, width, height
         )
@@ -439,7 +453,6 @@ class WaxaSaveVideoToProject(io.ComfyNode):
         else:
             save_folder = full_output_folder
             save_subfolder = subfolder
-            os.makedirs(save_folder, exist_ok=True)
             file_name = f"{filename}_{counter:05}_.{ext}"
 
         saved_metadata = None
@@ -559,7 +572,7 @@ class WaxaSaveAudioToProject(io.ComfyNode):
             raise ValueError("WaxaSaveAudioToProject: input audio is None.")
 
         output_dir = folder_paths.get_output_directory()
-        prefix = (filename_prefix or "audio/ComfyUI").strip()
+        prefix = _prepared_prefix(filename_prefix or "audio/ComfyUI")
         fmt = str(format or "mp3").strip().lower()
         if fmt not in ("mp3", "flac", "opus"):
             fmt = "mp3"

@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sqlite3
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -133,6 +134,34 @@ def user_dir() -> str:
         path = os.path.abspath(os.path.join(os.path.expanduser("~"), "WaxaStudio", "user"))
         os.makedirs(path, exist_ok=True)
         return path
+
+
+def input_dir() -> str:
+    override = os.environ.get("WAXA_INPUT_DIR")
+    if override:
+        in_path = os.path.abspath(override)
+        os.makedirs(in_path, exist_ok=True)
+        return in_path
+    try:
+        import folder_paths
+
+        return os.path.abspath(folder_paths.get_input_directory())
+    except Exception:  # noqa: BLE001
+        in_path = os.path.abspath(os.path.join(os.path.expanduser("~"), "WaxaStudio", "input"))
+        os.makedirs(in_path, exist_ok=True)
+        return in_path
+
+
+def temp_dir() -> str:
+    override = os.environ.get("WAXA_TEMP_DIR")
+    if override:
+        return os.path.abspath(override)
+    try:
+        import folder_paths
+
+        return os.path.abspath(folder_paths.get_temp_directory())
+    except Exception:  # noqa: BLE001
+        return tempfile.gettempdir()
 
 
 def unique_output_path(subdir: str, prefix: str, ext: str) -> tuple[str, str]:

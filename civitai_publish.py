@@ -104,7 +104,7 @@ def _settings_dir() -> str:
     updates of this pack.
     """
 
-    base = os.path.abspath(os.environ["WAXA_USER_DIR"]) if os.environ.get("WAXA_USER_DIR") else folder_paths.get_user_directory()
+    base = _common().user_dir()
     return os.path.join(base, "default", "comfyui-waxa-tools")
 
 
@@ -814,17 +814,27 @@ def _resolve_asset_path(filename: str, subfolder: str, asset_type: str) -> str:
         if os.path.commonpath([base_dir, path]) != base_dir:
             raise CivitaiError("非法文件路径", code="bad_request", status=400)
     else:
-        base_dir = folder_paths.get_directory_by_type(asset_type)
-        if not base_dir:
-            raise CivitaiError(f"找不到 {asset_type} 目录。",
-                               code="bad_request", status=400)
+        if folder_paths is not None:
+            base_dir = folder_paths.get_directory_by_type(asset_type)
+            if not base_dir:
+                raise CivitaiError(f"找不到 {asset_type} 目录。",
+                                   code="bad_request", status=400)
 
-        relative = os.path.join(str(subfolder or ""), filename)
-        try:
-            path = folder_paths.get_annotated_filepath(relative, default_dir=base_dir)
-        except ValueError as error:
-            raise CivitaiError("非法文件路径。",
-                               code="bad_request", status=400) from error
+            relative = os.path.join(str(subfolder or ""), filename)
+            try:
+                path = folder_paths.get_annotated_filepath(relative, default_dir=base_dir)
+            except ValueError as error:
+                raise CivitaiError("非法文件路径。",
+                                   code="bad_request", status=400) from error
+        else:
+            base_dir = {
+                "output": _common().output_dir(),
+                "input": _common().input_dir(),
+                "temp": _common().temp_dir(),
+            }[asset_type]
+            path = os.path.abspath(
+                os.path.join(base_dir, str(subfolder or ""), filename)
+            )
     if not os.path.isfile(path):
         raise CivitaiError(f"找不到文件：{filename}",
                            code="not_found", status=404)

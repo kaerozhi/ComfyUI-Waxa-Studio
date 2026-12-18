@@ -37,6 +37,14 @@ _last_prune = 0.0
 _ROUTES_REGISTERED = False
 
 
+def _common():
+    try:
+        from . import waxa_common
+    except ImportError:  # standalone top-level import
+        import waxa_common  # type: ignore
+    return waxa_common
+
+
 # --------------------------------------------------------------------------- paths
 
 
@@ -44,12 +52,7 @@ def thumbs_dir() -> str:
     override = os.environ.get("WAXA_THUMB_DIR")
     if override:
         return os.path.abspath(override)
-    try:
-        import folder_paths
-
-        base = folder_paths.get_user_directory()
-    except Exception:  # noqa: BLE001 - not inside ComfyUI
-        base = os.path.expanduser("~")
+    base = _common().user_dir()
     return os.path.join(os.path.abspath(base), "waxa", "thumbs")
 
 

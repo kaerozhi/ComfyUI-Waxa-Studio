@@ -244,6 +244,28 @@ function getWidget(node, name) {
   return node.widgets?.find((w) => w.name === name) || null;
 }
 
+// Mirror the built-in Save Image node: browser tokens such as
+// %date:yyyy-MM-dd% and %Node.widget% are filled by the core frontend
+// (applyTextReplacements) when the prompt is serialized for the queue.
+// Without this hook the raw token reaches the backend unchanged.
+function installPrefixTokenHook(node) {
+  const widget = getWidget(node, "filename_prefix");
+  if (!widget || widget.__waxaTokenSerialize) return;
+  widget.__waxaTokenSerialize = true;
+  widget.serializeValue = () => {
+    try {
+      const replace = window.comfyAPI?.utils?.applyTextReplacements;
+      if (typeof replace === "function") {
+        const ctx = window.comfyAPI?.app?.app || app;
+        return replace(ctx, widget.value);
+      }
+    } catch (err) {
+      console.error("[WaxaSaveNodes] prefix token expansion failed:", err?.message);
+    }
+    return widget.value;
+  };
+}
+
 function safeSet(obj, key, val) {
   try {
     obj[key] = val;
@@ -1298,6 +1320,7 @@ app.registerExtension({
       const ret = origOnNodeCreated ? origOnNodeCreated.apply(this, arguments) : undefined;
       try {
         buildPanel(this);
+        installPrefixTokenHook(this);
       } catch (err) {
         console.error("[WaxaSaveNodes] onNodeCreated error:", err?.message, err?.stack);
       }
@@ -1308,6 +1331,7 @@ app.registerExtension({
     if (TARGET_NODES.has(node.comfyClass)) {
       try {
         buildPanel(node);
+        installPrefixTokenHook(node);
       } catch (err) {
         console.error("[WaxaSaveNodes] nodeCreated error:", err?.message, err?.stack);
       }

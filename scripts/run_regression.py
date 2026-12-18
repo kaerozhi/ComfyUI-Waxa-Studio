@@ -22,6 +22,8 @@ PATTERNS = (
     "test_organize.py",
     "test_group_ops.py",
     "test_tools.py",
+    "test_save_prefix.py",
+    "test_standalone_paths.py",
 )
 
 

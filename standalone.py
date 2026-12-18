@@ -15,6 +15,8 @@ import argparse
 import asyncio
 import importlib
 import os
+import re
+import subprocess
 from pathlib import Path
 
 from aiohttp import web
@@ -748,6 +750,92 @@ def startup_urls(host: str, port: int) -> dict[str, str]:
     return urls
 
 
+def _running_comfy_user_dir() -> Path | None:
+    """Read the ``--user-directory`` from a running ComfyUI process, if any."""
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                [
+                    "wmic", "process", "where", "name='python.exe'",
+                    "get", "CommandLine",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            lines = out.stdout.splitlines()
+        else:
+            lines = []
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    raw = Path("/proc", pid, "cmdline").read_bytes()
+                except OSError:
+                    continue
+                lines.append(raw.replace(b"\0", b" ").decode(errors="ignore"))
+        for line in lines:
+            if "--user-directory" not in line:
+                continue
+            if "main.py" not in line and "comfyui" not in line.lower():
+                continue
+            match = re.search(r"--user-directory\s+\"?([^\"]+?)(?:\s+--|\s*$)", line)
+            if match:
+                return Path(match.group(1).strip())
+    except Exception:  # noqa: BLE001 - detection is best-effort
+        return None
+    return None
+
+
+def _detect_user_dir(plugin_dir: Path) -> str | None:
+    """Locate the ComfyUI user directory holding the shared config and databases.
+
+    A directory matches when it carries any known marker: ``comfyui.db``,
+    ``waxa_studio_auth.json``, or ``default/comfyui-waxa-tools/waxa_studio.db``.
+    Candidates are the checkout's own ``user/default``, sibling checkout
+    directories, and the running ComfyUI process's ``--user-directory``.
+    """
+    comfy_root = plugin_dir.parents[1] if plugin_dir.parent.name == "custom_nodes" else None
+    candidates: list[Path] = []
+    if comfy_root is not None:
+        candidates.append(comfy_root / "user" / "default")
+        try:
+            for sibling in comfy_root.parent.iterdir():
+                if sibling.is_dir() and sibling != comfy_root:
+                    candidates.append(sibling)
+        except OSError:
+            pass
+    running = _running_comfy_user_dir()
+    if running is not None:
+        candidates.append(running)
+
+    def score(path: Path) -> int:
+        if not path.is_dir():
+            return -1
+        hits = 0
+        if (path / "comfyui.db").is_file():
+            hits += 1
+        if (path / "waxa_studio_auth.json").is_file():
+            hits += 1
+        if (path / "default" / "comfyui-waxa-tools" / "waxa_studio.db").is_file():
+            hits += 1
+        return hits
+
+    best: tuple[int, float, Path] | None = None
+    for cand in candidates:
+        hits = score(cand)
+        if hits <= 0:
+            continue
+        try:
+            mtime = cand.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        if best is None or hits > best[0] or (hits == best[0] and mtime > best[1]):
+            best = (hits, mtime, cand)
+    return str(best[2]) if best is not None else None
+
+
 def main() -> None:
     def _env_port() -> int:
         try:
@@ -783,14 +871,14 @@ def main() -> None:
             and candidate_output.is_dir()
         ):
             os.environ["WAXA_OUTPUT_DIR"] = str(candidate_output)
-        candidate_user = comfy_root / "user" / "default"
         if (
             not args.user_dir
             and not os.environ.get("WAXA_USER_DIR")
             and not os.environ.get("WAXA_STUDIO_DB")
-            and (candidate_user / "comfyui.db").is_file()
         ):
-            os.environ["WAXA_USER_DIR"] = str(candidate_user)
+            detected = _detect_user_dir(plugin_dir)
+            if detected:
+                os.environ["WAXA_USER_DIR"] = detected
 
     if args.output_dir:
         os.environ["WAXA_OUTPUT_DIR"] = os.path.abspath(args.output_dir)

@@ -72,15 +72,11 @@ _DEFAULT_CONFIG: dict[str, Any] = {
 
 
 def _user_dir() -> str:
-    import folder_paths
-
-    return folder_paths.get_user_directory()
+    return _common().user_dir()
 
 
 def _output_dir() -> str:
-    import folder_paths
-
-    return folder_paths.get_output_directory()
+    return _common().output_dir()
 
 
 def _config_path() -> str:

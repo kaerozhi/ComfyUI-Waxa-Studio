@@ -42,15 +42,8 @@ _ROUTES_REGISTERED = False
 
 
 def _settings_dir() -> str:
-    if os.environ.get("WAXA_USER_DIR"):
-        return os.path.join(
-            os.path.abspath(os.environ["WAXA_USER_DIR"]), "default", "comfyui-waxa-tools"
-        )
-    import folder_paths
-
-    return os.path.join(
-        folder_paths.get_user_directory(), "default", "comfyui-waxa-tools"
-    )
+    base = _common().user_dir()
+    return os.path.join(os.path.abspath(base), "default", "comfyui-waxa-tools")
 
 
 def _settings_path() -> str:

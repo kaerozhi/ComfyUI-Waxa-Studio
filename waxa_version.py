@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-VERSION = "0.8.4"
+VERSION = "0.8.5"
 
 
 def cache_query() -> str:

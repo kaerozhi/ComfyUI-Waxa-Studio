@@ -35,12 +35,7 @@ def db_path() -> str:
     override = os.environ.get("WAXA_STUDIO_DB")
     if override:
         return os.path.abspath(override)
-    try:
-        import folder_paths
-
-        base = folder_paths.get_user_directory()
-    except Exception:  # noqa: BLE001
-        base = os.path.expanduser("~")
+    base = _common().user_dir()
     return os.path.join(os.path.abspath(base), "default", "comfyui-waxa-tools", "waxa_studio.db")
 
 
