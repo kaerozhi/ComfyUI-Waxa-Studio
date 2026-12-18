@@ -1,65 +1,298 @@
 ---
 name: waxa-studio
-description: Operate Waxa Studio's post-generation media library, projects, character/scene/prop studio assets, storyboard timelines, script import, and directory reconciliation via HTTP+JSON alongside ComfyUI. Use when an agent needs to inspect, organize, generate into, or arrange shots/assets in Waxa Studio.
+description: 通过 HTTP+JSON 或 stdio MCP 对接 Waxa Studio 的素材库、项目、角色/场景/道具资产、分集与分镜时间轴、剧本导入、文档占位槽位、工具（工作流/LoRA）解析与目录对账。当 Agent 需要检索生成素材、查看项目生产缺口、导入剧本、把生成结果回写到分镜、或解析可用工作流与 LoRA 时使用。Operate Waxa Studio's asset library, projects, studio assets, episode/storyboard timeline, script import, document slots, tools/resolve and reconciliation over HTTP+JSON or stdio MCP.
 ---
 
-# Waxa Studio Agent Skill
+# Waxa Studio Agent 对接 Skill
 
-Waxa Studio is the **post-generation curation, project organization, storyboard arrangement, and publishing workspace** paired with ComfyUI. External agents handle ideation, scripting, and driving ComfyUI/media generation; Waxa Studio stores the relational project graph (`waxa_studio.db`) on top of ComfyUI's asset library (`comfyui.db` + `waxa_asset_flags.db`).
+Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编排与发布工作台**。外部 Agent 负责构思、编剧与驱动 ComfyUI / 外部媒体生成；Waxa Studio 在 ComfyUI 素材库（`comfyui.db` + `waxa_asset_flags.db`）之上，用 SQLite 项目库（`waxa_studio.db`）保存关系型项目图：项目 → 分集 → 幕/场景/分镜 → 资产版本、文档槽位、音频 cue、成片（Cuts）。
 
-## Base URL & Auth
+后端**不内置** AI 聊天或生成接口，也不维护独立模型配置。Agent 只有两条接入路径：
 
-- Standalone server (default): `http://127.0.0.1:8199`
-- Embedded inside ComfyUI: `http://127.0.0.1:8188`
-- Local loopback requests bypass LAN auth by default. For non-loopback/LAN calls, pass cookie/header from `/waxa/auth/status` & `/waxa/auth/login` (or `X-Waxa-Access-Code`).
+1. **运行中服务的 HTTP+JSON 接口**（嵌入 ComfyUI 或 standalone 服务）。
+2. **可选 stdio MCP 服务器** `mcp_server.py`，直接读写项目库，供支持 MCP 的 Agent 调用。
 
-## Core Agent Workflows
+## 1. 接入地址与鉴权
 
-### 1. Browse & Search Generated Assets (`/waxa/assets/*`)
-- `GET /waxa/assets/query?limit=100&offset=0&kind=all|image|video|audio&sort=file_time&order=desc&version_main=1&q=<query>`
-  - Supports multi-token AND (`tag1 tag2`, `tag1,tag2`, `tag1+tag2`), OR (`tag1 OR tag2`), and exclusion (`-tag`).
-- `GET /waxa/assets/meta?id=<asset_id>` — read prompt, workflow, resources, dimensions, rating, title, description, tags.
-- `POST /waxa/assets/tag` / `POST /waxa/assets/rate` — update title/description/tags/rating.
+### 1.1 基础地址
 
-### 2. Inspect Projects & Production Gaps (`/waxa/projects/*`)
-- `GET /waxa/projects/list` — list all projects (`id`, `title`, `episode_count`, `studio_asset_count`).
-- `GET /waxa/projects/get?id=<project_id>&episode_id=__auto__` — lazy-loaded project workspace (episodes, studio assets, documents, and shots for the selected episode).
-- `GET /waxa/projects/production_plan?id=<project_id>&episode_id=<episode_id>` — structured production plan for the agent: lists all studio assets, episode shots, missing media slots, and audio cues so you know exactly what needs to be generated next.
+- 嵌入 ComfyUI：`http://127.0.0.1:8188`
+- Standalone 服务：`http://127.0.0.1:8199`（端口可用环境变量 `WAXA_PORT` 覆盖；启动 `python standalone.py --port 8199 --output-dir <Output>`）
 
-### 3. Import Storyboard Scripts & Create Shots
-- `POST /waxa/projects/import_script`
-  - JSON: `{"project_id": "...", "episode_id": "...", "raw_text": "..."}`
-  - Accepts Markdown tables, pipe-delimited rows, or structured headings (`Act / Scene / Clip / Title / Prompt / Seconds / ShotSize / Refs`).
-- `POST /waxa/projects/shots` — create/update/reorder/archive/merge shots (`action`: `create`, `update`, `add_version`, `reorder`, `archive_batch`, `merge_versions`, `delete_batch`).
+所有接口路径前缀为 `/waxa`。媒体文件通过 `/waxa/media/file?id=<asset_id>` 与 `/waxa/media/thumb?id=<asset_id>&w=320` 读取。
 
-### 4. ComfyUI Node Integration
-When building ComfyUI workflows for a Waxa project:
-- **`WaxaLoadProjectAsset` / `WaxaLoadProjectAudio`**: binds project studio assets (characters, scenes, props, audio) into generation workflows so generated shots automatically record their `asset_refs`.
-- **`WaxaSaveImageToProject` / `WaxaSaveVideoToProject`**: saves outputs directly into `Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vN.ext` and attaches them to the episode storyboard.
+### 1.2 鉴权规则
 
-### 5. Directory Sync, Reconcile & Normalize
-If files were generated or moved manually under `Output/Projects/<Project>/<Episode>/`:
-- `POST /waxa/projects/reconcile` — JSON: `{"project_id": "...", "episode_id": "...", "dry_run": false, "import_matched": true, "migrate_shots": true, "archive_unmatched": false}`
-- `POST /waxa/projects/normalize` — JSON: `{"project_id": "...", "episode_id": "...", "dry_run": false}` — renames active shots to match the current timeline order (`ActXX_ScnXX_ClipXXX_<Title>_vN.ext`) and keeps `comfyui.db` / `waxa_studio.db` in sync.
+- **本机回环**（`127.0.0.1` / `localhost`）请求默认绕过局域网鉴权，可直接调用。
+- **非回环 / 局域网**调用需先完成安全码登录：
+  1. `GET /waxa/auth/status` → `{ "authenticated": bool, "local": bool, "session": {...}? }`；未认证时 `authenticated=false`。
+  2. `POST /waxa/auth/login`，JSON `{ "code": "<安全认证码>", "label": "<可选设备名>" }`，成功返回 `{ "ok": true, "session": {...}, "next": "..." }`，并在响应中写入 HttpOnly Cookie `waxa_session`。
+  3. 后续请求携带该 Cookie；浏览器来源的写操作还需带 `X-Waxa-CSRF` 头做来源校验。
+- 没有独立的“访问码请求头”：API 凭证就是登录后的会话 Cookie。回环调试时无需登录。
+- MCP stdio 路径直接打开本地 DB 文件，不经过 HTTP 鉴权。
 
-### 6. Audio Cues & Publishing
-- `POST /waxa/projects/audio_cues` — attach BGM / SFX / dialogue cues at `episode`, `act`, `scene`, or `shot` scope.
-- `POST /waxa/projects/episodes` — update episode cover crops (`3:4`, `16:9`, `4:3`, `9:16`), synopsis, tags, and finalized cut (`record_cut`).
+### 1.3 通用约定
 
-### 7. Tools Registry, Workflow Priority & LoRA Resolution (`/waxa/tools/*`)
-Before generating images, videos, or audio for a project/episode, always query Waxa Studio's Tools registry instead of hardcoding workflows or LoRAs:
-- `GET /waxa/tools/resolve?capability=<image_gen|image_edit|video_gen|video_edit|audio_gen>&project_id=<id>&episode_id=<id>&asset_ids=<sa_1,sa_2>`
-  - Resolves the effective workflow/remote API following **`episode > project > global > priority`** inheritance.
-  - Returns `selected_workflow` (with `file_path`, `file_format`, `base_model`, `slots`, or remote API `endpoint_url`/`api_model`), `priority_candidates` (ordered fallback list), `default_loras` (`accel`, `style`, `function`), and `character_recipes` strictly filtered to match `selected_workflow.base_model` (including `trigger_words` and weights).
-- `GET /waxa/tools/list?capability=...` — list all scanned workflows and remote APIs in priority order.
-- `GET /waxa/tools/loras?category=<action|art|characters|edit|nsfw|realistic|semi_realistic|turbo>&base_model=...` — inspect available categorized LoRAs.
-- **Auto-extracted Character LoRA Recipes**: `GET /waxa/tools/resolve` automatically extracts character LoRA recipes (`<base_model>/characters/<lora>.safetensors` + weights) from ComfyUI generation metadata on character reference sheets when no manual recipe is pinned.
+- 读接口多为 `GET`，参数走 query；写接口多为 `POST`，JSON body（少量删除为 `DELETE`）。
+- 错误返回 `{ "error": "<code>", "message": "..." }`；资源缺失为 404，入参非法为 400。
+- 本地资源 ID（项目/分集/分镜/资产/槽位/cue 等）是 `prefix_hex8` 形态；ComfyUI 素材 ID 是 UUID，二者不可混用。
+- 写接口普遍按 `action` 字段分发子动作；`dry_run=true` 只预览不落库。
 
-### 8. Continuous Long-Take Groups (`long_take_group_id`) & Video Splicing
-When a shot sequence exceeds single-clip duration limits (e.g. MiniMax H3 12–15s at high resolution), users link adjacent shots on the storyboard timeline with a shared `long_take_group_id` (and optional `splice_overlap_frames`, default `1`):
-- **API**: `POST /waxa/projects/shots` with `action: "link_long_take"` or `"unlink_long_take"`, `project_id`, `episode_id`, `left_shot_id`, `right_shot_id`.
-- **Mandatory Serial Generation Rule**: Shots sharing the same non-empty `long_take_group_id` MUST be generated **strictly sequentially in `timeline_order`** (never in parallel):
-  1. Generate shot 1 of the group normally.
-  2. Before generating shot $k$ ($k \ge 2$), extract the **tail frame** (1 frame for static/slow camera shots) or **tail clip** (`splice_overlap_frames` frames for fast motion / camera movement) from shot $k-1$'s `active` video (`shot.media.path` / `url`).
-  3. Feed that extracted frame/clip into shot $k$'s workflow as `first_frame` (image) or `ref_video_0` (motion tail reference), and write continuous action/lighting/camera prompts picking up from the exact end state of shot $k-1$.
-  4. When exporting or assembling the final cut, trim overlapping reference frames (`trim_in_sec`) so the splice is seamless.
+## 2. 素材检索与详情（`/waxa/assets/*`）
+
+### 2.1 检索素材
+
+`GET /waxa/assets/query`
+
+| 参数 | 说明 |
+| --- | --- |
+| `media_type` | `all`（默认）/ `image` / `video` / `audio` |
+| `q` | 全文检索（名称 / 标题 / 描述 / 标签） |
+| `tags` | 逗号分隔标签，与检索条件 AND |
+| `rating` | `all`（默认）/ `none` / `1`–`5` |
+| `version` | `all`（默认）/ `any` / `main`（主版本）/ 具体版本集名称 |
+| `sort` | `generated`（默认）/ `created` / `name` / `size` / `rating` |
+| `order` | `desc`（默认）/ `asc` |
+| `limit` | 1–200，默认 60 |
+| `offset` | 分页偏移，默认 0 |
+| `after` / `before` | 按生成日期区间过滤 |
+| `folder` / `folder_recursive` | 目录过滤；`folder_recursive=1` 递归子目录 |
+| `has_meta` | `1` 仅返回带元数据的素材 |
+| `search_field` | `tag` / `name`；缺省跨名称/标题/描述/标签 |
+
+`q` 检索语法：
+
+- **OR**：用 ` OR ` 分隔，如 `cat OR dog`。
+- **AND**：同一组内多个 token 用空格、逗号或 `+` 分隔，如 `red hood`。
+- **排除**：token 前缀 `-` 或 `!`，如 `-nsfw`。
+- **同 token 备选**：用 `|` 分隔，如 `cat|kitten`。
+
+### 2.2 素材详情与辅助查询
+
+- `GET /waxa/assets/meta?id=<asset_id>&light=1` — 读取提示词、工作流、引用资源、尺寸、评分、标题、描述、标签等；`light=1` 只返回轻量字段。
+  - 返回的 `prompt` / `negative_prompt` 取用户侧提示词：增强器拼接的系统/角色指令、画布上孤立未接线的系统面板不作为主提示词；闭合的 `think` 推理块会被剥离。纯反推/扩写工作流若静态图中未保存用户词，提示词可能为空。
+- `GET /waxa/assets/tags` — 全部标签及计数。
+- `GET /waxa/assets/durations?ids=<a,b>` — 视频/音频时长。
+- `GET /waxa/assets/versions?id=<asset_id>` — 同一素材的版本集。
+- `GET /waxa/assets/stats` / `GET /waxa/assets/folders` / `GET /waxa/assets/batches?min=2` / `GET /waxa/assets/duplicates`。
+- 写操作（嵌入模式可用；standalone 只读侧返回 `not_supported`）：`POST /waxa/assets/delete`、`/waxa/assets/move`、`/waxa/assets/batch`、`/waxa/assets/duplicates/merge`、`POST /waxa/assets/index`、`GET /waxa/assets/index/status`、`POST /waxa/assets/scan`。
+
+> 说明：当前素材库标签/评分/标题描述的回写走素材批量或项目资产接口，**不存在** `/waxa/assets/tag`、`/waxa/assets/rate` 这类独立端点。
+
+## 3. 项目、分集与生产缺口（`/waxa/projects/*`）
+
+### 3.1 列表与选项
+
+- `GET /waxa/projects/list?include_archived=0` → `{ "projects": [ { "id", "title", "name", "episode_count", "shot_count", "asset_count", ... } ] }`（同时带 `episodes`/`clips`/`resources` 兼容别名）。
+- `GET /waxa/projects/choices` — 节点下拉用项目选项。
+- `GET /waxa/projects/episode_choices?project_id=<pid>` — 分集选项。
+- `GET /waxa/projects/asset_choices?project_id=<pid>&episode_id=<eid>` — 项目资产（角色/场景/道具/风格参考等）选项。
+- `GET /waxa/projects/audio_choices?project_id=<pid>&episode_id=<eid>` — 音频资产选项。
+
+### 3.2 读取项目与生产计划
+
+- `GET /waxa/projects/get?id=<pid>&episode_id=<eid>&view=summary|brief|light&include_archived=0`
+  - 完整项目视图（分集、项目资产、文档、选中分集的分镜）；`episode_id` 可省略以懒加载；`view=summary/brief/light` 返回精简摘要。
+- `GET /waxa/projects/summary?id=<pid>` — 项目摘要。
+- `GET /waxa/projects/plan?project_id=<pid>|id=<pid>&episode_id=<eid>` — 单集生产计划：缺失的文档插图/媒体槽位、空分镜、引用资产的本地路径、音频 cue。
+  - `&scope=workspace` 返回**整个项目**的工作区计划（跨所有分集的缺口与资产路径）。
+
+> 旧版文档里的 `/waxa/projects/production_plan` 已更名为 `/waxa/projects/plan`。
+
+### 3.3 创建 / 更新 / 删除项目
+
+- `POST /waxa/projects/create` — JSON `{ "title" | "name", ... }`。
+- `POST /waxa/projects/update` — `{ "id", ... }`。
+- `DELETE /waxa/projects/delete?id=<pid>`。
+
+## 4. 剧本导入与分镜编排（`/waxa/projects/shots`、`/import_script`）
+
+### 4.1 导入剧本
+
+`POST /waxa/projects/import_script`
+
+```json
+{ "project_id": "...", "episode_id": "...", "text": "..." }
+```
+
+- 文本字段为 `text`（兼容旧名 `script`）。
+- 接受 Markdown 表格、竖线分隔行或结构化标题；列头可含 `Act / Scene / Clip / Title / Prompt / Seconds / ShotSize / Refs`。按解析结果批量创建空占位分镜。
+
+### 4.2 分镜写操作
+
+`POST /waxa/projects/shots`，body 公共字段 `project_id`、`episode_id`，`action` 取值：
+
+| action | 用途 |
+| --- | --- |
+| `create` | 新建分镜 |
+| `update` | 更新分镜元数据（标题、提示词、时长、景别、参考资产等） |
+| `add_version` | 给分镜追加一个生成版本 |
+| `reorder` | 调整时间轴顺序 |
+| `delete` / `delete_batch` | 删除单个 / 批量分镜 |
+| `archive_batch` | 批量归档 |
+| `merge_versions` | 合并版本 |
+| `split` | 拆分分镜 |
+| `dissolve_group` | 解散分镜组 |
+| `archive_group` | 整组归档 |
+| `replace_asset` | 替换分镜引用的资产 |
+| `link_long_take` / `unlink_long_take` | 绑定 / 解除长镜头组 |
+
+## 5. 文档与占位槽位（`/waxa/projects/documents`）
+
+`POST /waxa/projects/documents`，`action` 取值：
+
+- `create` — 新建灵感笔记 / 章节 / 剧本 / 大纲（`kind`: `note` / `chapter` / `script` / `outline`）。
+- `update` / `delete`。
+- `create_slot` — 在文档内插入插图 / 视频 / 音频占位槽位（`kind`: `image` / `video` / `audio`，可带 `prompt`、`ref_asset_ids`）。
+- `update_slot` / `delete_slot`。
+- `promote` — 把文档/槽位提升为项目资产。
+
+把外部生成的文件回写到槽位：先在素材库登记本地文件，再把 `asset_id` 绑定到槽位（HTTP 侧走资产登记 + 槽位更新；MCP 侧用 `fill_document_slot`，见第 10 节）。
+
+## 6. 工具注册表与工作流 / LoRA 解析（`/waxa/tools/*`）
+
+为项目/分集生成图、视频、音频前，**先查工具注册表**，不要硬编码工作流或 LoRA。
+
+### 6.1 解析有效工具
+
+`GET /waxa/tools/resolve?capability=<cap>&project_id=<pid>&episode_id=<eid>&asset_ids=<sa1,sa2>`
+
+- `capability`：`image_gen` / `image_edit` / `video_gen` / `video_edit` / `audio_gen`（接受常见别名如 `txt2img`、`img2img`、`i2v`、`t2v`，会归一化）。
+- 继承优先级：**分集 > 项目 > 全局 > 优先级最高的启用工作流**。
+- 返回结构：
+
+```json
+{
+  "ok": true,
+  "capability": "image_gen",
+  "selected_workflow": { "id", "file_path", "file_format", "base_model", "slots", "cover_path", ... },
+  "workflow_source": "episode|project|global|priority_default",
+  "priority_candidates": [ /* 排序后的候选工作流 / 远程 API */ ],
+  "default_loras": {
+    "accel": [], "accel_source": "...",
+    "style": [], "style_source": "...",
+    "function": [], "function_source": "..."
+  },
+  "character_recipes": [ /* 按 selected_workflow.base_model 过滤 */ ]
+}
+```
+
+- `character_recipes` 仅保留与所选工作流 `base_model` 匹配的角色 LoRA（含 `trigger_words` 与权重）；未手动钉选时，从角色参考图的 ComfyUI 生成元数据自动提取。
+- 远程 API 类型候选携带 `endpoint_url` / `api_model` 等字段。
+
+### 6.2 其他工具接口
+
+- `GET /waxa/tools/list?capability=<cap>` — 按优先级列出全部已扫描工作流与远程 API。
+- `GET /waxa/tools/loras?category=<...>&base_model=<...>` — 分类 LoRA。
+- `GET /waxa/tools/cover` / `/waxa/tools/lora_cover` — 封面图。
+- `GET/POST /waxa/tools/bindings` — 各作用域（全局/项目/分集）对能力的工作流与 LoRA 绑定。
+- `GET/POST /waxa/projects/asset_recipes?studio_asset_id=<sa>` — 角色 LoRA 配方；`POST` `action`：`save` / `delete` / `extract`（从参考图元数据提取并保存）。
+- 写操作：`POST /waxa/tools/settings`、`/waxa/tools/scan`、`/waxa/tools/save`、`/waxa/tools/reorder`、`/waxa/tools/delete`、`/waxa/tools/loras/scan`、`/waxa/tools/bindings`。
+
+## 7. ComfyUI 节点集成
+
+在 ComfyUI 工作流中为 Waxa 项目接入以下节点（分类 `Waxa Tools`）：
+
+**加载节点**
+
+- `WaxaLoadProjectAsset` — 绑定项目角色 / 场景 / 道具 / 风格参考，输出参考图与 `project_name`。
+- `WaxaLoadProjectAudio` — 绑定语音参考 / 台词 / BGM / 音效。
+- `WaxaLoadProjectVideo` — 绑定参考视频（输出参考帧、参考音轨与视频）。
+
+**保存节点**
+
+- `WaxaSaveImageToProject`
+- `WaxaSaveVideoToProject`
+- `WaxaSaveAudioToProject`
+
+保存节点把输出写入 ComfyUI 输出目录并登记进素材库，可选直接挂到项目时间轴。项目内保存路径形如：
+
+```
+Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vN.ext
+```
+
+保存节点的目标项目支持 `__auto__`（沿用当前项目/分集）；标题、描述、附加标签可随节点参数写入资产元数据。
+
+## 8. 音频 cue 与分集元数据
+
+### 8.1 音频 cue
+
+`POST /waxa/projects/audio_cues`，`action`：
+
+- `create` — `{ project_id, episode_id, scope_type: episode|act|scene|shot, scope_key, role: bgm|sfx|dialogue, title, asset_id }`。
+- `delete` — `{ project_id, cue_id }`。
+
+### 8.2 分集与成片
+
+- `POST /waxa/projects/episodes` — `action`：`create` / `update` / `update_publish` / `save_publication` / `delete_publication` / `delete`；可更新封面裁切比例、简介、标签与成片。
+- `POST /waxa/projects/cuts` — 成片管理：`create` / `scan` / `scan_preview` / `confirm_scan` / `delete` / `set_active_version`（`scan` 扫描分集目录内任意音视频并按 BGM / 台词 / 音效分类确认）。
+- `POST /waxa/projects/clips` — 向分集追加片段。
+
+## 9. 目录同步、对账与文件名规整
+
+若文件在 `Output/Projects/<Project>/<Episode>/` 下被手动生成或移动：
+
+- `POST /waxa/projects/sync_dir` — 扫描分集目录，把匹配片段同步进分集时间轴。
+- `POST /waxa/projects/reconcile` — 三向对账（目录 / 素材库 / 项目库）。
+  - body：`{ project_id | id, episode_id, action: "reconcile" | "normalize", dry_run, import_matched, migrate_shots, copy_shared, archive_unmatched }`。
+  - `action="reconcile"`（默认）：匹配导入、迁移分镜、归档未匹配项。
+  - `action="normalize"`：按当前时间轴顺序规整活跃分镜文件名；参数 `dry_run`、`rename_archived`。
+
+> 文件名规整不是独立端点，而是 `reconcile` 的 `normalize` 动作；旧版文档中的 `/waxa/projects/normalize` 路由已不存在。
+
+## 10. 长镜头组与串行生成
+
+当一组分镜超出单片时长上限（如高分辨率下 12–15 秒），相邻分镜用共享的 `long_take_group_id` 绑定为长镜头组（可选 `splice_overlap_frames`，默认 1）：
+
+- `POST /waxa/projects/shots`，`action` 为 `link_long_take` / `unlink_long_take`，带 `project_id`、`episode_id`、`left_shot_id`、`right_shot_id`。
+- **强制串行规则**：同一非空 `long_take_group_id` 内的分镜必须按 `timeline_order` **严格串行**生成，禁止并行：
+  1. 正常生成组内第 1 片。
+  2. 生成第 $k$ 片（$k \ge 2$）前，从第 $k-1$ 片的 `active` 视频（`shot.media.path` / `url`）抽取**尾帧**（静态/慢镜头取 1 帧）或**尾片段**（快动作/运镜取 `splice_overlap_frames` 帧）。
+  3. 把该帧/片段作为 `first_frame`（图）或 `ref_video_0`（运动尾参考）喂给第 $k$ 片；动作、光照、运镜提示词须承接第 $k-1$ 片的结束状态。
+  4. 导出/拼合成片时裁掉重叠参考帧（`trim_in_sec`），保证拼接无缝。
+
+## 11. 灵感库与创作意图
+
+- `GET /waxa/inspirations?limit=50` — 灵感列表。
+- `POST /waxa/inspirations` — `{ prompt, attachments: [...], project_id?, intent? }`。
+- `POST /waxa/inspirations/delete` — `{ id }`。
+- `POST /waxa/inspirations/promote` — `{ id, project_id?, new_project_title? }`，把灵感提升为新项目或并入已有项目。
+- `POST /waxa/create/interpret` — `{ prompt, attachments: [...], save: false, project_id?, intent? }`，解析创作意图；`save=true` 时同时落一条灵感记录。
+
+## 12. 可选 stdio MCP 服务器
+
+不经过 HTTP，直接以 JSON-RPC 2.0（协议 `2024-11-05`）经标准输入输出调用同一套项目数据：
+
+```bash
+python mcp_server.py --db <waxa_studio.db> [--output-dir <Output>]
+```
+
+`--db` 设置 `WAXA_STUDIO_DB`，`--output-dir` 设置 `WAXA_OUTPUT_DIR`。可用工具：
+
+| 工具 | 用途 |
+| --- | --- |
+| `list_projects` | 列出全部项目及分集/分镜/资产计数 |
+| `get_project_workspace_plan` | 项目级缺口总览：缺失文档槽位、空分镜、引用资产本地路径 |
+| `get_episode_plan` | 单集生产计划：缺失分镜、坐标、提示词、参考资产路径、音频 cue |
+| `upsert_document` | 新建/更新笔记、章节、剧本、大纲 |
+| `create_document_slot` | 在文档内创建图/视频/音频占位槽位 |
+| `fill_document_slot` | 登记本地生成文件并绑定到文档槽位 |
+| `import_storyboard_script` | 从 Markdown / CSV / JSON 剧本批量创建占位分镜 |
+| `fill_shot_from_file` | 登记本地文件并作为新版本挂到分镜坐标（幕/场景/片段，`clip_mode`: `update` / `insert`） |
+| `attach_audio_cue` | 把本地音频挂到分集/幕/场景/分镜（BGM / 音效 / 台词） |
+| `list_providers` | 列出已配置的生成后端（ComfyUI、本地导入、外部 API） |
+
+## 13. 其他后端能力（参考索引）
+
+- 视频处理：`POST /waxa/video/probe`、`/waxa/video/stitch`、`/waxa/video/project`；`GET /waxa/video/progress`。
+- 拼图：`POST /waxa/montage`。
+- 素材整理：`GET/POST /waxa/organize/config`；`POST /waxa/organize/preview`、`/waxa/organize/run`、`/waxa/organize/file`。
+- 发布：`GET/POST /waxa/publish/settings`、`GET/POST /waxa/settings/general`、`POST /waxa/publish/piclist/heartbeat`、`/waxa/publish/piclist/upload`、`GET /waxa/providers`。
+
+## 14. 推荐 Agent 工作顺序
+
+1. `GET /waxa/projects/list` 找目标项目；`GET /waxa/projects/plan?scope=workspace` 看全局缺口，或单集 `plan` 看本集缺口。
+2. 按能力 `GET /waxa/tools/resolve` 取所选工作流、默认 LoRA 与匹配角色配方；需要参考图/音视频时用 `asset_choices` / `audio_choices` 或素材检索定位。
+3. 生成前把角色/场景/道具通过加载节点（或 HTTP 绑定）记录为 `asset_refs`；长镜头组先串行排好顺序。
+4. 生成结果由保存节点入库，或经 MCP `fill_shot_from_file` / `fill_document_slot` 回写到对应分镜/槽位。
+5. 手动落盘的文件用 `sync_dir` / `reconcile` 对账，必要时 `normalize` 规整文件名。

@@ -4,7 +4,13 @@
 import { openAssetChoiceModal, openConfirmModal, openPromptModal } from "./studio_dialogs.js";
 import { mountWaxaSidebar } from "./waxa_shell_v080.js";
 import { installLiveSync } from "./waxa/live_sync.js";
-import { applyWaxaTheme, installWaxaThemeRuntime } from "./waxa/theme_runtime.js";
+import {
+    applyWaxaTheme,
+    installWaxaThemeRuntime,
+    getWaxaMobileLayout,
+    applyWaxaMobileLayout,
+    WAXA_MOBILE_LAYOUT_KEY,
+} from "./waxa/theme_runtime.js";
 import { PLUGIN_VERSION } from "./waxa/version.js";
 import {
     safeExternalHttpUrl,
@@ -1043,6 +1049,7 @@ function openCreateStudioAssetModal(proj, defaultParentId = "", defaultEpisodeId
     return _studioAssets().openCreateStudioAssetModal(proj, defaultParentId, defaultEpisodeId);
 }
 function openStudioAssetDetailModal(proj, item) { return _studioAssets().openStudioAssetDetailModal(proj, item); }
+function restoreStudioAssetDetailRoute() { return _studioAssets().restoreDetailRoute(); }
 function closeCornerMenu() { return _studioAssets().closeCornerMenu(); }
 function openCornerMenu(anchorBtn, items) { return _studioAssets().openCornerMenu(anchorBtn, items); }
 function paintEpisodesTab(host) { return _studioAssets().paintEpisodesTab(host); }
@@ -1153,6 +1160,7 @@ async function applyRoute() {
             state.selectedShotId = shots[0]?.id || null;
         }
         paint();
+        restoreStudioAssetDetailRoute();
     } catch (err) {
         if (token !== routeToken) return;
         flash(err.message, "error");
@@ -1488,6 +1496,28 @@ function paintSettingsPage(host) {
                 pageRow.append(btn);
             }
             card.append(pageRow);
+
+            const layoutRow = element("div", "waxa-create-bar");
+            layoutRow.append(element("span", "waxa-studio-genmeta-empty", "手机端资产视图："));
+            const curLayout = getWaxaMobileLayout();
+            for (const [lv, label] of [
+                ["compact", "紧凑（双列）"],
+                ["large", "大图（单列）"],
+            ]) {
+                const layoutBtn = element(
+                    `button`,
+                    `waxa-create-pill${curLayout === lv ? " is-accent" : ""}`,
+                    label,
+                );
+                layoutBtn.type = "button";
+                layoutBtn.addEventListener("click", () => {
+                    window.localStorage.setItem(WAXA_MOBILE_LAYOUT_KEY, lv);
+                    applyWaxaMobileLayout();
+                    void renderTabBody();
+                });
+                layoutRow.append(layoutBtn);
+            }
+            card.append(layoutRow);
             body.append(card);
         } else if (activeTab === "folders") {
             const card = element("div", "waxa-settings-card");

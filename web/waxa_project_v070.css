@@ -3163,6 +3163,12 @@ html, body {
     padding: 0;
     gap: 18px;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    /* 主页/分集页是内容自适应的纵向 flex 容器；独立列表视图遗留的
+       flex:1 1 0 + overflow-y:auto 会把网格压成 0 高，卡片溢出后被下方
+       资产网格覆盖。这里复位为按内容撑高、不外滚。 */
+    flex: 0 0 auto;
+    min-height: 0;
+    overflow: visible;
 }
 
 .waxa-studio-home-container .waxa-studio-asset-grid {

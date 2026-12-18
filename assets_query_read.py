@@ -1782,39 +1782,221 @@ _TEXT_CLASSES = {
     "PrimitiveString",
 }
 
+# Panel / note nodes hold role instructions or sticky comments, not the prompt.
+_NOTE_CLASSES = {"Text Multiline", "PrimitiveNode", "Note"}
 
+_SAMPLER_CLASSES = {
+    "KSampler",
+    "KSamplerAdvanced",
+    "SamplerCustom",
+    "SamplerCustomAdvanced",
+}
+
+# Closed reasoning traces some enhancers splice into the saved prompt.
+_THINK_RE = re.compile(r"<think>.*?</think>\s*", re.I | re.S)
+
+
+def _strip_reasoning(text: str | None) -> str | None:
+    if text is None:
+        return None
+    cleaned = _THINK_RE.sub("", text).strip()
+    return cleaned or None
+_USER_SLOTS = {
+    "prompt", "user", "input", "query", "idea", "words", "message",
+    "b", "content", "text",
+}
+
+
+def _role_parts(operands: list[tuple[str, str]]) -> list[str]:
+    """Keep user-role operands when any is present; otherwise keep all."""
+    user = [text for key, text in operands if key in _USER_SLOTS and text]
+    if user:
+        return user
+    return [text for _, text in operands if text]
+
+
+def _link_target(value: Any) -> str | None:
+    if isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[0], (str, int)):
+        return str(value[0])
+    return None
 
 
 def _link_node(graph: dict[str, Any], value: Any) -> dict[str, Any] | None:
-    """Resolve a ``["node_id", slot]`` link to the node it points at."""
-    if not isinstance(value, (list, tuple)) or not value:
-        return None
-    node = graph.get(str(value[0]))
+    target = _link_target(value)
+    node = graph.get(target) if target else None
     return node if isinstance(node, dict) else None
 
 
 
 
-def _resolve(graph: dict[str, Any], value: Any, depth: int = 0) -> Any:
-    """Follow a link until a literal value appears (seed/value/text nodes)."""
-    if depth > 8 or not isinstance(value, (list, tuple)) or not value:
+def _truthy(value: Any) -> bool | None:
+    if isinstance(value, bool):
         return value
-    node = graph.get(str(value[0]))
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+    return None
+
+
+def _is_switch(inputs: dict[str, Any]) -> bool:
+    return "switch" in inputs and ("on_true" in inputs or "on_false" in inputs)
+
+
+def _scalar(graph: dict[str, Any], value: Any, depth: int = 0) -> Any:
+    """Resolve a literal, following links through primitive-like nodes."""
+    if depth > 24:
+        return None
+    target = _link_target(value)
+    if target is None:
+        return value
+    node = graph.get(target)
     if not isinstance(node, dict):
-        return value
+        return None
     inputs = node.get("inputs") or {}
-    for key in ("value", "string", "text", "int", "float", "seed", "number", "prompt"):
+    if _is_switch(inputs):
+        enabled = _truthy(_scalar(graph, inputs.get("switch"), depth + 1))
+        chosen = inputs.get("on_true" if enabled else "on_false")
+        return _scalar(graph, chosen, depth + 1) if chosen is not None else None
+    for key in ("value", "int", "float", "string", "seed", "noise_seed",
+                "steps", "text", "source", "input", "number", "boolean"):
         if key in inputs:
-            found = _resolve(graph, inputs[key], depth + 1)
-            if not isinstance(found, (list, tuple)):
-                return found
-    widgets = node.get("widgets_values")
-    if isinstance(widgets, (list, tuple)) and widgets:
-        if not isinstance(widgets[0], (list, tuple, dict)):
-            return widgets[0]
+            return _scalar(graph, inputs[key], depth + 1)
+    if len(inputs) == 1:
+        return _scalar(graph, next(iter(inputs.values())), depth + 1)
+    return None
+
+
+def _resolve(graph: dict[str, Any], value: Any, depth: int = 0) -> Any:
+    """Follow a link to a scalar literal (seed/weight/width/...)."""
+    resolved = _scalar(graph, value, depth)
+    if resolved is not None:
+        return resolved
+    target = _link_target(value)
+    node = graph.get(target) if target else None
+    if isinstance(node, dict):
+        widgets = node.get("widgets_values")
+        if isinstance(widgets, (list, tuple)) and widgets:
+            if not isinstance(widgets[0], (list, tuple, dict)):
+                return widgets[0]
     return value
 
 
+def _collect_text(graph: dict[str, Any], value: Any,
+                  seen: set[str] | None = None, depth: int = 0) -> str:
+    """Follow conditioning / string links back to the stored prompt text.
+
+    Modern graphs route the encoder through primitives, switches, preview
+    nodes and JoinStringMulti helpers, so a single encoder widget lookup misses
+    most of the prompt.  Only nodes on the sampler chain are walked here;
+    orphan system-role panels left on the canvas never enter this path.
+    """
+    if depth > 40:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    seen = seen if seen is not None else set()
+    target = _link_target(value)
+    if target is None or target in seen:
+        return ""
+    seen.add(target)
+    try:
+        node = graph.get(target)
+        if not isinstance(node, dict):
+            return ""
+        inputs = node.get("inputs") or {}
+        cls = str(node.get("class_type") or "")
+
+        if _is_switch(inputs):
+            enabled = _truthy(_scalar(graph, inputs.get("switch")))
+            chosen = inputs.get("on_true" if enabled else "on_false")
+            return _collect_text(graph, chosen, seen, depth + 1) if chosen is not None else ""
+
+        string_keys = [k for k in inputs if re.fullmatch(r"string_\d+", k)]
+        if cls == "JoinStringMulti" or string_keys:
+            indices = sorted(
+                int(re.fullmatch(r"string_(\d+)", k).group(1)) for k in string_keys
+            )
+            parts = [
+                _collect_text(graph, inputs[f"string_{i}"], seen, depth + 1)
+                for i in indices
+            ]
+            delimiter = _scalar(graph, inputs.get("delimiter", ""))
+            delimiter = delimiter if isinstance(delimiter, str) else ""
+            return delimiter.join(piece for piece in parts if piece)
+
+        any_keys = sorted(k for k in inputs if re.fullmatch(r"any_\d+", k))
+        if any_keys:
+            parts = [_collect_text(graph, inputs[k], seen, depth + 1) for k in any_keys]
+            return " ".join(part for part in parts if part)
+
+        if cls in {"JoinStrings", "StringConcatenate", "MergeString", "CR Text Concatenate"}:
+            role_keys = {
+                "string_a": "a", "string_b": "b",
+                "string1": "1", "string2": "2",
+                "string_1": "1", "string_2": "2",
+                "input1": "1", "input2": "2",
+                "text1": "1", "text2": "2",
+                "text_a": "a", "text_b": "b",
+            }
+            operands = [
+                (role, _collect_text(graph, inputs[key], seen, depth + 1))
+                for key, role in role_keys.items() if key in inputs
+            ]
+            return " ".join(_role_parts(operands))
+
+        if cls.startswith("StringFormat") or "f_string" in inputs:
+            operands = []
+            for key, item in inputs.items():
+                if key in {"f_string", "format"}:
+                    continue
+                name = key[7:] if key.startswith("values.") else key
+                operands.append((name, _collect_text(graph, item, seen, depth + 1)))
+            if any(name in _USER_SLOTS for name, _ in operands):
+                return "\n".join(_role_parts(operands))
+            template = _collect_text(
+                graph, inputs.get("f_string", inputs.get("format", "")), seen, depth + 1
+            )
+            values: dict[str, str] = {name: text for name, text in operands}
+
+            def replace(match: re.Match[str]) -> str:
+                return values.get(match.group(1).strip(), match.group(0))
+
+            return re.sub(r"\{([^{}]+)\}", replace, template)
+
+        if cls == "PreviewAny" or ("source" in inputs and len(inputs) <= 2):
+            return _collect_text(graph, inputs["source"], seen, depth + 1)
+
+        if cls == "MOSSImageLayoutPrompt":
+            return _collect_text(graph, inputs.get("prompt"), seen, depth + 1)
+
+        if cls in {"Reroute", "SetNode", "GetNode"}:
+            for key in ("source", "input", "value"):
+                if key in inputs:
+                    return _collect_text(graph, inputs[key], seen, depth + 1)
+            if len(inputs) == 1:
+                return _collect_text(graph, next(iter(inputs.values())), seen, depth + 1)
+            return ""
+
+        pieces: list[str] = []
+        text_keys = (
+            "text", "text_g", "text_l", "prompt", "positive", "value", "string",
+            "t5xxl", "clip_l", "populated_text", "wildcard_text", "instruction",
+            "t5", "positive_prompt", "text_c", "text_0", "result", "text_positive",
+            "text_negative", "description",
+        )
+        for key in text_keys:
+            if key in inputs:
+                piece = _collect_text(graph, inputs[key], seen, depth + 1)
+                if piece and piece not in pieces:
+                    pieces.append(piece)
+        return "\n".join(piece for piece in pieces if piece)
+    finally:
+        seen.discard(target)
 
 
 def _node_text(graph: dict[str, Any], node: dict[str, Any] | None) -> str | None:
@@ -1822,10 +2004,47 @@ def _node_text(graph: dict[str, Any], node: dict[str, Any] | None) -> str | None
         return None
     inputs = node.get("inputs") or {}
     for key in ("text", "text_g", "text_l", "prompt", "positive", "value"):
-        value = _resolve(graph, inputs.get(key))
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if key in inputs:
+            text = _collect_text(graph, inputs[key])
+            if text:
+                return text
     return None
+
+
+def _is_sampler(node: dict[str, Any]) -> bool:
+    cls = str(node.get("class_type") or "")
+    if cls in _SAMPLER_CLASSES:
+        return True
+    return "ksampler" in cls.lower()
+
+
+def _closure_ids(graph: dict[str, Any], link: Any, seen: set[str], depth: int = 0) -> None:
+    """Collect every node id reachable backward from a conditioning link."""
+    if depth > 24:
+        return
+    target = _link_target(link)
+    if target is None or target in seen:
+        return
+    seen.add(target)
+    node = graph.get(target)
+    if not isinstance(node, dict):
+        return
+    for item in (node.get("inputs") or {}).values():
+        if isinstance(item, list):
+            _closure_ids(graph, item, seen, depth + 1)
+
+
+def _conditioning_text(graph: dict[str, Any], link: Any, negative: bool = False) -> str:
+    """Resolve a conditioning link, preferring the encoder's negative slot."""
+    node = _link_node(graph, link)
+    if negative and node is not None:
+        inputs = node.get("inputs") or {}
+        for key in ("negative_prompt", "negative", "text_l", "negative_text"):
+            if key in inputs:
+                text = _collect_text(graph, inputs[key])
+                if text:
+                    return text
+    return _collect_text(graph, link)
 
 
 
@@ -1880,14 +2099,36 @@ def _extract_comfy(graph: dict[str, Any], result: dict[str, Any]) -> None:
 
     # Prefer the sampler wiring: it tells positive from negative, and avoids
     # mistaking a refiner or an upscale prompt for the main one.
-    sampler = next(
-        (n for n in nodes if str(n.get("class_type", "")).startswith("KSampler")),
-        None,
-    )
+    sampler = next((n for n in nodes if _is_sampler(n)), None)
     if sampler:
         inputs = sampler.get("inputs") or {}
-        positive = _node_text(graph, _link_node(graph, inputs.get("positive")))
-        negative = _node_text(graph, _link_node(graph, inputs.get("negative")))
+        positive_link = inputs.get("positive")
+        negative_link = inputs.get("negative")
+        # SamplerCustomAdvanced hangs the conditioning off a CFGGuider instead of
+        # carrying positive/negative on the sampler node itself.
+        guider = _link_node(graph, inputs.get("guider"))
+        if guider is not None:
+            guider_inputs = guider.get("inputs") or {}
+            positive_link = positive_link if positive_link is not None else guider_inputs.get("positive")
+            negative_link = negative_link if negative_link is not None else guider_inputs.get("negative")
+            # BasicGuider hangs a single conditioning line instead of positive/negative.
+            if positive_link is None and guider_inputs.get("conditioning") is not None:
+                positive_link = guider_inputs.get("conditioning")
+        positive_target = _link_target(positive_link)
+        negative_target = _link_target(negative_link)
+        positive = _collect_text(graph, positive_link)
+        # A shared encoder wired to both positive and negative must not hand
+        # its positive words back as the negative prompt. An encoder that
+        # exposes a dedicated negative slot (e.g. prompt + negative_prompt)
+        # is not a shared one, even when both links land on the same node.
+        shared = False
+        if positive_target is not None and positive_target == negative_target:
+            neg_node = _link_node(graph, negative_link)
+            neg_inputs = neg_node.get("inputs") or {}
+            shared = not any(
+                key in neg_inputs for key in ("negative_prompt", "negative", "text_l", "negative_text")
+            )
+        negative = "" if shared else _conditioning_text(graph, negative_link, negative=True)
         if positive:
             result["prompt"] = positive
         if negative:
@@ -1917,13 +2158,27 @@ def _extract_comfy(graph: dict[str, Any], result: dict[str, Any]) -> None:
                 break
 
     if not result.get("prompt"):
-        texts = [
-            text
-            for node in nodes
-            if node.get("class_type") in _TEXT_CLASSES
-            for text in [_node_text(graph, node)]
-            if text
-        ]
+        # Fallback only trusts text on the sampler chain. System-role panels
+        # left orphaned on the canvas (enhancer leftovers) are not reachable
+        # from the conditioning and must not win the longest-text guess.
+        closure: set[str] | None = None
+        if sampler is not None:
+            closure = set()
+            sampler_inputs = sampler.get("inputs") or {}
+            _closure_ids(graph, sampler_inputs.get("positive"), closure)
+            _closure_ids(graph, sampler_inputs.get("negative"), closure)
+        texts = []
+        for node_id, node in graph.items():
+            if not isinstance(node, dict):
+                continue
+            cls = node.get("class_type")
+            if cls not in _TEXT_CLASSES or cls in _NOTE_CLASSES:
+                continue
+            if closure is not None and str(node_id) not in closure:
+                continue
+            text = _node_text(graph, node)
+            if text:
+                texts.append(text)
         if texts:
             result["prompt"] = max(texts, key=len)
 
@@ -2102,6 +2357,9 @@ def read_generation_meta(path: str) -> dict[str, Any]:
                 _extract_comfy(graph, meta)
             except Exception:  # noqa: BLE001 - malformed graph must not 500
                 pass
+
+    meta["prompt"] = _strip_reasoning(meta.get("prompt"))
+    meta["negative_prompt"] = _strip_reasoning(meta.get("negative_prompt"))
     return meta
 
 

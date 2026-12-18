@@ -122,6 +122,28 @@ export function createStudioAssets(ctx) {
         studioTypeLabel,
     } = ctx;
 
+    let detailModal = null;
+    let suppressNextPopstate = false;
+
+    function closeDetailModal(closeOpts) {
+        if (!detailModal) return;
+        detailModal.backdrop.remove();
+        const wasPushed = detailModal.pushed;
+        detailModal = null;
+        if (!closeOpts?.viaHistory && wasPushed) {
+            suppressNextPopstate = true;
+            history.back();
+        }
+    }
+
+    window.addEventListener("popstate", () => {
+        if (suppressNextPopstate) {
+            suppressNextPopstate = false;
+            return;
+        }
+        if (detailModal) closeDetailModal({ viaHistory: true });
+    });
+
 function openCreateStudioAssetModal(proj, defaultParentId = "", defaultEpisodeId = "") {
     const defaultCat = defaultParentId
         ? "prop"
@@ -162,12 +184,13 @@ function openCreateStudioAssetModal(proj, defaultParentId = "", defaultEpisodeId
     });
 }
 
-function openStudioAssetDetailModal(proj, item) {
+function openStudioAssetDetailModal(proj, item, opts = {}) {
+    closeDetailModal({ viaHistory: true });
     const backdrop = element("div", "waxa-studio-modal-back");
     const modal = element("div", "waxa-studio-modal");
     modal.style.maxWidth = "760px";
     modal.setAttribute("role", "dialog");
-    const close = () => backdrop.remove();
+    const close = () => closeDetailModal();
 
     const projectVersions = [...(item.versions || [])].reverse();
     const versions = [];
@@ -829,6 +852,23 @@ function openStudioAssetDetailModal(proj, item) {
     backdrop.append(modal);
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
     document.body.append(backdrop);
+
+    const restoring = !!opts.restored;
+    const url = new URL(window.location.href);
+    url.searchParams.set("asset", item.id);
+    if (restoring) {
+        history.replaceState({ waxaStudioAsset: item.id }, "", url.toString());
+    } else {
+        history.pushState({ waxaStudioAsset: item.id }, "", url.toString());
+    }
+    detailModal = { backdrop, pushed: !restoring, assetId: item.id };
+}
+
+function restoreDetailRoute() {
+    const assetId = new URLSearchParams(window.location.search).get("asset");
+    if (!assetId || !state.project) return;
+    const item = (state.project.assets || []).find((a) => a.id === assetId);
+    if (item) openStudioAssetDetailModal(state.project, item, { restored: true });
 }
 
 
@@ -1626,5 +1666,6 @@ function paintEpisodesTab(host) {
         closeCornerMenu,
         openCornerMenu,
         paintEpisodesTab,
+        restoreDetailRoute,
     };
 }

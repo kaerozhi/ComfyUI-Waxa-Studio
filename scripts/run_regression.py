@@ -24,6 +24,7 @@ PATTERNS = (
     "test_tools.py",
     "test_save_prefix.py",
     "test_standalone_paths.py",
+    "test_prompt_extract.py",
 )
 
 

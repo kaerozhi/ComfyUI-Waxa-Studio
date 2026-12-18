@@ -10,6 +10,7 @@ import {
     WAXA_ACCENT_PRESETS,
     getWaxaThemeMode,
     getWaxaAccentColor,
+    getWaxaMobileLayout,
     applyWaxaTheme,
     installWaxaThemeRuntime,
 } from "./waxa/theme_runtime.js";
@@ -85,7 +86,6 @@ const STRINGS = {
         viewTimeline: "时间线视图",
         viewTimelineHint: "时间线视图将在后续版本加入",
         resultsTitleHome: "回到默认视图（清空搜索与筛选）",
-        moreFilters: "排序和筛选",
         compactFilters: "筛选面板",
         resultsHint: "按评分、标签、元数据与工作流检索全库，可按时间 / 名称 / 评分排序",
         stats: "库内共 {image} 张图片 · {video} 个视频 · {audio} 个音频",
@@ -489,7 +489,6 @@ const STRINGS = {
         viewTimeline: "Timeline View",
         viewTimelineHint: "Timeline view will be added in a future release",
         resultsTitleHome: "Back to the default view (clears search and filters)",
-        moreFilters: "Sort & filter",
         compactFilters: "Filter panel",
         resultsHint:
             "Search the full library by rating, tags, metadata and workflow; sort by time, name or rating",
@@ -940,6 +939,32 @@ function gridIcon() {
         svg.append(rect);
     }
     return svg;
+}
+
+function actionIcon(pathD) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "18");
+    svg.setAttribute("height", "18");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", pathD);
+    svg.append(path);
+    return svg;
+}
+
+function filterIcon() {
+    return actionIcon("M3.5 5.5h17l-6.8 7.6v4.9l-3.4 2.4v-7.3L3.5 5.5z");
+}
+
+function folderIcon() {
+    return actionIcon("M3.5 6a2 2 0 0 1 2-2h3.6l2.1 3h7.3a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2V6z");
 }
 
 function stop(event) {
@@ -3950,15 +3975,43 @@ function releaseStageMedia(root) {
     }
 }
 
-function closeLightbox() {
+let suppressNextLbPopstate = false;
+
+function closeLightbox(closeOpts) {
     state.lightboxRefresh = null;
-    if (!state.lightbox) return;
-    document.removeEventListener("keydown", state.lightbox.onKey, true);
-    state.lightbox.overlay.removeEventListener("wheel", state.lightbox.onWheel);
-    releaseStageMedia(state.lightbox.overlay);
-    state.lightbox.overlay.remove();
+    const lb = state.lightbox;
+    if (!lb) return;
+    document.removeEventListener("keydown", lb.onKey, true);
+    lb.overlay.removeEventListener("wheel", lb.onWheel);
+    releaseStageMedia(lb.overlay);
+    lb.overlay.remove();
     state.lightbox = null;
+    // Balance the history entry we pushed when the lightbox opened. The popstate
+    // it triggers re-enters this cleanup with viaHistory, so we do not call back()
+    // again. A restored detail (boot ?asset=) has no pushed entry to balance.
+    if (!closeOpts?.viaHistory && lb.pushed) {
+        suppressNextLbPopstate = true;
+        history.back();
+    }
 }
+
+/** Keep the lightbox's asset id in the URL without adding a history entry. */
+function syncLightboxUrl(assetId) {
+    const url = new URL(window.location.href);
+    if (assetId) url.searchParams.set("asset", assetId);
+    else url.searchParams.delete("asset");
+    window.history.replaceState({}, "", url.toString());
+}
+
+// Back/forward: a popped history entry means leave the open lightbox and return
+// to the underlying asset list.
+window.addEventListener("popstate", () => {
+    if (suppressNextLbPopstate) {
+        suppressNextLbPopstate = false;
+        return;
+    }
+    if (state.lightbox) closeLightbox({ viaHistory: true });
+});
 
 function paramChips(meta) {
     const chips = [];
@@ -4147,7 +4200,7 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
     }
 }
 
-function openLightbox(current, index) {
+function openLightbox(current, index, opts = {}) {
     closeLightbox();
     const overlay = element("div", "waxa-assets-lightbox");
     const body = element("div", "waxa-assets-lightbox-body");
@@ -4532,6 +4585,8 @@ function openLightbox(current, index) {
         if (target < 0 || target >= current.items.length) return;
         position = target;
         paint(delta);
+        const stepped = current.items[position];
+        if (stepped) syncLightboxUrl(stepped.id);
     };
     prev.addEventListener("click", () => step(-1));
     next.addEventListener("click", () => step(1));
@@ -4758,7 +4813,20 @@ function openLightbox(current, index) {
     body.append(stage, info);
     overlay.append(prev, body, next, close);
     document.body.append(overlay);
-    state.lightbox = { overlay, onKey, onWheel };
+
+    const active = current.items[position];
+    let pushed = false;
+    if (active) {
+        if (opts.restored) {
+            syncLightboxUrl(active.id);
+        } else {
+            const url = new URL(window.location.href);
+            url.searchParams.set("asset", active.id);
+            history.pushState({ waxaLightbox: active.id }, "", url.toString());
+            pushed = true;
+        }
+    }
+    state.lightbox = { overlay, onKey, onWheel, pushed };
     paint();
 }
 
@@ -4999,12 +5067,15 @@ function layoutMasonry(current) {
     }
     const width = grid.clientWidth;
     if (!width) return;
-    const minColumn =
-        width <= MASONRY_PHONE_WIDTH ? MASONRY_MIN_COLUMN_PHONE : MASONRY_MIN_COLUMN;
-    const columns = Math.max(
+    const phone = width <= MASONRY_PHONE_WIDTH;
+    const minColumn = phone ? MASONRY_MIN_COLUMN_PHONE : MASONRY_MIN_COLUMN;
+    let columns = Math.max(
         1,
         Math.floor((width + MASONRY_GAP) / (minColumn + MASONRY_GAP)),
     );
+    // "大图" mobile preference: a single column on phones, widest tiles for
+    // landscape images; desktop keeps the auto-fill packing.
+    if (phone && getWaxaMobileLayout() === "large") columns = 1;
     const columnWidth = (width - MASONRY_GAP * (columns - 1)) / columns;
     for (const tile of tiles) {
         tile.style.width = `${columnWidth}px`;
@@ -5289,13 +5360,12 @@ async function openResults(options = {}) {
 
     const search = element("input", "waxa-assets-input");
     search.placeholder = T.searchPlaceholder;
+    search.setAttribute("enterkeyhint", "search");
     const searchGroup = element("div", "waxa-assets-searchgroup");
     const filterGroup = element("div", "waxa-assets-filtergroup");
     // One box, one query: it looks at filenames, tags, titles and descriptions
     // at once. A field selector cost a whole control's width and still made the
     // guess "which kind of thing was that word?" the user's job.
-    const searchButton = element("button", "waxa-assets-button primary", T.search);
-    searchButton.type = "button";
     const sortSelect = buildSelect(
         SORT_CHOICES,
         "generated:desc",
@@ -5414,11 +5484,14 @@ async function openResults(options = {}) {
     popover.append(popoverActions);
 
     const toolbarDivider = element("span", "waxa-assets-divider");
-    const folderButton = element("button", "waxa-assets-chip", T.folderToggle);
+    const folderButton = element("button", "waxa-assets-chip");
     folderButton.type = "button";
+    folderButton.setAttribute("aria-label", T.folderToggle);
+    const folderLabel = element("span", "waxa-assets-chip-label", T.folderToggle);
+    folderButton.append(folderIcon(), folderLabel);
 
     filterWrap.append(filterButton, popover);
-    searchGroup.append(search, searchButton);
+    searchGroup.append(search);
     filterGroup.append(
         sortSelect,
         ratingSelect,
@@ -5436,9 +5509,13 @@ async function openResults(options = {}) {
     // into that one panel, one labelled row each; organize and folders
     // stay on the toolbar because they are actions, not filters.
     const compactWrap = element("div", "waxa-assets-compactwrap");
-    const compactButton = element("button", "waxa-assets-chip", T.moreFilters);
+    const compactButton = element("button", "waxa-assets-chip");
     compactButton.type = "button";
+    compactButton.setAttribute("aria-label", T.compactFilters);
     compactButton.setAttribute("aria-expanded", "false");
+    const compactBadge = element("span", "waxa-assets-chip-badge");
+    compactBadge.hidden = true;
+    compactButton.append(filterIcon(), compactBadge);
     const compactPanel = element("div", "waxa-assets-compactpanel");
     compactPanel.hidden = true;
     compactWrap.append(compactButton, compactPanel);
@@ -5515,8 +5592,6 @@ async function openResults(options = {}) {
         setCompactToolbar(toolbar.clientWidth < TOOLBAR_WIDE_MIN);
     });
     resizeObserver.observe(toolbar);
-
-    searchButton.addEventListener("click", () => runFilters());
 
     const status = element("div", "waxa-assets-status");
     const scroll = element("div", "waxa-assets-scroll");
@@ -5953,10 +6028,9 @@ async function openResults(options = {}) {
             : T.filterButton;
         filterButton.classList.toggle("is-active", count > 0);
         // The chip is hidden while the toolbar is compact, so the panel button
-        // carries the same count; otherwise active filters become invisible.
-        compactButton.textContent = count
-            ? `${T.moreFilters} · ${count}`
-            : T.moreFilters;
+        // carries the same count in a badge; otherwise active filters become invisible.
+        compactBadge.hidden = count === 0;
+        compactBadge.textContent = String(count);
         compactButton.classList.toggle("has-filters", count > 0);
     };
 
@@ -6544,12 +6618,11 @@ async function openResults(options = {}) {
     updateFilterBadge();
     const targetAssetId = new URLSearchParams(window.location.search).get("asset");
     if (targetAssetId) {
-        const cleanUrl = new URL(window.location.href);
-        cleanUrl.searchParams.delete("asset");
-        window.history.replaceState({}, "", cleanUrl.toString());
+        // Keep the ?asset= param in the URL so a refresh reopens the same detail;
+        // this opening is a restore, so it does not push an extra history entry.
         void current.fetchPage(1).then(() => {
             const idx = current.items.findIndex((it) => it.id === targetAssetId);
-            if (idx >= 0) openLightbox(current, idx);
+            if (idx >= 0) openLightbox(current, idx, { restored: true });
         });
     } else {
         // Resume where the last session stopped; the page number is clamped by the

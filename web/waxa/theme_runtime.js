@@ -2,6 +2,7 @@
 
 export const WAXA_THEME_MODE_KEY = "waxa_theme_mode";
 export const WAXA_ACCENT_COLOR_KEY = "waxa_accent_color";
+export const WAXA_MOBILE_LAYOUT_KEY = "waxa.mobile.asset_layout";
 export const WAXA_ACCENT_PRESETS = [
     ["#007aff", "Apple 蓝"],
     ["#f34718", "榴花红"],
@@ -20,6 +21,16 @@ export function getWaxaThemeMode() {
         // Storage can be unavailable in private modes; use the default.
     }
     return "dark";
+}
+
+/** Mobile asset-grid preference: "compact" (default two-column) or "large" (single column). */
+export function getWaxaMobileLayout() {
+    try {
+        const value = window.localStorage.getItem(WAXA_MOBILE_LAYOUT_KEY);
+        return value === "large" ? "large" : "compact";
+    } catch {
+        return "compact";
+    }
 }
 
 export function getWaxaAccentColor() {
@@ -62,9 +73,18 @@ function hexToRgb(hex) {
     return `${parseInt(match[1], 16)}, ${parseInt(match[2], 16)}, ${parseInt(match[3], 16)}`;
 }
 
+/** Apply the saved mobile asset-grid layout class to the document root. */
+export function applyWaxaMobileLayout() {
+    document.documentElement.setAttribute(
+        "data-waxa-mobile-layout",
+        getWaxaMobileLayout(),
+    );
+}
+
 /** Apply the saved theme now and follow OS changes while mode is "system". */
 export function installWaxaThemeRuntime() {
     applyWaxaTheme();
+    applyWaxaMobileLayout();
     try {
         window
             .matchMedia?.("(prefers-color-scheme: dark)")
