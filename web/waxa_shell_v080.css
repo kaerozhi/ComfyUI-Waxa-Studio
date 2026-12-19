@@ -761,6 +761,12 @@ body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
     body.waxa-has-rail {
         padding-left: 0 !important;
         padding-top: var(--waxa-mobile-bar-h) !important;
+        transition: padding-top 0.22s ease;
+    }
+    /* Hidden top rail frees its reserved band: keep the body padding in sync
+       with the slide so the page title doesn't hang below a blank strip. */
+    body.waxa-has-rail.waxa-rail-hidden {
+        padding-top: 0 !important;
     }
     body.waxa-has-rail .waxa-assets-backdrop.waxa-assets-standalone {
         left: 0 !important;

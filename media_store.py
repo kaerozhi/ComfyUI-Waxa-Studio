@@ -23,6 +23,29 @@ VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
 AUDIO_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"}
 ALL_MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS
 
+_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".m4v": "video/x-m4v",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+}
+
 # Standalone mode has no persistent asset index.  Keep one short-lived directory
 # snapshot per media root so pagination, stats and filters do not walk the disk
 # over and over.  ``force=True`` is used by the explicit Scan button.
@@ -68,14 +91,24 @@ def local_asset_id_for_path(path: str) -> str:
 
 
 def register_local_file(path: str) -> dict[str, Any]:
-    """Register any local media file in-place into Waxa Studio's ``asset_paths`` table."""
+    """Register any local media file in-place into Waxa Studio's ``asset_paths`` table.
+
+    When ComfyUI core is available the file is also ingested into the shared asset
+    DB so it appears in the global library; otherwise the deterministic local id
+    stays the primary fallback.
+    """
     abs_path = os.path.abspath(path)
     if not os.path.isfile(abs_path):
         raise FileNotFoundError(abs_path)
-    aid = local_asset_id_for_path(abs_path)
-    _db()._record_asset_paths({aid: abs_path})
+    local_id = local_asset_id_for_path(abs_path)
+    mime = _MIME_BY_EXT.get(os.path.splitext(abs_path)[1].lower(), "application/octet-stream")
+    _db()._record_asset_paths({local_id: abs_path})
+    comfy_id = _common().register_output_file_id(abs_path, mime)
+    primary = comfy_id or local_id
+    if comfy_id:
+        _db()._record_asset_paths({comfy_id: abs_path})
     return {
-        "id": aid,
+        "id": primary,
         "name": os.path.basename(abs_path),
         "path": abs_path,
         "kind": classify_media_kind(abs_path),

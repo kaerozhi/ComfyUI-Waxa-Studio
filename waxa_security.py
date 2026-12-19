@@ -107,7 +107,7 @@ _PAGE_TEMPLATE = """<!doctype html>
 <meta name="referrer" content="no-referrer">
 <meta name="waxa-version" content="__WAXA_VERSION__">
 <title>Waxa Studio · 访问安全</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b7cf6'/%3E%3Cpath d='M16 6l8 3v7c0 5-3.3 8.2-8 10-4.7-1.8-8-5-8-10V9z' fill='none' stroke='white' stroke-width='2'/%3E%3Cpath d='M12.5 16l2.4 2.4 4.8-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="icon" href="/waxa/static/waxa-nav-home-fill.svg">
 <link rel="stylesheet" href="/waxa/static/waxa_auth_v081.css?v=__WAXA_VERSION__">
 </head>
 <body data-waxa-auth-page="__PAGE__">

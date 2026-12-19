@@ -918,29 +918,6 @@ function element(tag, className, text) {
     return node;
 }
 
-function gridIcon() {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
-    svg.setAttribute("width", "16");
-    svg.setAttribute("height", "16");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.4");
-    svg.setAttribute("stroke-linejoin", "round");
-    for (const [x, y] of [[1.5, 1.5], [9, 1.5], [1.5, 9], [9, 9]]) {
-        const rect = document.createElementNS(ns, "rect");
-        rect.setAttribute("x", String(x));
-        rect.setAttribute("y", String(y));
-        rect.setAttribute("width", "5.5");
-        rect.setAttribute("height", "5.5");
-        rect.setAttribute("rx", "1.2");
-        svg.append(rect);
-    }
-    return svg;
-}
-
 function actionIcon(pathD) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
@@ -8381,16 +8358,7 @@ function standaloneRequested() {
 /** Give the standalone tab its own title, tab icon and address. */
 function applyStandaloneShell() {
     document.title = T.resultsTitle;
-    const href =
-        "data:image/svg+xml," +
-        encodeURIComponent(
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" ' +
-                'stroke="#008e59" stroke-width="1.6" stroke-linejoin="round">' +
-                '<rect x="1.5" y="1.5" width="5.4" height="5.4" rx="1.2"/>' +
-                '<rect x="9.1" y="1.5" width="5.4" height="5.4" rx="1.2"/>' +
-                '<rect x="1.5" y="9.1" width="5.4" height="5.4" rx="1.2"/>' +
-                '<rect x="9.1" y="9.1" width="5.4" height="5.4" rx="1.2"/></svg>',
-        );
+    const href = "/waxa/static/waxa-nav-home-fill.svg";
     let icon = document.querySelector('link[data-waxa-standalone-icon="1"]');
     if (!icon) {
         icon = document.createElement("link");
@@ -8448,7 +8416,6 @@ function ensureTopbarButton() {
     button.title = T.topbarHint;
     button.setAttribute("aria-label", T.topbarHint);
     const icon = element("span", "waxa-assets-launch-icon");
-    icon.append(gridIcon());
     button.append(icon, element("span", "waxa-assets-launch-label", T.topbar));
     button.addEventListener("click", (event) => {
         stop(event);

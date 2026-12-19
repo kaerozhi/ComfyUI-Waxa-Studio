@@ -25,7 +25,7 @@ except ImportError:  # executed as a script
     try:
         from waxa_version import VERSION as PLUGIN_VERSION  # type: ignore
     except ImportError:
-        PLUGIN_VERSION = "0.8.7"
+        PLUGIN_VERSION = "0.8.8"
 
 
 def _db():

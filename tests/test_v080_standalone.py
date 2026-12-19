@@ -96,6 +96,42 @@ class V080StandaloneAndMcpTests(unittest.TestCase):
         providers = media_store.list_providers()
         self.assertTrue(any(p["id"] == "comfyui" for p in providers))
 
+    def test_register_local_file_prefers_comfy_asset_id(self) -> None:
+        img = os.path.join(self.out_dir, "registered_art.png")
+        with open(img, "wb") as fp:
+            fp.write(b"png")
+
+        original = waxa_common.register_output_file_id
+        waxa_common.register_output_file_id = lambda path, mime, tags=None: "uuid-test-123"
+        try:
+            reg = media_store.register_local_file(img)
+        finally:
+            waxa_common.register_output_file_id = original
+
+        self.assertEqual(reg["id"], "uuid-test-123")
+        local_id = media_store.local_asset_id_for_path(img)
+        with studio_db.connect() as conn:
+            rows = {
+                str(r["asset_id"]): str(r["path"])
+                for r in conn.execute("SELECT asset_id, path FROM asset_paths")
+            }
+        self.assertEqual(rows.get("uuid-test-123"), os.path.abspath(img))
+        self.assertEqual(rows.get(local_id), os.path.abspath(img))
+
+    def test_register_local_file_falls_back_to_local_id(self) -> None:
+        img = os.path.join(self.out_dir, "fallback_art.png")
+        with open(img, "wb") as fp:
+            fp.write(b"png")
+
+        original = waxa_common.register_output_file_id
+        waxa_common.register_output_file_id = lambda path, mime, tags=None: ""
+        try:
+            reg = media_store.register_local_file(img)
+        finally:
+            waxa_common.register_output_file_id = original
+
+        self.assertTrue(reg["id"].startswith("local_"))
+
         app = standalone.create_standalone_app()
         paths = {r.resource.canonical for r in app.router.routes() if r.resource}
         self.assertIn("/waxa/projects/documents", paths)

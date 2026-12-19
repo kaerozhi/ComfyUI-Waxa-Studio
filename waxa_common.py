@@ -226,6 +226,55 @@ def register_output_asset(path: str, filename: str, mime: str, *, label: str = "
         strip_upload_tag(str(asset_id))
 
 
+def register_output_file_id(path: str, mime: str, tags: list[str] | None = None) -> str:
+    """Return the ComfyUI asset id for an already-saved output file, ingesting it if missing.
+
+    Falls back to ``""`` when ComfyUI core is unavailable or the file cannot be
+    indexed; callers keep their own local id fallback.  Re-registration reuses the
+    existing live row at the same path instead of writing a duplicate record.
+    """
+    abs_path = os.path.abspath(path)
+    db_path = assets_db_path()
+    if db_path and os.path.exists(db_path):
+        try:
+            con = open_assets_ro(db_path, timeout=10)
+            try:
+                row = con.execute(
+                    "SELECT a.id FROM assets a "
+                    "JOIN asset_contents ac ON ac.id = a.content_id "
+                    "WHERE ac.path = ? OR LOWER(ac.path) = LOWER(?) LIMIT 1",
+                    (abs_path, abs_path),
+                ).fetchone()
+                if row and row[0]:
+                    return str(row[0])
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001 - fall through to ingest
+            pass
+    try:
+        from app.assets.services.ingest import register_file_in_place
+    except Exception:  # noqa: BLE001 - standalone without ComfyUI core
+        return ""
+    try:
+        result = register_file_in_place(
+            abs_path,
+            os.path.basename(abs_path),
+            ["output", *(tags or [])],
+            mime,
+        )
+    except Exception as error:  # noqa: BLE001 - never fail the write over indexing
+        print(f"[waxa-tools] output indexing skipped: {error}")
+        return ""
+    raw_id = getattr(getattr(result, "ref", None), "id", None) or getattr(
+        getattr(result, "asset", None), "id", None
+    )
+    if raw_id:
+        asset_id = str(raw_id)
+        strip_upload_tag(asset_id)
+        return asset_id
+    return ""
+
+
 async def read_json_dict(request: web.Request) -> dict[str, Any] | None:
     """Safely parse a JSON request body as a dict, returning None on invalid input."""
     try:

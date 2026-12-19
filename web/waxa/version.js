@@ -5,4 +5,4 @@
  */
 export const PLUGIN_VERSION =
     document.querySelector('meta[name="waxa-version"]')?.getAttribute("content") ||
-    "0.8.7";
+    "0.8.8";

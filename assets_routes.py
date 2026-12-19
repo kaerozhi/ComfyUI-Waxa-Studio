@@ -321,7 +321,7 @@ STANDALONE_PAGE = """<!doctype html>
 <meta name="referrer" content="no-referrer">
 <meta name="waxa-version" content="__WAXA_VERSION__">
 <title>Waxa 管理器</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%235b9dff' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='1.5' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='1.5' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='1.5' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3Crect x='9.1' y='9.1' width='5.4' height='5.4' rx='1.2'/%3E%3C/svg%3E">
+<link rel="icon" href="/waxa/static/waxa-nav-home-fill.svg">
 <script>
 (function(){try{var m=localStorage.getItem("waxa_theme_mode")||"dark";if(m==="system"){m=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-waxa-theme",m==="light"?"light":"dark");}catch(e){}})();
 </script>
