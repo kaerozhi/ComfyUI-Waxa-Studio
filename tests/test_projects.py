@@ -901,6 +901,41 @@ class StudioDbTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in active], [s1["id"], s2["id"], s3["id"]])
         self.assertEqual(active[1]["act"], "第一幕")
 
+    def test_shot_feedback_and_finalize_batch(self) -> None:
+        proj = studio_db.create_project({"title": "定稿反馈"})
+        ep = proj["episodes"][0]["id"]
+        s1 = studio_db.create_shot(
+            proj["id"], ep,
+            {"act": "第一幕", "scene": "SCN 1", "title": "A", "asset_id": "a1",
+             "feedback": "首帧红伞再远一点"},
+        )
+        s2 = studio_db.create_shot(
+            proj["id"], ep,
+            {"act": "第一幕", "scene": "SCN 1", "title": "B", "asset_id": "a2"},
+        )
+
+        studio_db.finalize_shots_batch(proj["id"], [s1["id"]], finalized=True)
+        updated = studio_db.update_shot(
+            proj["id"], s2["id"], {"feedback": "笛身朝向再转正", "finalized": True}
+        )
+        self.assertTrue(updated)
+
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertEqual(by_id[s1["id"]]["feedback"], "首帧红伞再远一点")
+        self.assertTrue(by_id[s1["id"]]["finalized"])
+        self.assertEqual(by_id[s2["id"]]["feedback"], "笛身朝向再转正")
+        self.assertTrue(by_id[s2["id"]]["finalized"])
+
+        changed = studio_db.finalize_shots_batch(
+            proj["id"], [s1["id"], s2["id"]], finalized=False
+        )
+        self.assertEqual(changed, 2)
+        full = studio_db.get_project_full(proj["id"])
+        by_id = {s["id"]: s for s in full["shots"]}
+        self.assertFalse(by_id[s1["id"]]["finalized"])
+        self.assertFalse(by_id[s2["id"]]["finalized"])
+
     def test_place_shots_across_episodes_and_projects(self) -> None:
         proj_a = studio_db.create_project({"title": "源项目", "first_episode_title": "序幕"})
         self.assertEqual(proj_a["episodes"][0]["title"], "序幕")

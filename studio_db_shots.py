@@ -38,6 +38,7 @@ def _insert_shot_in_tx(
     trim_in = max(0.0, float(payload.get("trim_in_sec") or 0.0))
     trim_out = max(0.0, float(payload.get("trim_out_sec") or 0.0))
     prompt = str(payload.get("prompt") if "prompt" in payload else payload.get("description") or "").strip()[:4000]
+    feedback = str(payload.get("feedback") or "").strip()[:4000]
     dialogue_sfx = str(payload.get("dialogue_sfx") or "").strip()[:1000]
     asset_id = str(payload.get("asset_id") or "").strip()
     long_take_group_id = str(payload.get("long_take_group_id") or "").strip()[:40]
@@ -46,12 +47,12 @@ def _insert_shot_in_tx(
     conn.execute(
         """INSERT INTO shots
                (id, project_id, episode_id, timeline_order, code, act, scene, title, shot_size, camera_move,
-                seconds, trim_in_sec, trim_out_sec, prompt, dialogue_sfx, active_version_id, asset_id,
+                seconds, trim_in_sec, trim_out_sec, prompt, feedback, dialogue_sfx, active_version_id, asset_id,
                 long_take_group_id, splice_overlap_frames, lifecycle, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)""",
         (
             sid, project_id, episode_id, order, code, act, scene, title, shot_size, camera_move,
-            seconds, trim_in, trim_out, prompt, dialogue_sfx, active_vid, asset_id,
+            seconds, trim_in, trim_out, prompt, feedback, dialogue_sfx, active_vid, asset_id,
             long_take_group_id, splice_overlap_frames, now, now,
         ),
     )
@@ -116,10 +117,20 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
             "seconds": max(0.5, float(payload["seconds"])) if "seconds" in payload else row["seconds"],
             "trim_in_sec": max(0.0, float(payload["trim_in_sec"])) if "trim_in_sec" in payload else row["trim_in_sec"],
             "trim_out_sec": max(0.0, float(payload["trim_out_sec"])) if "trim_out_sec" in payload else row["trim_out_sec"],
+            "finalized": (
+                (1 if bool(payload["finalized"]) else 0)
+                if "finalized" in payload
+                else (int(row["finalized"] or 0) if "finalized" in row.keys() else 0)
+            ),
             "prompt": (
                 str(payload["prompt"]).strip()[:4000]
                 if "prompt" in payload
                 else (str(payload["description"]).strip()[:4000] if "description" in payload else row["prompt"])
+            ),
+            "feedback": (
+                str(payload["feedback"]).strip()[:4000]
+                if "feedback" in payload
+                else (str(row["feedback"] or "") if "feedback" in row.keys() else "")
             ),
             "dialogue_sfx": str(payload["dialogue_sfx"]).strip()[:1000] if "dialogue_sfx" in payload else row["dialogue_sfx"],
             "asset_id": str(payload["asset_id"]).strip() if "asset_id" in payload else row["asset_id"],
@@ -145,13 +156,13 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
 
         conn.execute(
             """UPDATE shots SET code=?, act=?, scene=?, title=?, shot_size=?, camera_move=?, seconds=?,
-                      trim_in_sec=?, trim_out_sec=?, prompt=?, dialogue_sfx=?, active_version_id=?, asset_id=?,
+                      trim_in_sec=?, trim_out_sec=?, finalized=?, prompt=?, feedback=?, dialogue_sfx=?, active_version_id=?, asset_id=?,
                       long_take_group_id=?, splice_overlap_frames=?, updated_at=?
                 WHERE id=?""",
             (
                 fields["code"], fields["act"], fields["scene"], fields["title"], fields["shot_size"], fields["camera_move"],
-                fields["seconds"], fields["trim_in_sec"], fields["trim_out_sec"], fields["prompt"],
-                fields["dialogue_sfx"], fields["active_version_id"], fields["asset_id"],
+                fields["seconds"], fields["trim_in_sec"], fields["trim_out_sec"], fields["finalized"], fields["prompt"],
+                fields["feedback"], fields["dialogue_sfx"], fields["active_version_id"], fields["asset_id"],
                 fields["long_take_group_id"], fields["splice_overlap_frames"], now, shot_id,
             ),
         )
@@ -766,6 +777,28 @@ def archive_shots_batch(project_id: str, shot_ids: list[str], archived: bool = T
             ph = ",".join("?" * len(chunk))
             cur = conn.execute(
                 f"UPDATE shots SET lifecycle = ?, updated_at = ? WHERE project_id = ? AND id IN ({ph})",
+                [state_val, now, project_id, *chunk],
+            )
+            changed += cur.rowcount
+        if changed > 0:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
+    return changed
+
+
+def finalize_shots_batch(project_id: str, shot_ids: list[str], finalized: bool = True) -> int:
+    clean = list(dict.fromkeys(str(i).strip() for i in shot_ids if str(i or "").strip()))
+    if not clean:
+        return 0
+    now = _db()._now()
+    state_val = 1 if finalized else 0
+    changed = 0
+    with _db().connect() as conn:
+        for offset in range(0, len(clean), 500):
+            chunk = clean[offset : offset + 500]
+            ph = ",".join("?" * len(chunk))
+            cur = conn.execute(
+                f"UPDATE shots SET finalized = ?, updated_at = ? "
+                f"WHERE project_id = ? AND lifecycle != 'archived' AND id IN ({ph})",
                 [state_val, now, project_id, *chunk],
             )
             changed += cur.rowcount

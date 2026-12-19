@@ -497,6 +497,13 @@ async def project_shots(request: web.Request) -> web.Response:
         archived = bool(payload.get("archived", True))
         changed = await asyncio.to_thread(db.archive_shots_batch, project_id, [str(i) for i in shot_ids], archived)
         return web.json_response({"ok": True, "changed": changed})
+    if action == "finalize_batch":
+        shot_ids = payload.get("shot_ids")
+        if not isinstance(shot_ids, list) or not shot_ids:
+            return web.json_response({"error": "shot_ids_required"}, status=400)
+        finalized = bool(payload.get("finalized", True))
+        changed = await asyncio.to_thread(db.finalize_shots_batch, project_id, [str(i) for i in shot_ids], finalized)
+        return web.json_response({"ok": True, "changed": changed, "finalized": finalized})
     if action in ("dissolve_group", "archive_group", "delete_group"):
         episode_id = str(payload.get("episode_id") or "").strip()
         level = str(payload.get("level") or "scene").lower()

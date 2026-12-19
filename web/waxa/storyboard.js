@@ -324,6 +324,20 @@ function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) {
             },
         });
     });
+    addMenuItem(shot.finalized ? "未定稿" : "定稿", "", async () => {
+        const nextFinalized = !shot.finalized;
+        await call("/waxa/projects/shots", {
+            json: {
+                action: "update",
+                project_id: proj.id,
+                shot_id: shot.id,
+                finalized: nextFinalized,
+            },
+        });
+        state.mobileDetailOpen = false;
+        flash(nextFinalized ? "已定稿" : "已切换为未定稿", "success");
+        await reloadProject();
+    });
     if (shot.asset_id) {
         addMenuItem("归档（隐藏不启用）", "", async () => {
             await call("/waxa/projects/shots", {
@@ -516,6 +530,10 @@ function openGroupMenu(anchorBtn, proj, ep, level, act, scene, groupShots) {
 }
 
 function paintTimelineTab(host) {
+    if (state._timelineKeyHandler) {
+        window.removeEventListener("keydown", state._timelineKeyHandler);
+        state._timelineKeyHandler = null;
+    }
     const proj = state.project;
     const ep = currentEpisode();
     const shots = currentShots();
@@ -1143,13 +1161,15 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
     copyBatchBtn.type = "button";
     const mergeVerBtn = element("button", "waxa-studio-btn is-primary", "合并为多版本");
     mergeVerBtn.type = "button";
-    const archiveBatchBtn = element("button", "waxa-studio-btn", "归档");
-    archiveBatchBtn.type = "button";
     const restoreBatchBtn = element("button", "waxa-studio-btn is-primary", "批量启用");
     restoreBatchBtn.type = "button";
+    const finalizeBatchBtn = element("button", "waxa-studio-btn", "定稿");
+    finalizeBatchBtn.type = "button";
+    const archiveBatchBtn = element("button", "waxa-studio-btn", "归档");
+    archiveBatchBtn.type = "button";
     const removeBatchBtn = element("button", "waxa-studio-btn is-danger", "");
     removeBatchBtn.type = "button";
-    batchActions.append(selectAllShotsBtn, clearShotsBtn, mergeVerBtn, moveBatchBtn, copyBatchBtn, restoreBatchBtn, archiveBatchBtn, removeBatchBtn);
+    batchActions.append(selectAllShotsBtn, clearShotsBtn, mergeVerBtn, moveBatchBtn, copyBatchBtn, restoreBatchBtn, finalizeBatchBtn, archiveBatchBtn, removeBatchBtn);
     batchBar.append(batchText, batchActions);
     host.append(batchBar);
 
@@ -1166,6 +1186,12 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
         copyBatchBtn.disabled = count === 0;
         restoreBatchBtn.hidden = archivedSelCount === 0;
         restoreBatchBtn.textContent = archivedSelCount > 0 ? `批量启用 (${archivedSelCount})` : "批量启用";
+        const selectedActive = [...state.selectedShotIds]
+            .map((id) => shots.find((s) => s.id === id))
+            .filter(Boolean);
+        const allSelectedFinalized = selectedActive.length > 0 && selectedActive.every((s) => s.finalized);
+        finalizeBatchBtn.textContent = allSelectedFinalized ? "未定稿" : "定稿";
+        finalizeBatchBtn.disabled = selectedActive.length === 0;
         archiveBatchBtn.disabled = count === 0;
         removeBatchBtn.disabled = count === 0;
         batchText.textContent = count > 0 ? `已选中：${count}` : "点击分镜卡片进行多选";
@@ -1250,6 +1276,22 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
         state.selectedShotIds.clear();
         state.lastShotIdx = -1;
         flash(`已恢复启用 ${ids.length} 个片段`, "success");
+        await reloadProject();
+    });
+    finalizeBatchBtn.addEventListener("click", async () => {
+        const selectedActive = [...state.selectedShotIds]
+            .map((id) => shots.find((s) => s.id === id))
+            .filter(Boolean);
+        if (!selectedActive.length) return;
+        const allFinalized = selectedActive.every((s) => s.finalized);
+        const nextFinalized = !allFinalized;
+        const ids = selectedActive.map((s) => s.id);
+        await call("/waxa/projects/shots", {
+            json: { action: "finalize_batch", project_id: proj.id, shot_ids: ids, finalized: nextFinalized },
+        });
+        state.selectedShotIds.clear();
+        state.lastShotIdx = -1;
+        flash(nextFinalized ? `已定稿 ${ids.length} 个片段` : `已设为未定稿 ${ids.length} 个片段`, "success");
         await reloadProject();
     });
     archiveBatchBtn.addEventListener("click", async () => {
@@ -1574,7 +1616,7 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                     : "";
                 const card = element(
                     "article",
-                    `waxa-studio-shot-card${shot.id === state.selectedShotId ? " is-selected" : ""}${ltClasses}`,
+                    `waxa-studio-shot-card${shot.id === state.selectedShotId ? " is-selected" : ""}${shot.finalized ? " is-finalized" : ""}${ltClasses}`,
                 );
                 card.dataset.shotId = shot.id;
                 shotTargetMap.set(shot.id, { shot, clipNum });
@@ -2296,6 +2338,281 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
     });
 
     syncShotBatchBar();
+
+    // Keyboard shortcuts for the storyboard timeline: arrows move the selected
+    // shot; M/C/A/D = Move/Copy/Archive/Delete; L = link long take; F = finalize toggle.
+    const flatNavEntries = [];
+    for (const ag of actGroups) {
+        for (const sg of ag.scenes) {
+            for (const it of sg.items) {
+                flatNavEntries.push({
+                    shot: it.shot,
+                    actName: ag.name,
+                    sceneName: sg.name,
+                    clipNum: it.clipNum,
+                    globalIdx: it.globalIdx,
+                    sceneItems: sg.items,
+                });
+            }
+        }
+    }
+    const allSelectableShots = [...shots, ...archived];
+    const selectedAllShots = () => {
+        const picked = [...state.selectedShotIds]
+            .map((id) => allSelectableShots.find((s) => s.id === id))
+            .filter(Boolean);
+        if (picked.length) return picked;
+        const cur = allSelectableShots.find((s) => s.id === state.selectedShotId);
+        return cur ? [cur] : [];
+    };
+    const selectedActiveShots = () => {
+        const activeIds = new Set(shots.map((s) => s.id));
+        return selectedAllShots().filter((s) => activeIds.has(s.id));
+    };
+    const currentNavShot = () => {
+        const bySel = shots.find((s) => s.id === state.selectedShotId);
+        if (bySel) return bySel;
+        if (state.selectedShotIds.size === 1) {
+            const onlyId = [...state.selectedShotIds][0];
+            return shots.find((s) => s.id === onlyId) || null;
+        }
+        return null;
+    };
+    let timelineKeyBusy = false;
+    const onTimelineKeyDown = async (ev) => {
+        if (!host.isConnected || timelineKeyBusy) return;
+        if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
+        const tgt = ev.target;
+        if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.tagName === "SELECT" || tgt.tagName === "VIDEO" || tgt.tagName === "AUDIO" || tgt.isContentEditable)) return;
+        if (document.querySelector(".waxa-studio-modal-back, .waxa-studio-lightbox-back, .waxa-studio-cardmenu")) return;
+        const key = ev.key;
+        const lowerKey = String(key || "").toLowerCase();
+        const isArrow = key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowDown";
+        const isShortcut = lowerKey === "m" || lowerKey === "a" || lowerKey === "c" || lowerKey === "d"
+            || lowerKey === "delete" || lowerKey === "l" || lowerKey === "f";
+        if (!isArrow && !isShortcut) return;
+
+        if (isShortcut) {
+            ev.preventDefault();
+            if (lowerKey === "l") {
+                if (state.selectedShotIds.size < 2) {
+                    flash("连接长镜头需先多选至少 2 个相邻分镜", "error");
+                    return;
+                }
+                const selectedSet = new Set(state.selectedShotIds);
+                const ordered = shots.filter((s) => selectedSet.has(s.id));
+                if (ordered.length < 2) {
+                    flash("连接长镜头仅支持多选中的可启用分镜", "error");
+                    return;
+                }
+                const firstAct = ordered[0].act || "第一幕";
+                const firstScene = ordered[0].scene || "SCN 1";
+                for (let i = 1; i < ordered.length; i += 1) {
+                    const adjacent = shots.indexOf(ordered[i]) === shots.indexOf(ordered[i - 1]) + 1;
+                    const sameScene = (ordered[i].act || "第一幕") === firstAct && (ordered[i].scene || "SCN 1") === firstScene;
+                    if (!adjacent || !sameScene) {
+                        flash("长镜头仅支持同一场景内连续相邻的多个分镜", "error");
+                        return;
+                    }
+                }
+                timelineKeyBusy = true;
+                try {
+                    for (let i = 1; i < ordered.length; i += 1) {
+                        await call("/waxa/projects/shots", {
+                            json: {
+                                action: "link_long_take",
+                                project_id: proj.id,
+                                episode_id: ep.id,
+                                left_shot_id: ordered[i - 1].id,
+                                right_shot_id: ordered[i].id,
+                            },
+                        });
+                    }
+                    flash(`已连接 ${ordered.length} 个分镜为连续长镜头`, "success");
+                    await reloadProject();
+                } catch (err) {
+                    flash(err?.message || "连接长镜头失败", "error");
+                } finally {
+                    timelineKeyBusy = false;
+                }
+                return;
+            }
+
+            if (lowerKey === "m" || lowerKey === "c") {
+                const targets = selectedAllShots();
+                if (!targets.length) {
+                    flash("请先选择分镜", "error");
+                    return;
+                }
+                const first = targets[0];
+                const entry = flatNavEntries.find((x) => x.shot.id === first.id);
+                openPlaceModal({
+                    projectId: proj.id,
+                    episodeId: ep.id,
+                    shotIds: targets.map((s) => s.id),
+                    mode: lowerKey === "m" ? "move" : "copy",
+                    defaultAct: first.act || "第一幕",
+                    defaultScene: first.scene || "SCN 1",
+                    defaultClip: entry ? (lowerKey === "c" ? entry.clipNum + 1 : entry.clipNum) : 1,
+                });
+                return;
+            }
+
+            if (lowerKey === "d" || lowerKey === "delete") {
+                const targets = selectedAllShots();
+                if (!targets.length) {
+                    flash("请先选择分镜", "error");
+                    return;
+                }
+                const ids = targets.map((s) => s.id);
+                timelineKeyBusy = true;
+                try {
+                    const ok = await openConfirmModal({
+                        title: ids.length > 1 ? "批量移除分镜" : `${T.remove}片段`,
+                        message: ids.length > 1
+                            ? T.confirmDelShots.replace("{n}", String(ids.length))
+                            : `确定从剧集中${T.remove}片段「${targets[0].title || targets[0].code}」？`,
+                        confirmLabel: ids.length > 1 ? "批量移除" : T.remove,
+                        danger: true,
+                    });
+                    if (!ok) return;
+                    await deleteShotsSafe(proj.id, ids);
+                    if (ids.includes(state.selectedShotId)) state.selectedShotId = "";
+                    state.selectedShotIds.clear();
+                    state.lastShotIdx = -1;
+                    flash(ids.length > 1 ? `已从当前剧集${T.remove} ${ids.length} 个片段` : `已${T.remove}片段`, "success");
+                    await reloadProject();
+                } catch (err) {
+                    flash(err?.message || "移除失败", "error");
+                } finally {
+                    timelineKeyBusy = false;
+                }
+                return;
+            }
+
+            if (lowerKey === "a") {
+                const targets = selectedActiveShots();
+                if (!targets.length) {
+                    flash("请先选择要归档的分镜", "error");
+                    return;
+                }
+                const ids = targets.filter((s) => Boolean(s.asset_id)).map((s) => s.id);
+                if (!ids.length) {
+                    flash("空占位分镜无法归档，如需删除请直接移除", "error");
+                    return;
+                }
+                timelineKeyBusy = true;
+                try {
+                    await call("/waxa/projects/shots", {
+                        json: { action: "archive_batch", project_id: proj.id, shot_ids: ids, archived: true },
+                    });
+                    if (ids.includes(state.selectedShotId)) state.selectedShotId = "";
+                    state.selectedShotIds.clear();
+                    state.lastShotIdx = -1;
+                    flash(`已归档 ${ids.length} 个片段`, "success");
+                    await reloadProject();
+                } catch (err) {
+                    flash(err?.message || "归档失败", "error");
+                } finally {
+                    timelineKeyBusy = false;
+                }
+                return;
+            }
+
+            if (lowerKey === "f") {
+                const targets = selectedActiveShots();
+                if (!targets.length) {
+                    flash("请先选择要定稿或取消定稿的分镜", "error");
+                    return;
+                }
+                const allFinalized = targets.every((s) => Boolean(s.finalized));
+                const nextFinalized = !allFinalized;
+                const ids = targets.map((s) => s.id);
+                timelineKeyBusy = true;
+                try {
+                    await call("/waxa/projects/shots", {
+                        json: { action: "finalize_batch", project_id: proj.id, shot_ids: ids, finalized: nextFinalized },
+                    });
+                    flash(
+                        nextFinalized ? `已定稿 ${ids.length} 个片段` : `已设为未定稿 ${ids.length} 个片段`,
+                        "success",
+                    );
+                    await reloadProject();
+                } catch (err) {
+                    flash(err?.message || "切换定稿状态失败", "error");
+                } finally {
+                    timelineKeyBusy = false;
+                }
+                return;
+            }
+            return;
+        }
+
+        const shot = currentNavShot();
+        if (!shot) return;
+        const entry = flatNavEntries.find((x) => x.shot.id === shot.id);
+        if (!entry) return;
+        ev.preventDefault();
+        if (key === "ArrowLeft" || key === "ArrowRight") {
+            const dir = key === "ArrowLeft" ? -1 : 1;
+            const idxInScene = entry.clipNum - 1 + dir;
+            if (idxInScene < 0 || idxInScene >= entry.sceneItems.length) {
+                flash(dir < 0 ? "已是当前场景第一个分镜" : "已是当前场景最后一个分镜", "error");
+                return;
+            }
+            const neighbor = entry.sceneItems[idxInScene].shot;
+            const newIds = shots.map((s) => s.id);
+            const a = newIds.indexOf(shot.id);
+            const b = newIds.indexOf(neighbor.id);
+            if (a < 0 || b < 0) return;
+            [newIds[a], newIds[b]] = [newIds[b], newIds[a]];
+            timelineKeyBusy = true;
+            try {
+                await call("/waxa/projects/shots", {
+                    json: { action: "reorder", project_id: proj.id, episode_id: ep.id, shot_ids: newIds },
+                });
+                flash(dir < 0 ? "已向前移动一个分镜" : "已向后移动一个分镜", "success");
+                await reloadProject();
+            } finally {
+                timelineKeyBusy = false;
+            }
+            return;
+        }
+        const dir = key === "ArrowUp" ? -1 : 1;
+        const sceneList = [];
+        for (const ag of actGroups) {
+            for (const sg of ag.scenes) {
+                sceneList.push({ act: ag.name, scene: sg.name, count: sg.items.length });
+            }
+        }
+        const sceneIdx = sceneList.findIndex((x) => x.act === entry.actName && x.scene === entry.sceneName);
+        const targetScene = sceneList[sceneIdx + dir];
+        if (!targetScene) {
+            flash(dir < 0 ? "已经是第一个场景" : "已经是最后一个场景", "error");
+            return;
+        }
+        const targetClip = Math.min(entry.clipNum, targetScene.count + 1);
+        timelineKeyBusy = true;
+        try {
+            await call("/waxa/projects/shots", {
+                json: {
+                    action: "move",
+                    project_id: proj.id,
+                    episode_id: ep.id,
+                    shot_ids: [shot.id],
+                    act: targetScene.act,
+                    scene: targetScene.scene,
+                    clip: targetClip,
+                },
+            });
+            flash(dir < 0 ? "已移至上一场景" : "已移至下一场景", "success");
+            await reloadProject();
+        } finally {
+            timelineKeyBusy = false;
+        }
+    };
+    state._timelineKeyHandler = onTimelineKeyDown;
+    window.addEventListener("keydown", onTimelineKeyDown);
 
     const detail = element("aside", "waxa-studio-detail");
     const activeShot = shots.find((s) => s.id === state.selectedShotId)

@@ -386,7 +386,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
             try { videoEl.currentTime = tin; } catch {}
             void videoEl.play();
         });
-        const clearTrimBtn = element("button", "waxa-studio-btn", "↺ 复位出入点");
+        const clearTrimBtn = element("button", "waxa-studio-btn", "↺ 复位");
         clearTrimBtn.type = "button";
         clearTrimBtn.addEventListener("click", () => {
             tin = 0;
@@ -405,7 +405,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     const activateBtn = element(
         "button",
         `waxa-studio-btn${isAlreadyActive ? "" : " is-primary"}`,
-        isAlreadyActive ? "已激活" : "激活版本",
+        isAlreadyActive ? "已激活" : "激活",
     );
     activateBtn.type = "button";
     activateBtn.disabled = isAlreadyActive;
@@ -431,6 +431,58 @@ function paintShotDetail(host, proj, ep, shot, shots) {
         }
     });
     actionRow.append(activateBtn);
+
+    const isFinalizedView = Boolean(shot.finalized) && isAlreadyActive;
+    const finalizeBtn = element(
+        "button",
+        `waxa-studio-btn${isFinalizedView ? "" : " is-primary"}`,
+        isFinalizedView ? "已定稿" : "定稿",
+    );
+    finalizeBtn.type = "button";
+    finalizeBtn.disabled = isFinalizedView || isArchivedShot;
+    if (isArchivedShot) finalizeBtn.title = "已归档分镜不可定稿";
+    finalizeBtn.addEventListener("click", async () => {
+        if (isFinalizedView || isArchivedShot) return;
+        finalizeBtn.disabled = true;
+        try {
+            let activatedInPass = false;
+            if (isAlreadyActive) {
+                await call("/waxa/projects/shots", {
+                    json: { action: "update", project_id: proj.id, shot_id: shot.id, finalized: true },
+                });
+            } else if (curPreview.versionId) {
+                await call("/waxa/projects/shots", {
+                    json: {
+                        action: "update",
+                        project_id: proj.id,
+                        shot_id: shot.id,
+                        active_version_id: curPreview.versionId,
+                        finalized: true,
+                    },
+                });
+                activatedInPass = true;
+            } else if (curPreview.assetId) {
+                await call("/waxa/projects/shots", {
+                    json: { action: "add_version", project_id: proj.id, shot_id: shot.id, asset_id: curPreview.assetId },
+                });
+                await call("/waxa/projects/shots", {
+                    json: { action: "update", project_id: proj.id, shot_id: shot.id, finalized: true },
+                });
+                activatedInPass = true;
+            } else {
+                await call("/waxa/projects/shots", {
+                    json: { action: "update", project_id: proj.id, shot_id: shot.id, finalized: true },
+                });
+            }
+            state.previewVer = null;
+            flash(activatedInPass ? "已激活并定稿该版本" : "已定稿", "success");
+            await reloadProject();
+        } catch (err) {
+            finalizeBtn.disabled = false;
+            flash(err?.message || "定稿失败", "error");
+        }
+    });
+    actionRow.append(finalizeBtn);
     if (!actionRow.isConnected) host.append(actionRow);
 
     const form = element("div", "waxa-studio-form");
@@ -469,6 +521,9 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     sizeIn.value = curSize;
     const promptIn = element("textarea", "waxa-studio-textarea");
     promptIn.value = shot.prompt || shot.description || "";
+    const feedbackIn = element("textarea", "waxa-studio-textarea");
+    feedbackIn.placeholder = "填写给 Agent 的修改反馈：说明当前版本的问题与修改要求（不改动分镜原始描述）";
+    feedbackIn.value = shot.feedback || "";
     const parseShotTags = (raw) => {
         const seen = new Set();
         const out = [];
@@ -500,6 +555,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
                 trim_in_sec: Number(shot.trim_in_sec) || 0,
                 trim_out_sec: Number(shot.trim_out_sec) || 0,
                 prompt: promptIn.value,
+                feedback: feedbackIn.value,
                 tags: nextTags,
             },
         });
@@ -507,6 +563,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
         shot.shot_size = sizeIn.value.trim();
         shot.prompt = promptIn.value;
         shot.description = promptIn.value;
+        shot.feedback = feedbackIn.value;
         shot.tags = nextTags;
         // Repaint so the list card title / shot-size meta reflect the saved values
         // immediately instead of waiting for the next selection or move.
@@ -551,7 +608,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
         }
     };
 
-    for (const inp of [titleIn, promptIn, tagsIn, sizeIn]) {
+    for (const inp of [titleIn, promptIn, feedbackIn, tagsIn, sizeIn]) {
         inp.addEventListener("change", () => void saveFieldsQuiet(false));
     }
     for (const inp of [actIn, sceneIn, clipIn]) {
@@ -570,6 +627,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     form.append(
         field("标题", titleIn),
         field("描述 / 画面提示词", promptIn),
+        field("反馈（给 Agent 的修改指导）", feedbackIn),
         field("标签", tagsIn),
         twoColGrid,
     );

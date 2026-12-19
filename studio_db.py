@@ -169,6 +169,10 @@ def ensure_init(path: str | None = None) -> None:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(shots)").fetchall()}
             if "scene" not in cols:
                 conn.execute("ALTER TABLE shots ADD COLUMN scene TEXT NOT NULL DEFAULT 'SCN 1'")
+            if "finalized" not in cols:
+                conn.execute("ALTER TABLE shots ADD COLUMN finalized INTEGER NOT NULL DEFAULT 0")
+            if "feedback" not in cols:
+                conn.execute("ALTER TABLE shots ADD COLUMN feedback TEXT NOT NULL DEFAULT ''")
             pcols = {r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()}
             if "aspect_ratio" not in pcols:
                 conn.execute("ALTER TABLE projects ADD COLUMN aspect_ratio TEXT NOT NULL DEFAULT '16:9'")
@@ -988,6 +992,7 @@ try:
         add_shot_version,
         archive_group,
         archive_shots_batch,
+        finalize_shots_batch,
         create_shot,
         delete_group,
         delete_shot,
@@ -1027,6 +1032,7 @@ except ImportError:  # standalone top-level import
         add_shot_version,
         archive_group,
         archive_shots_batch,
+        finalize_shots_batch,
         create_shot,
         delete_group,
         delete_shot,
