@@ -126,6 +126,27 @@ class SamplerChainTests(unittest.TestCase):
         aq._extract_comfy(graph, meta)
         self.assertEqual(meta["prompt"], "selected branch phrase")
 
+    def test_video_h3_fl2v_keeps_prompt_and_picker(self):
+        # SamplerCustomAdvanced -> BasicGuider -> image-to-video node -> prompt.
+        # KSamplerSelect only picks a sampler name; it must not be mistaken for
+        # the sampler (that would empty the closure and drop the real prompt).
+        graph = {
+            "1": {"class_type": "SamplerCustomAdvanced", "inputs": {
+                "noise": ["8", 0], "guider": ["2", 0], "sampler": ["3", 0],
+                "sigmas": ["9", 0], "latent_image": ["4", 0]}},
+            "2": {"class_type": "BasicGuider", "inputs": {
+                "model": ["10", 0], "conditioning": ["4", 0]}},
+            "3": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "er_sde"}},
+            "4": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {
+                "prompt": ["5", 0], "clip": ["11", 0], "vae": ["12", 0]}},
+            "5": {"class_type": "PrimitiveStringMultiline", "inputs": {
+                "value": "wide snow valley, a tiny red umbrella in the far lower left"}},
+        }
+        meta = _meta()
+        aq._extract_comfy(graph, meta)
+        self.assertEqual(meta["prompt"], "wide snow valley, a tiny red umbrella in the far lower left")
+        self.assertEqual(meta["params"].get("sampler_name"), "er_sde")
+
 
 class ReasoningStripTests(unittest.TestCase):
     def test_closed_think_stripped(self):

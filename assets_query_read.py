@@ -2015,7 +2015,9 @@ def _is_sampler(node: dict[str, Any]) -> bool:
     cls = str(node.get("class_type") or "")
     if cls in _SAMPLER_CLASSES:
         return True
-    return "ksampler" in cls.lower()
+    low = cls.lower()
+    # KSamplerSelect only picks a sampler name and carries no conditioning.
+    return "ksampler" in low and "select" not in low
 
 
 def _closure_ids(graph: dict[str, Any], link: Any, seen: set[str], depth: int = 0) -> None:
@@ -2141,6 +2143,11 @@ def _extract_comfy(graph: dict[str, Any], result: dict[str, Any]) -> None:
                 params["seed" if key == "noise_seed" else key] = value
         for key in ("sampler_name", "scheduler"):
             value = _resolve(graph, inputs.get(key))
+            if not isinstance(value, str):
+                # SamplerCustomAdvanced hangs the sampler picker off a link.
+                picker = _link_node(graph, inputs.get("sampler"))
+                if picker is not None:
+                    value = _resolve(graph, (picker.get("inputs") or {}).get(key))
             if isinstance(value, str):
                 params[key] = value
         denoise = _as_float(_resolve(graph, inputs.get("denoise")))
