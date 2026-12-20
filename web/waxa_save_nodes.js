@@ -865,9 +865,10 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
       return {
         selected,
         merge_categories,
+        episode_id: String(obj?.episode_id || ""),
       };
     } catch {
-      return { selected: [], merge_categories: {} };
+      return { selected: [], merge_categories: {}, episode_id: "" };
     }
   };
   let state = parseState();
@@ -962,6 +963,18 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
   root.style.cssText =
     "display:flex;flex-direction:column;gap:8px;padding:8px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#e5e7eb;box-sizing:border-box;width:100%;max-height:540px;overflow-y:auto;background:#18181b;border-radius:8px;border:1px solid #2e2e36;";
 
+  const scopeBar = document.createElement("div");
+  scopeBar.style.cssText =
+    "display:flex;align-items:center;gap:8px;padding:6px 8px;background:#222228;border-radius:6px;border:1px solid #32323c;";
+  const scopeLabel = document.createElement("span");
+  scopeLabel.textContent = "归属";
+  scopeLabel.style.cssText = "color:#a1a1aa;font-size:11px;white-space:nowrap;";
+  const episodeSel = document.createElement("select");
+  episodeSel.style.cssText =
+    "min-width:0;flex:1;height:26px;border-radius:5px;border:1px solid #3f3f46;background:#18181b;color:#e5e7eb;padding:0 6px;font-size:11.5px;";
+  scopeBar.append(scopeLabel, episodeSel);
+  root.appendChild(scopeBar);
+
   let cardScale = 100;
   const topBar = document.createElement("div");
   topBar.style.cssText =
@@ -1021,6 +1034,7 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     for (const file of Array.from(files || [])) {
       const fd = new FormData();
       fd.append("project", pVal);
+      fd.append("episode_id", state.episode_id || "");
       fd.append("type", catKey);
       fd.append("file", file);
       statusLine.textContent = `正在上传 ${file.name}…`;
@@ -1066,6 +1080,14 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
       ph.textContent = isAudio ? "AUDIO" : (isVideo ? "VIDEO" : "IMG");
       thumbBox.appendChild(ph);
     }
+    if (it.episode_id) {
+      const badge = document.createElement("span");
+      badge.textContent = "单集";
+      badge.title = "仅当前单集可见";
+      badge.style.cssText =
+        "position:absolute;left:4px;top:4px;padding:1px 5px;border-radius:999px;background:rgba(37,99,235,0.82);color:#fff;font-size:9.5px;line-height:1.4;";
+      thumbBox.appendChild(badge);
+    }
     card.appendChild(thumbBox);
 
     const body = document.createElement("div");
@@ -1073,7 +1095,7 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     const nm = document.createElement("div");
     nm.style.cssText = "font-size:11.5px;font-weight:600;color:#f3f4f6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
     nm.textContent = it.name || it.id;
-    nm.title = it.name || it.id;
+    nm.title = `${it.episode_id ? "单集资产" : "项目公用资产"} · ${it.name || it.id}`;
     body.appendChild(nm);
 
     const sub = document.createElement("div");
@@ -1241,17 +1263,87 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     },
   });
 
+  const episodeDisplayName = (ep) => {
+    const code = String(ep?.code || "").trim();
+    const title = String(ep?.title || "").trim();
+    if (code && title && !title.includes(code)) return `${code} · ${title}`;
+    return title || code || String(ep?.id || "");
+  };
+
+  const refreshEpisodes = async () => {
+    const pVal = effectiveProject();
+    episodeSel.replaceChildren();
+    const publicOpt = document.createElement("option");
+    publicOpt.value = "";
+    publicOpt.textContent = "项目公用资产";
+    episodeSel.appendChild(publicOpt);
+
+    if (!pVal || pVal === "<none>") {
+      episodeSel.disabled = true;
+      episodeSel.value = "";
+      return;
+    }
+    episodeSel.disabled = false;
+
+    let episodes = [];
+    let loaded = false;
+    try {
+      const res = await fetch(
+        `/waxa/projects/episode_choices?structured=1&project=${encodeURIComponent(pVal)}`,
+        { cache: "no-store" }
+      );
+      if (res.ok) {
+        loaded = true;
+        const data = await res.json();
+        if (Array.isArray(data?.items)) {
+          episodes = data.items;
+        } else if (Array.isArray(data?.choices)) {
+          episodes = data.choices.map((choice) => {
+            const id = String(choice).match(/\[(ep_[a-f0-9]+)\]$/)?.[1] || "";
+            return id ? { id, title: String(choice).replace(/\s*\[[^\]]+\]$/, "") } : null;
+          }).filter(Boolean);
+        }
+      }
+    } catch {}
+
+    for (const ep of episodes) {
+      if (!ep?.id) continue;
+      const opt = document.createElement("option");
+      opt.value = ep.id;
+      opt.textContent = `仅单集：${episodeDisplayName(ep)}`;
+      episodeSel.appendChild(opt);
+    }
+
+    const hasCurrent = Array.from(episodeSel.options).some((o) => o.value === state.episode_id);
+    if (loaded && state.episode_id && !hasCurrent) {
+      state.episode_id = "";
+      state.selected = [];
+      saveState();
+    }
+    episodeSel.value = state.episode_id || "";
+  };
+
   const refreshAssets = async () => {
     try {
       const pVal = effectiveProject();
-      const url = `/waxa/projects/asset_choices?structured=1&media_kind=${encodeURIComponent(mediaKind)}&project=${encodeURIComponent(pVal)}`;
-      const res = await fetch(url);
+      const params = new URLSearchParams({
+        structured: "1",
+        media_kind: mediaKind,
+        project: pVal,
+        episode_id: state.episode_id || "",
+      });
+      const res = await fetch(`/waxa/projects/asset_choices?${params.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
       allItems = Array.isArray(data?.items) ? data.items : [];
       syncOutputs();
       renderPanel();
     } catch {}
+  };
+
+  const refreshScope = async () => {
+    await refreshEpisodes();
+    await refreshAssets();
   };
 
   const refreshProjects = async () => {
@@ -1263,34 +1355,57 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
       if (!opts.length) opts.push("<none>");
       projW.options.values = opts;
       if (!opts.includes(projW.value)) projW.value = opts[0];
-      await refreshAssets();
+      await refreshScope();
     } catch {}
   };
 
-  const origProjCb = projW.callback;
-  projW.callback = function (...args) {
-    const r = origProjCb ? origProjCb.apply(this, args) : undefined;
+  episodeSel.addEventListener("change", () => {
+    state.episode_id = episodeSel.value;
     state.selected = [];
     saveState();
     void refreshAssets();
+  });
+
+  let scopeProject = null;
+  const origProjCb = projW.callback;
+  projW.callback = function (...args) {
+    const r = origProjCb ? origProjCb.apply(this, args) : undefined;
+    state.episode_id = "";
+    state.selected = [];
+    saveState();
+    scopeProject = effectiveProject();
+    void refreshScope();
     return r;
   };
   const origConn = node.onConnectionsChange;
   node.onConnectionsChange = function (...args) {
     const r = origConn ? origConn.apply(this, args) : undefined;
-    void refreshAssets();
+    const nextProject = effectiveProject();
+    if (nextProject !== scopeProject) {
+      scopeProject = nextProject;
+      state.episode_id = "";
+      state.selected = [];
+      saveState();
+      void refreshScope();
+    } else {
+      void refreshAssets();
+    }
     return r;
   };
   const origConfigure = node.onConfigure;
   node.onConfigure = function (...args) {
     const r = origConfigure ? origConfigure.apply(this, args) : undefined;
     state = parseState();
-    void refreshProjects();
+    void refreshProjects().then(() => {
+      scopeProject = effectiveProject();
+    });
     return r;
   };
   syncOutputs();
   renderPanel();
-  void refreshProjects();
+  void refreshProjects().then(() => {
+    scopeProject = effectiveProject();
+  });
 }
 
 app.registerExtension({

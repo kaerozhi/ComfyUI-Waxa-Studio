@@ -1210,7 +1210,11 @@ class StudioDbTests(unittest.TestCase):
                 "aid_bgm1": {"id": "aid_bgm1", "path": bgm_f, "kind": "audio"},
                 "aid_dlg1": {"id": "aid_dlg1", "path": dlg_f, "kind": "audio"},
             }
+            def _has_audio(path: str) -> bool:
+                return os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi")
+
             with mock.patch.object(studio_db, "resolve_media_map", side_effect=lambda ids: {i: media_map[i] for i in ids if i in media_map}), \
+                 mock.patch.object(studio_nle, "_probe_has_audio", side_effect=_has_audio), \
                  mock.patch.object(studio_nle._common(), "output_dir", return_value=tmp), \
                  mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}):
                 xml_res = studio_nle.export_fcp7_xmeml(proj["id"], ep["id"], fps=24)
@@ -1219,7 +1223,16 @@ class StudioDbTests(unittest.TestCase):
                     xml_raw = xfp.read()
                 root = ET.fromstring(xml_raw.split(b"<!DOCTYPE xmeml>\n", 1)[1])
                 audio_tracks = root.findall(".//media/audio/track")
-                self.assertEqual(len(audio_tracks), 2)
+                # 1 embedded-audio track + 2 role cue tracks (bgm, dialogue)
+                self.assertEqual(len(audio_tracks), 3)
+                audio_clips = root.findall(".//media/audio/track/clipitem")
+                self.assertEqual(len(audio_clips), 4)
+                # Embedded audio clipitems reference the video file and carry sourcetrack.
+                embedded = [c for c in audio_clips if (c.find("file").get("id") or "").startswith("file_")]
+                self.assertEqual(len(embedded), 2)
+                for clip in embedded:
+                    self.assertEqual(clip.find("sourcetrack/mediatype").text, "audio")
+                    self.assertEqual(clip.find("sourcetrack/trackindex").text, "1")
 
                 jy_res = studio_nle.export_jianying_draft(proj["id"], ep["id"])
                 self.assertTrue(jy_res["ok"])
@@ -1432,13 +1445,69 @@ class StudioDbTests(unittest.TestCase):
 
     def test_load_project_asset_structured_and_ref_extraction(self) -> None:
         proj = studio_db.create_project({"title": "Ref Node Test"})
+        ep1 = proj["episodes"][0]["id"]
+        ep2 = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "第二集"})["id"]
         sa_c = studio_db.create_studio_asset(proj["id"], {"type": "character", "name": "主角"})
         sa_b = studio_db.create_studio_asset(proj["id"], {"type": "bgm", "name": "古风BGM"})
+        sa_ep1 = studio_db.create_studio_asset(
+            proj["id"], {"type": "character", "name": "EP1限定角色", "episode_id": ep1}
+        )
+        sa_ep2 = studio_db.create_studio_asset(
+            proj["id"], {"type": "character", "name": "EP2限定角色", "episode_id": ep2}
+        )
+        sa_ep1_bgm = studio_db.create_studio_asset(
+            proj["id"], {"type": "bgm", "name": "EP1限定BGM", "episode_id": ep1}
+        )
 
         img_items = studio_db.list_studio_assets_structured(proj["id"], media_kind="image")
         aud_items = studio_db.list_studio_assets_structured(proj["id"], media_kind="audio")
         self.assertEqual([x["id"] for x in img_items], [sa_c["id"]])
         self.assertEqual([x["id"] for x in aud_items], [sa_b["id"]])
+
+        ep1_img_items = studio_db.list_studio_assets_structured(
+            proj["id"], media_kind="image", episode_id=ep1
+        )
+        ep1_img_ids = [x["id"] for x in ep1_img_items]
+        self.assertIn(sa_c["id"], ep1_img_ids)
+        self.assertIn(sa_ep1["id"], ep1_img_ids)
+        self.assertNotIn(sa_ep2["id"], ep1_img_ids)
+        ep1_character = next(x for x in ep1_img_items if x["id"] == sa_ep1["id"])
+        self.assertEqual(ep1_character["episode_id"], ep1)
+
+        ep1_audio_ids = [
+            x["id"]
+            for x in studio_db.list_studio_assets_structured(
+                proj["id"], media_kind="audio", episode_id=ep1
+            )
+        ]
+        self.assertEqual(ep1_audio_ids, [sa_b["id"], sa_ep1_bgm["id"]])
+
+        ep1_choices = studio_db.list_studio_asset_choices(
+            f"[{proj['id']}]", episode_id=ep1
+        )
+        ep1_choice_text = "\n".join(ep1_choices)
+        self.assertIn(sa_c["id"], ep1_choice_text)
+        self.assertIn(sa_ep1["id"], ep1_choice_text)
+        self.assertNotIn(sa_ep2["id"], ep1_choice_text)
+
+        import asyncio
+
+        asset_routes = _load("studio_asset_routes", "studio_asset_routes.py")
+
+        class EpisodeAssetRequest:
+            query = {
+                "project": f"[{proj['id']}]",
+                "episode_id": ep1,
+                "structured": "1",
+                "media_kind": "image",
+            }
+
+        response = asyncio.run(asset_routes.studio_asset_choices(EpisodeAssetRequest()))
+        route_payload = json.loads(response.body.decode("utf-8"))
+        self.assertEqual(
+            [x["id"] for x in route_payload["items"]],
+            [sa_c["id"], sa_ep1["id"]],
+        )
 
         refs = studio_db.extract_project_asset_refs_from_prompt(
             {

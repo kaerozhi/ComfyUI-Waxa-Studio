@@ -289,7 +289,7 @@ async def project_cuts(request: web.Request) -> web.Response:
 
 
 async def episode_choices(request: web.Request) -> web.Response:
-    project = (request.query.get("project") or "").strip()
+    project = (request.query.get("project") or request.query.get("project_id") or "").strip()
     choices = await asyncio.to_thread(_q()._db().list_episode_choices, project)
     payload: dict[str, Any] = {"choices": choices}
     if (request.query.get("structured") or "").strip().lower() in ("1", "true", "yes"):
@@ -690,8 +690,9 @@ async def project_add_clips(request: web.Request) -> web.Response:
         proj = db.get_project_summary(project_id)
         if not proj:
             raise KeyError("project_not_found")
+        is_studio_asset = target_kind in db._STUDIO_TYPE_LABELS
         ep_id = episode_id
-        if not ep_id:
+        if not ep_id and not is_studio_asset:
             eps = proj.get("episodes") or []
             if eps:
                 ep_id = eps[0]["id"]
@@ -726,11 +727,15 @@ async def project_add_clips(request: web.Request) -> web.Response:
                 continue
             info = media.get(sid) or {}
             title = str(info.get("name") or "素材").rsplit(".", 1)[0][:60]
-            if target_kind in db._STUDIO_TYPE_LABELS:
-                db.create_studio_asset(
-                    project_id,
-                    {"type": target_kind, "name": title, "active_asset_id": sid},
-                )
+            if is_studio_asset:
+                asset_payload: dict[str, Any] = {
+                    "type": target_kind,
+                    "name": title,
+                    "active_asset_id": sid,
+                }
+                if ep_id:
+                    asset_payload["episode_id"] = ep_id
+                db.create_studio_asset(project_id, asset_payload)
             else:
                 shot_payload: dict[str, Any] = {"title": title, "asset_id": sid}
                 if info.get("kind") == "image":

@@ -747,9 +747,11 @@ def list_studio_asset_choices(
     return choices
 
 
-def list_studio_audio_choices(project_choice: str) -> list[str]:
+def list_studio_audio_choices(project_choice: str, *, episode_id: str = "") -> list[str]:
     """Formatted audio asset choices for WaxaLoadProjectAudio node dropdowns."""
-    return list_studio_asset_choices(project_choice, audio_only=True)
+    return list_studio_asset_choices(
+        project_choice, audio_only=True, episode_id=episode_id
+    )
 
 
 def list_studio_assets_structured(
@@ -794,6 +796,7 @@ def list_studio_assets_structured(
             "type_label": _STUDIO_TYPE_LABELS.get(t, t),
             "name": str(r["name"] or ""),
             "active_asset_id": aid,
+            "episode_id": str(r["episode_id"] or ""),
             "media": med,
         })
     return out

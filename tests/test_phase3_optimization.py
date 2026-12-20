@@ -1006,6 +1006,98 @@ class StoryboardImportPlacementTests(_Isolated):
 
         asyncio.run(run())
 
+    def test_project_add_clips_to_selected_empty_episode(self) -> None:
+        _create_assets_db(self.assets_db, self.out_dir, self.input_dir)
+        proj = studio_db.create_project({"title": "指定空单集导入"})
+        ep2 = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "第二集"})["id"]
+
+        from aiohttp import web
+
+        app = web.Application()
+        app.router.add_post("/waxa/projects/clips", _projects().project_add_clips)
+
+        async def run() -> None:
+            from aiohttp.test_utils import TestClient, TestServer
+
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/waxa/projects/clips",
+                    json={
+                        "project_id": proj["id"],
+                        "episode_id": ep2,
+                        "target_kind": "shot",
+                        "asset_ids": ["a1"],
+                    },
+                )
+                self.assertEqual(resp.status, 200)
+                data = await resp.json()
+                self.assertEqual(data["episode_id"], ep2)
+
+                full = studio_db.get_project_full(proj["id"])
+                shots = [s for s in full["shots"] if s["episode_id"] == ep2]
+                self.assertEqual(len(shots), 1)
+                self.assertEqual(shots[0]["asset_id"], "a1")
+                self.assertEqual(shots[0]["act"], "第一幕")
+                self.assertEqual(shots[0]["scene"], "SCN 1")
+
+        asyncio.run(run())
+
+    def test_project_clips_studio_asset_episode_scope(self) -> None:
+        _create_assets_db(self.assets_db, self.out_dir, self.input_dir)
+        proj = studio_db.create_project({"title": "单集资产导入"})
+        ep2 = studio_db.create_episode(proj["id"], {"code": "EP02", "title": "第二集"})["id"]
+
+        from aiohttp import web
+
+        app = web.Application()
+        app.router.add_post("/waxa/projects/clips", _projects().project_add_clips)
+
+        async def run() -> None:
+            from aiohttp.test_utils import TestClient, TestServer
+
+            async with TestClient(TestServer(app)) as client:
+                episode_resp = await client.post(
+                    "/waxa/projects/clips",
+                    json={
+                        "project_id": proj["id"],
+                        "episode_id": ep2,
+                        "target_kind": "character",
+                        "asset_ids": ["a3"],
+                    },
+                )
+                self.assertEqual(episode_resp.status, 200)
+                episode_data = await episode_resp.json()
+                self.assertEqual(episode_data["added"], 1)
+                self.assertEqual(episode_data["episode_id"], ep2)
+
+                public_resp = await client.post(
+                    "/waxa/projects/clips",
+                    json={
+                        "project_id": proj["id"],
+                        "target_kind": "prop",
+                        "asset_ids": ["a4"],
+                    },
+                )
+                self.assertEqual(public_resp.status, 200)
+                public_data = await public_resp.json()
+                self.assertEqual(public_data["episode_id"], "")
+
+                with studio_db.connect() as conn:
+                    rows = {
+                        row["active_asset_id"]: row["episode_id"]
+                        for row in conn.execute(
+                            "SELECT active_asset_id, episode_id FROM studio_assets "
+                            "WHERE project_id = ? AND lifecycle = 'active'",
+                            (proj["id"],),
+                        ).fetchall()
+                    }
+                self.assertEqual(rows.get("a3"), ep2)
+                self.assertEqual(rows.get("a4"), "")
+                full = studio_db.get_project_full(proj["id"])
+                self.assertEqual(full["shots"], [])
+
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

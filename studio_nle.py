@@ -204,6 +204,34 @@ def _collect_episode_audio_cues(
     return result
 
 
+def _probe_has_audio(path: str) -> bool:
+    """Cached probe: whether the media file carries an audio stream.
+
+    Falls back to ``False`` when ffprobe is unavailable or the file cannot be
+    parsed; an unprobed clip simply contributes no paired audio clip.
+    """
+    cache = getattr(_probe_has_audio, "_cache", None)
+    if cache is None:
+        cache = {}
+        _probe_has_audio._cache = cache
+    cached = cache.get(path)
+    if cached is not None:
+        return cached
+    has = False
+    try:
+        from . import stitch  # type: ignore
+    except ImportError:
+        try:
+            import stitch  # type: ignore
+        except ImportError:
+            stitch = None
+    if stitch is not None:
+        info = stitch._probe_ffprobe(path)
+        has = bool(info and info.get("has_audio"))
+    cache[path] = has
+    return has
+
+
 _ASPECT_DIMS = {
     "16:9": (1920, 1080),
     "9:16": (1080, 1920),
@@ -270,6 +298,7 @@ def export_fcp7_xmeml(
 
     cursor_f = 0
     linked_files = 0
+    embedded_audio: list[dict[str, Any]] = []
     for c in vclips:
         in_f = max(0, int(round(c["trim_in_sec"] * fps)))
         out_f = max(in_f + 1, int(round(c["trim_out_sec"] * fps)))
@@ -288,6 +317,7 @@ def export_fcp7_xmeml(
 
         if c["abs_path"]:
             linked_files += 1
+            has_audio = _probe_has_audio(str(c["abs_path"]))
             f_el = ET.SubElement(ci, "file", id=f"file_{c['id']}")
             ET.SubElement(f_el, "name").text = c["abs_path"].name
             ET.SubElement(f_el, "pathurl").text = _path_to_file_url(c["abs_path"])
@@ -298,11 +328,58 @@ def export_fcp7_xmeml(
             fm = ET.SubElement(f_el, "media")
             fv = ET.SubElement(fm, "video")
             ET.SubElement(fv, "duration").text = str(full_f)
+            if has_audio:
+                fa = ET.SubElement(fm, "audio")
+                ET.SubElement(fa, "channelcount").text = "2"
+                embedded_audio.append({
+                    "clip_id": f"aclip_{c['id']}",
+                    "file_id": f"file_{c['id']}",
+                    "name": c["name"],
+                    "abs_path": c["abs_path"],
+                    "start": cursor_f,
+                    "end": cursor_f + dur_f,
+                    "in": in_f,
+                    "out": out_f,
+                    "duration": full_f,
+                })
         cursor_f += dur_f
 
     acues = _collect_episode_audio_cues(proj, ep, vclips)
-    if acues:
+    if embedded_audio or acues:
         audio_el = ET.SubElement(media, "audio")
+        afmt = ET.SubElement(audio_el, "format")
+        asc = ET.SubElement(afmt, "samplecharacteristics")
+        ET.SubElement(asc, "depth").text = "16"
+        ET.SubElement(asc, "samplerate").text = "48000"
+
+    if embedded_audio:
+        etrack = ET.SubElement(audio_el, "track")
+        for e in embedded_audio:
+            aci = ET.SubElement(etrack, "clipitem", id=e["clip_id"])
+            ET.SubElement(aci, "name").text = e["name"]
+            ET.SubElement(aci, "duration").text = str(e["duration"])
+            acr = ET.SubElement(aci, "rate")
+            ET.SubElement(acr, "timebase").text = str(fps)
+            ET.SubElement(acr, "ntsc").text = "FALSE"
+            ET.SubElement(aci, "start").text = str(e["start"])
+            ET.SubElement(aci, "end").text = str(e["end"])
+            ET.SubElement(aci, "in").text = str(e["in"])
+            ET.SubElement(aci, "out").text = str(e["out"])
+            af = ET.SubElement(aci, "file", id=e["file_id"])
+            ET.SubElement(af, "name").text = e["abs_path"].name
+            ET.SubElement(af, "pathurl").text = _path_to_file_url(e["abs_path"])
+            afr = ET.SubElement(af, "rate")
+            ET.SubElement(afr, "timebase").text = str(fps)
+            ET.SubElement(afr, "ntsc").text = "FALSE"
+            ET.SubElement(af, "duration").text = str(e["duration"])
+            afm = ET.SubElement(af, "media")
+            afa = ET.SubElement(afm, "audio")
+            ET.SubElement(afa, "channelcount").text = "2"
+            st = ET.SubElement(aci, "sourcetrack")
+            ET.SubElement(st, "mediatype").text = "audio"
+            ET.SubElement(st, "trackindex").text = "1"
+
+    if acues:
         by_role: dict[str, list[dict[str, Any]]] = {}
         for cue in acues:
             by_role.setdefault(cue["role"], []).append(cue)

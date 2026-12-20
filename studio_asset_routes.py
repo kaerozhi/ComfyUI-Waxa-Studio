@@ -22,15 +22,24 @@ def _q():
 
 
 async def studio_asset_choices(request: web.Request) -> web.Response:
-    project = request.query.get("project") or ""
+    project = request.query.get("project") or request.query.get("project_id") or ""
+    episode_id = (request.query.get("episode_id") or "").strip()
     audio_only = (request.query.get("audio_only") or "").strip().lower() in ("1", "true", "yes")
     structured = (request.query.get("structured") or "").strip().lower() in ("1", "true", "yes")
     media_kind = (request.query.get("media_kind") or ("audio" if audio_only else "all")).strip().lower()
-    choices = await asyncio.to_thread(_q()._db().list_studio_asset_choices, project, audio_only=audio_only)
+    choices = await asyncio.to_thread(
+        _q()._db().list_studio_asset_choices,
+        project,
+        audio_only=audio_only,
+        episode_id=episode_id,
+    )
     payload: dict[str, Any] = {"choices": choices}
     if structured:
         payload["items"] = await asyncio.to_thread(
-            _q()._db().list_studio_assets_structured, project, media_kind=media_kind
+            _q()._db().list_studio_assets_structured,
+            project,
+            media_kind=media_kind,
+            episode_id=episode_id,
         )
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
@@ -47,6 +56,7 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
     """
     db = _q()._db()
     project_raw = ""
+    episode_id = ""
     asset_type = "style_ref"
     custom_name = ""
     orig_filename = ""
@@ -90,6 +100,8 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
                 break
             if part.name == "project":
                 project_raw = (await part.text()).strip()
+            elif part.name == "episode_id":
+                episode_id = (await part.text()).strip()
             elif part.name == "type":
                 asset_type = (await part.text()).strip()[:80] or "style_ref"
             elif part.name == "name":
@@ -173,6 +185,15 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
         except OSError:
             pass
         return web.json_response({"error": "project_not_found"}, status=404)
+    if episode_id:
+        with db.connect() as conn:
+            episode_exists = db._episode_exists(conn, project_id, episode_id)
+        if not episode_exists:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+            return web.json_response({"error": "episode_not_found"}, status=400)
 
     type_folder = db._STUDIO_TYPE_LABELS.get(asset_type, asset_type)
     out_root = _q()._common().output_dir()
@@ -232,7 +253,12 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
         title_name = (custom_name or stem or os.path.basename(dest_path)).strip()[:80]
         created = db.create_studio_asset(
             project_id,
-            {"type": asset_type, "name": title_name, "active_asset_id": asset_id},
+            {
+                "type": asset_type,
+                "name": title_name,
+                "active_asset_id": asset_id,
+                "episode_id": episode_id,
+            },
         )
         media = db.resolve_media_map([asset_id]).get(asset_id) if asset_id else None
         return {
@@ -241,6 +267,7 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
             "type_label": db._STUDIO_TYPE_LABELS.get(asset_type, asset_type),
             "name": title_name,
             "active_asset_id": asset_id,
+            "episode_id": episode_id,
             "media": media,
         }
 
@@ -260,8 +287,11 @@ async def project_upload_studio_asset(request: web.Request) -> web.Response:
 
 
 async def studio_audio_choices(request: web.Request) -> web.Response:
-    project = request.query.get("project") or ""
-    choices = await asyncio.to_thread(_q()._db().list_studio_audio_choices, project)
+    project = request.query.get("project") or request.query.get("project_id") or ""
+    episode_id = (request.query.get("episode_id") or "").strip()
+    choices = await asyncio.to_thread(
+        _q()._db().list_studio_audio_choices, project, episode_id=episode_id
+    )
     return web.json_response({"choices": choices}, headers={"Cache-Control": "no-store"})
 
 

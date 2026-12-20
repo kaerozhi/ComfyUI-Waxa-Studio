@@ -1309,6 +1309,8 @@ function paintEpisodesTab(host) {
     let assetFilterType = state.studioAssetFilter || "all";
     let assetMultiMode = false;
     const selectedStudioAssetIds = new Set();
+    // Shift-range anchor, tracked by id so filter re-renders stay stable.
+    let assetAnchorId = null;
 
     const multiToggleBtn = element("button", "waxa-studio-btn", "多选");
     multiToggleBtn.type = "button";
@@ -1334,6 +1336,8 @@ function paintEpisodesTab(host) {
     assetSection.append(filterBar, assetBodyHost);
 
     const renderProjectAssetsBody = () => {
+        multiToggleBtn.textContent = assetMultiMode ? "完成选择" : "多选";
+        multiToggleBtn.classList.toggle("is-accent-outline", assetMultiMode);
         filterBar.replaceChildren();
         assetBodyHost.replaceChildren();
         if (_studioAssetMasonryObserver) _studioAssetMasonryObserver.disconnect();
@@ -1373,10 +1377,36 @@ function paintEpisodesTab(host) {
         if (assetMultiMode || selectedStudioAssetIds.size > 0) {
             const bulkBar = element("div");
             bulkBar.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-radius:8px;background:#ffffff;border:1px solid var(--waxa-prj-line);margin-bottom:10px;";
-            bulkBar.append(element("span", "waxa-studio-label", `已选中：${selectedStudioAssetIds.size}`));
+            const countLabel = element(
+                "span",
+                "waxa-studio-label js-asset-sel-count",
+                selectedStudioAssetIds.size
+                    ? `已选中：${selectedStudioAssetIds.size}`
+                    : "拖动框选，Shift 增集 · Ctrl 交集 · Alt 新建集",
+            );
+
+            const selectAllBtn = element("button", "waxa-studio-btn", "全选");
+            selectAllBtn.type = "button";
+            selectAllBtn.dataset.bulk = "all";
+            selectAllBtn.addEventListener("click", () => {
+                assetMultiMode = true;
+                for (const a of list) selectedStudioAssetIds.add(a.id);
+                assetAnchorId = list.length ? list[list.length - 1].id : assetAnchorId;
+                paintAssetSelection();
+            });
+            const clearSelBtn = element("button", "waxa-studio-btn", "取消选择");
+            clearSelBtn.type = "button";
+            clearSelBtn.dataset.bulk = "clear";
+            clearSelBtn.disabled = selectedStudioAssetIds.size === 0;
+            clearSelBtn.addEventListener("click", () => {
+                selectedStudioAssetIds.clear();
+                assetAnchorId = null;
+                paintAssetSelection();
+            });
 
             const mergeBtn = element("button", "waxa-studio-btn is-primary", "合并为多版本资产集");
             mergeBtn.type = "button";
+            mergeBtn.dataset.bulk = "merge";
             mergeBtn.disabled = selectedStudioAssetIds.size < 2;
             mergeBtn.addEventListener("click", async () => {
                 const ids = [...selectedStudioAssetIds];
@@ -1406,6 +1436,7 @@ function paintEpisodesTab(host) {
             }
             const applyTypeBtn = element("button", "waxa-studio-btn", "应用分类");
             applyTypeBtn.type = "button";
+            applyTypeBtn.dataset.bulk = "type";
             applyTypeBtn.disabled = selectedStudioAssetIds.size === 0;
             applyTypeBtn.addEventListener("click", async () => {
                 await call("/waxa/projects/assets", {
@@ -1419,6 +1450,7 @@ function paintEpisodesTab(host) {
 
             const bulkDelBtn = element("button", "waxa-studio-btn is-danger", "批量移除");
             bulkDelBtn.type = "button";
+            bulkDelBtn.dataset.bulk = "delete";
             bulkDelBtn.disabled = selectedStudioAssetIds.size === 0;
             bulkDelBtn.addEventListener("click", async () => {
                 const ok = await openConfirmModal({
@@ -1438,6 +1470,7 @@ function paintEpisodesTab(host) {
 
             const groupBtn = element("button", "waxa-studio-btn", "归入集合");
             groupBtn.type = "button";
+            groupBtn.dataset.bulk = "group";
             groupBtn.disabled = selectedStudioAssetIds.size < 2;
             groupBtn.addEventListener("click", async () => {
                 const ids = [...selectedStudioAssetIds];
@@ -1452,7 +1485,7 @@ function paintEpisodesTab(host) {
                 await reloadProject();
             });
 
-            bulkBar.append(mergeBtn, groupBtn, typeSel, applyTypeBtn, bulkDelBtn);
+            bulkBar.append(countLabel, selectAllBtn, clearSelBtn, mergeBtn, groupBtn, typeSel, applyTypeBtn, bulkDelBtn);
             assetBodyHost.append(bulkBar);
         }
 
@@ -1486,6 +1519,7 @@ function paintEpisodesTab(host) {
                 "article",
                 `waxa-studio-asset-card${isSel ? " is-selected" : ""}${isArchivedAsset ? " is-archived-card" : ""}`,
             );
+            card.dataset.assetId = item.id;
             card.style.cursor = "pointer";
 
             const cover = element("div", "waxa-studio-asset-cover waxa-corner-host");
@@ -1526,10 +1560,11 @@ function paintEpisodesTab(host) {
                 cb.title = "选择该资产";
                 cb.style.cssText = "width:15px;height:15px;margin:0;display:block;cursor:pointer;";
                 cb.addEventListener("click", (e) => {
+                    // State is owned by the selection Set; prevent the native
+                    // toggle from fighting paintAssetSelection().
+                    e.preventDefault();
                     e.stopPropagation();
-                    if (cb.checked) selectedStudioAssetIds.add(item.id);
-                    else selectedStudioAssetIds.delete(item.id);
-                    renderProjectAssetsBody();
+                    applyAssetClick(item, e);
                 });
                 tl.append(cb);
                 cover.append(tl);
@@ -1632,25 +1667,181 @@ function paintEpisodesTab(host) {
             titleEl.title = item.name;
             bottom.append(titleEl);
             card.append(cover, bottom);
-            card.addEventListener("click", () => {
-                if (assetMultiMode) {
-                    if (selectedStudioAssetIds.has(item.id)) selectedStudioAssetIds.delete(item.id);
-                    else selectedStudioAssetIds.add(item.id);
-                    renderProjectAssetsBody();
-                } else {
-                    openStudioAssetDetailModal(proj, item);
-                }
+            card.addEventListener("click", (e) => {
+                applyAssetClick(item, e);
             });
             assetGrid.append(card);
         }
         assetBodyHost.append(assetGrid);
         observeStudioAssetMasonryGrid(assetGrid, assetBodyHost);
+
+        // In-place repaint keeps marquee drags cheap (no masonry rebuild).
+        function paintAssetSelection() {
+            const grid = assetBodyHost.querySelector(".waxa-studio-asset-grid");
+            if (grid) {
+                for (const cardEl of grid.children) {
+                    const id = cardEl.dataset.assetId;
+                    if (!id) continue;
+                    const on = selectedStudioAssetIds.has(id);
+                    cardEl.classList.toggle("is-selected", on);
+                    const cb = cardEl.querySelector('input[type="checkbox"]');
+                    if (cb) cb.checked = on;
+                }
+            }
+            const n = selectedStudioAssetIds.size;
+            const countEl = assetBodyHost.querySelector(".js-asset-sel-count");
+            if (countEl) {
+                countEl.textContent = n
+                    ? `已选中：${n}`
+                    : "拖动框选，Shift 增集 · Ctrl 交集 · Alt 新建集";
+            }
+            const setBtn = (name, disabled) => {
+                const btn = assetBodyHost.querySelector(`[data-bulk="${name}"]`);
+                if (btn) btn.disabled = disabled;
+            };
+            setBtn("merge", n < 2);
+            setBtn("type", n === 0);
+            setBtn("delete", n === 0);
+            setBtn("group", n < 2);
+            setBtn("clear", n === 0);
+        }
+
+        // Click semantics: Shift extends the range from the anchor, Ctrl/Cmd
+        // toggles one card, Alt starts a fresh set with just that card. Plain
+        // clicks open the detail modal until multi-select is engaged.
+        function applyAssetClick(item, event) {
+            const wasMulti = assetMultiMode;
+            const shift = event.shiftKey;
+            const ctrl = event.ctrlKey || event.metaKey;
+            const alt = event.altKey;
+            if (!wasMulti && !shift && !ctrl && !alt) {
+                openStudioAssetDetailModal(proj, item);
+                return;
+            }
+            if (!wasMulti) assetMultiMode = true;
+            const idx = list.findIndex((a) => a.id === item.id);
+            const anchorIdx = list.findIndex((a) => a.id === assetAnchorId);
+            if (shift && anchorIdx >= 0 && idx >= 0) {
+                const lo = Math.min(anchorIdx, idx);
+                const hi = Math.max(anchorIdx, idx);
+                for (let i = lo; i <= hi; i += 1) selectedStudioAssetIds.add(list[i].id);
+            } else if (alt) {
+                selectedStudioAssetIds.clear();
+                selectedStudioAssetIds.add(item.id);
+            } else if (ctrl) {
+                if (selectedStudioAssetIds.has(item.id)) selectedStudioAssetIds.delete(item.id);
+                else selectedStudioAssetIds.add(item.id);
+            } else if (selectedStudioAssetIds.has(item.id)) {
+                selectedStudioAssetIds.delete(item.id);
+            } else {
+                selectedStudioAssetIds.add(item.id);
+            }
+            assetAnchorId = item.id;
+            if (!wasMulti) renderProjectAssetsBody();
+            else paintAssetSelection();
+        }
+
+        // Rubber-band selection. Set algebra against the drag origin:
+        // Shift = union (增集), Ctrl = intersect (交集), Alt / plain = replace.
+        assetGrid.addEventListener("pointerdown", (event) => {
+            if (event.pointerType && event.pointerType !== "mouse") return;
+            if (event.button !== 0) return;
+            if (event.target.closest("button, input, select, textarea, a, label, audio")) return;
+            const startX = event.clientX;
+            const startY = event.clientY;
+            const base = new Set(selectedStudioAssetIds);
+            const mode = event.ctrlKey || event.metaKey
+                ? "intersect"
+                : event.shiftKey
+                    ? "add"
+                    : "replace";
+            let active = false;
+            let band = null;
+            let hitGrid = assetGrid;
+
+            const finish = (upEvent) => {
+                window.removeEventListener("pointermove", onMove, true);
+                window.removeEventListener("pointerup", finish, true);
+                window.removeEventListener("pointercancel", finish, true);
+                band?.remove();
+                if (active && upEvent?.type !== "pointercancel") {
+                    // Swallow the click that ends the drag so it does not open
+                    // the asset detail modal.
+                    const swallow = (clickEvent) => {
+                        clickEvent.stopPropagation();
+                        clickEvent.preventDefault();
+                    };
+                    window.addEventListener("click", swallow, true);
+                    window.setTimeout(
+                        () => window.removeEventListener("click", swallow, true),
+                        120,
+                    );
+                }
+            };
+
+            const onMove = (moveEvent) => {
+                const rect = {
+                    left: Math.min(startX, moveEvent.clientX),
+                    top: Math.min(startY, moveEvent.clientY),
+                    right: Math.max(startX, moveEvent.clientX),
+                    bottom: Math.max(startY, moveEvent.clientY),
+                };
+                if (!active) {
+                    if (rect.right - rect.left < 5 && rect.bottom - rect.top < 5) return;
+                    active = true;
+                    if (!assetMultiMode) {
+                        assetMultiMode = true;
+                        renderProjectAssetsBody();
+                        hitGrid = assetBodyHost.querySelector(".waxa-studio-asset-grid");
+                    }
+                    band = element("div", "waxa-studio-marquee");
+                    document.body.append(band);
+                }
+                band.style.left = `${rect.left}px`;
+                band.style.top = `${rect.top}px`;
+                band.style.width = `${rect.right - rect.left}px`;
+                band.style.height = `${rect.bottom - rect.top}px`;
+
+                const hits = new Set();
+                if (hitGrid) {
+                    for (const cardEl of hitGrid.children) {
+                        const box = cardEl.getBoundingClientRect();
+                        const overlap =
+                            box.left < rect.right &&
+                            box.right > rect.left &&
+                            box.top < rect.bottom &&
+                            box.bottom > rect.top;
+                        if (overlap && cardEl.dataset.assetId) hits.add(cardEl.dataset.assetId);
+                    }
+                }
+                let next;
+                if (mode === "add") {
+                    next = new Set(base);
+                    for (const id of hits) next.add(id);
+                } else if (mode === "intersect") {
+                    next = new Set([...base].filter((id) => hits.has(id)));
+                } else {
+                    next = hits;
+                }
+                selectedStudioAssetIds.clear();
+                for (const id of next) selectedStudioAssetIds.add(id);
+                paintAssetSelection();
+            };
+
+            window.addEventListener("pointermove", onMove, true);
+            window.addEventListener("pointerup", finish, true);
+            window.addEventListener("pointercancel", finish, true);
+        });
+
+        paintAssetSelection();
     };
 
     multiToggleBtn.addEventListener("click", () => {
         assetMultiMode = !assetMultiMode;
-        if (!assetMultiMode) selectedStudioAssetIds.clear();
-        multiToggleBtn.classList.toggle("is-accent-outline", assetMultiMode);
+        if (!assetMultiMode) {
+            selectedStudioAssetIds.clear();
+            assetAnchorId = null;
+        }
         renderProjectAssetsBody();
     });
     renderProjectAssetsBody();

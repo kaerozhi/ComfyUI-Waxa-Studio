@@ -85,9 +85,9 @@ Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编
 
 - `GET /waxa/projects/list?include_archived=0` → `{ "projects": [ { "id", "title", "name", "episode_count", "shot_count", "asset_count", ... } ] }`（同时带 `episodes`/`clips`/`resources` 兼容别名）。
 - `GET /waxa/projects/choices` — 节点下拉用项目选项。
-- `GET /waxa/projects/episode_choices?project_id=<pid>` — 分集选项。
-- `GET /waxa/projects/asset_choices?project_id=<pid>&episode_id=<eid>` — 项目资产（角色/场景/道具/风格参考等）选项。
-- `GET /waxa/projects/audio_choices?project_id=<pid>&episode_id=<eid>` — 音频资产选项。
+- `GET /waxa/projects/episode_choices?project=<pid>` — 分集选项；加 `structured=1` 返回 `items`。
+- `GET /waxa/projects/asset_choices?project=<pid>&episode_id=<eid>&structured=1&media_kind=image|video|audio` — 项目资产（角色/场景/道具/风格参考等）选项。`episode_id` 为空只返回项目公用资产；传入单集 ID 时返回“项目公用 + 该单集资产”。
+- `GET /waxa/projects/audio_choices?project=<pid>&episode_id=<eid>` — 音频资产选项，单集过滤规则同上。
 
 ### 3.2 读取项目与生产计划
 
@@ -104,6 +104,16 @@ Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编
 - `POST /waxa/projects/create` — JSON `{ "title" | "name", ... }`。
 - `POST /waxa/projects/update` — `{ "id", ... }`。
 - `DELETE /waxa/projects/delete?id=<pid>`。
+
+### 3.4 项目 / 单集资产管理（`/waxa/projects/assets`、`/upload_studio_asset`）
+
+- `POST /waxa/projects/assets`，JSON body 含 `project_id`，按 `action` 分发：
+  - `create` / `update` — 新建或更新设定资产（`type`、`name`、`summary`、`appearance_prompt`、`active_asset_id`、`parent_id`、`episode_id`、`lifecycle`）。`episode_id` 为空表示项目公用资产，填入则仅该单集可见。
+  - `add_version` / `remove_version` — 为设定资产追加或移除版本。
+  - `group` / `set_default` / `merge` — 合并为多版本或归组为父子集合并指定默认子资产。
+  - `move` / `copy` — 跨项目或「项目公用 ↔ 指定单集」移动/复制资产（传 `studio_asset_id`、`target_project_id`、`target_episode_id`）。
+  - `bulk_type` / `bulk_delete` / `delete` / `delete_file` — 批量改类或删除记录/媒体文件。
+- `POST /waxa/projects/upload_studio_asset` — multipart 上传本地图片/视频/音频直接创建设定资产（字段：`project`、`episode_id` 可选、`type`、`name`、`file`）。
 
 ## 4. 剧本导入与分镜编排（`/waxa/projects/shots`、`/import_script`）
 
@@ -125,17 +135,20 @@ Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编
 | action | 用途 |
 | --- | --- |
 | `create` | 新建分镜 |
-| `update` | 更新分镜元数据（标题、提示词、时长、景别、参考资产等） |
+| `update` | 更新分镜元数据（标题、提示词、时长、景别、参考资产、`finalized`、`agent_feedback` 等） |
 | `add_version` | 给分镜追加一个生成版本 |
 | `reorder` | 调整时间轴顺序 |
+| `move` / `copy` | 跨位置或跨项目/单集移动、复制分镜 |
 | `delete` / `delete_batch` | 删除单个 / 批量分镜 |
 | `archive_batch` | 批量归档 |
+| `finalize_batch` | 批量设置/取消定稿锁（`finalized`: `true` / `false`） |
 | `merge_versions` | 合并版本 |
 | `split` | 拆分分镜 |
-| `dissolve_group` | 解散分镜组 |
-| `archive_group` | 整组归档 |
+| `dissolve_group` / `archive_group` / `delete_group` | 解散 / 整组归档 / 删除场景或幕组 |
 | `replace_asset` | 替换分镜引用的资产 |
 | `link_long_take` / `unlink_long_take` | 绑定 / 解除长镜头组 |
+
+> **定稿锁与返修意见**：读取分镜或 `plan` 时，若 `finalized=true`（已定稿），Agent **禁止自动覆盖或重绘该分镜**；若存在非空 `agent_feedback`（用户修订意见），应优先按该意见修改提示词并追加新版本。
 
 ## 5. 文档与占位槽位（`/waxa/projects/documents`）
 
@@ -183,7 +196,7 @@ Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编
 ### 6.2 其他工具接口
 
 - `GET /waxa/tools/list?capability=<cap>` — 按优先级列出全部已扫描工作流与远程 API。
-- `GET /waxa/tools/loras?category=<...>&base_model=<...>` — 分类 LoRA。
+- `GET /waxa/tools/loras?category=<...>&base_model=<...>` — 分类 LoRA；`category` 为 8 个单层分类之一：`action` / `art` / `characters` / `edit` / `nsfw` / `realistic` / `semi_realistic` / `turbo`。
 - `GET /waxa/tools/cover` / `/waxa/tools/lora_cover` — 封面图。
 - `GET/POST /waxa/tools/bindings` — 各作用域（全局/项目/分集）对能力的工作流与 LoRA 绑定。
 - `GET/POST /waxa/projects/asset_recipes?studio_asset_id=<sa>` — 角色 LoRA 配方；`POST` `action`：`save` / `delete` / `extract`（从参考图元数据提取并保存）。
@@ -198,6 +211,7 @@ Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编
 - `WaxaLoadProjectAsset` — 绑定项目角色 / 场景 / 道具 / 风格参考，输出参考图与 `project_name`。
 - `WaxaLoadProjectAudio` — 绑定语音参考 / 台词 / BGM / 音效。
 - `WaxaLoadProjectVideo` — 绑定参考视频（输出参考帧、参考音轨与视频）。
+- 三个加载节点的资产面板均提供“归属”选择：项目公用或指定单集；指定单集时同时列出公用资产与该集私有资产。节点执行按选中的 `studio_asset_id` 解析媒体，不依赖当前归属过滤。
 
 **保存节点**
 
@@ -211,7 +225,7 @@ Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编
 Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vN.ext
 ```
 
-保存节点的目标项目支持 `__auto__`（沿用当前项目/分集）；标题、描述、附加标签可随节点参数写入资产元数据。
+保存节点的目标项目支持 `__auto__`（沿用当前项目/分集）；`filename_prefix` 支持 ComfyUI `%date:...%` 与 `%Node.widget%` 占位符展开并自动校验保留字符；标题、描述、附加标签可随节点参数写入资产元数据。
 
 ## 8. 音频 cue 与分集元数据
 
@@ -285,13 +299,14 @@ python mcp_server.py --db <waxa_studio.db> [--output-dir <Output>]
 ## 13. 其他后端能力（参考索引）
 
 - 视频处理：`POST /waxa/video/probe`、`/waxa/video/stitch`、`/waxa/video/project`；`GET /waxa/video/progress`。
+- NLE 工程导出：`POST /waxa/projects/export`（`format`: `fcp7_xml` / `jianying` / `edl`、`fps`: `24|25|30|60`，可选 `act` / `scene`，导出含视频内嵌音轨与音频 cue）。
 - 拼图：`POST /waxa/montage`。
 - 素材整理：`GET/POST /waxa/organize/config`；`POST /waxa/organize/preview`、`/waxa/organize/run`、`/waxa/organize/file`。
 - 发布：`GET/POST /waxa/publish/settings`、`GET/POST /waxa/settings/general`、`POST /waxa/publish/piclist/heartbeat`、`/waxa/publish/piclist/upload`、`GET /waxa/providers`。
 
 ## 14. 推荐 Agent 工作顺序
 
-1. `GET /waxa/projects/list` 找目标项目；`GET /waxa/projects/plan?scope=workspace` 看全局缺口，或单集 `plan` 看本集缺口。
+1. `GET /waxa/projects/list` 找目标项目；`GET /waxa/projects/plan?scope=workspace` 看全局缺口，或单集 `plan` 看本集缺口；跳过 `finalized=true` 的已定稿分镜，优先处理带 `agent_feedback` 的返修分镜。
 2. 按能力 `GET /waxa/tools/resolve` 取所选工作流、默认 LoRA 与匹配角色配方；需要参考图/音视频时用 `asset_choices` / `audio_choices` 或素材检索定位。
 3. 生成前把角色/场景/道具通过加载节点（或 HTTP 绑定）记录为 `asset_refs`；长镜头组先串行排好顺序。
 4. 生成结果由保存节点入库，或经 MCP `fill_shot_from_file` / `fill_document_slot` 回写到对应分镜/槽位。

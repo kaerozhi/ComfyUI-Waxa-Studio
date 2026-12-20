@@ -85,9 +85,9 @@ Every endpoint is prefixed with `/waxa`. Media is served through `/waxa/media/fi
 
 - `GET /waxa/projects/list?include_archived=0` → `{ "projects": [ { "id", "title", "name", "episode_count", "shot_count", "asset_count", ... } ] }` (compatibility aliases `episodes`/`clips`/`resources` are also provided).
 - `GET /waxa/projects/choices` — project choices for node dropdowns.
-- `GET /waxa/projects/episode_choices?project_id=<pid>` — episode choices.
-- `GET /waxa/projects/asset_choices?project_id=<pid>&episode_id=<eid>` — project asset choices (characters/scenes/props/style refs).
-- `GET /waxa/projects/audio_choices?project_id=<pid>&episode_id=<eid>` — audio asset choices.
+- `GET /waxa/projects/episode_choices?project=<pid>` — episode choices; add `structured=1` for `items`.
+- `GET /waxa/projects/asset_choices?project=<pid>&episode_id=<eid>&structured=1&media_kind=image|video|audio` — project asset choices (characters/scenes/props/style refs). An empty `episode_id` returns project-wide assets only; a specific episode returns project-wide assets plus that episode's private assets.
+- `GET /waxa/projects/audio_choices?project=<pid>&episode_id=<eid>` — audio asset choices with the same episode scoping rules.
 
 ### 3.2 Read project & production plan
 
@@ -104,6 +104,16 @@ Every endpoint is prefixed with `/waxa`. Media is served through `/waxa/media/fi
 - `POST /waxa/projects/create` — JSON `{ "title" | "name", ... }`.
 - `POST /waxa/projects/update` — `{ "id", ... }`.
 - `DELETE /waxa/projects/delete?id=<pid>`.
+
+### 3.4 Project & Episode Studio Assets (`/waxa/projects/assets`, `/upload_studio_asset`)
+
+- `POST /waxa/projects/assets`, JSON body with `project_id`, dispatched by `action`:
+  - `create` / `update` — create or update a studio asset (`type`, `name`, `summary`, `appearance_prompt`, `active_asset_id`, `parent_id`, `episode_id`, `lifecycle`). An empty `episode_id` makes it project-wide; setting `episode_id` scopes it to that episode only.
+  - `add_version` / `remove_version` — append or remove a version on a studio asset.
+  - `group` / `set_default` / `merge` — merge into multi-version or group into a parent/child collection and set the default child.
+  - `move` / `copy` — move or copy an asset across projects or between project-wide and episode scope (`studio_asset_id`, `target_project_id`, `target_episode_id`).
+  - `bulk_type` / `bulk_delete` / `delete` / `delete_file` — batch retype or delete records / underlying media.
+- `POST /waxa/projects/upload_studio_asset` — multipart upload of a local image/video/audio file directly as a studio asset (`project`, optional `episode_id`, `type`, `name`, `file`).
 
 ## 4. Script Import & Storyboard Editing (`/waxa/projects/shots`, `/import_script`)
 
@@ -125,17 +135,20 @@ Every endpoint is prefixed with `/waxa`. Media is served through `/waxa/media/fi
 | action | Purpose |
 | --- | --- |
 | `create` | Create a shot |
-| `update` | Update shot metadata (title, prompt, duration, shot size, reference assets, …) |
+| `update` | Update shot metadata (title, prompt, duration, shot size, reference assets, `finalized`, `agent_feedback`, …) |
 | `add_version` | Append a generated version to the shot |
 | `reorder` | Reorder on the timeline |
+| `move` / `copy` | Move or copy shots across positions or across projects/episodes |
 | `delete` / `delete_batch` | Delete one / batch-delete shots |
 | `archive_batch` | Batch archive |
+| `finalize_batch` | Batch lock/unlock finalized status (`finalized`: `true` / `false`) |
 | `merge_versions` | Merge versions |
 | `split` | Split a shot |
-| `dissolve_group` | Dissolve a shot group |
-| `archive_group` | Archive a whole group |
+| `dissolve_group` / `archive_group` / `delete_group` | Dissolve / archive / delete an act or scene group |
 | `replace_asset` | Replace the asset referenced by the shot |
 | `link_long_take` / `unlink_long_take` | Bind / unbind a long-take group |
+
+> **Finalized lock & revision feedback**: when inspecting shots or `plan`, NEVER overwrite or regenerate a shot with `finalized=true`; when `agent_feedback` is non-empty, prioritize revising the prompt and appending a new version per the user's feedback.
 
 ## 5. Documents & Placeholder Slots (`/waxa/projects/documents`)
 
@@ -183,7 +196,7 @@ Before generating images, videos, or audio for a project/episode, **query the to
 ### 6.2 Other tool endpoints
 
 - `GET /waxa/tools/list?capability=<cap>` — all scanned workflows and remote APIs in priority order.
-- `GET /waxa/tools/loras?category=<...>&base_model=<...>` — categorized LoRAs.
+- `GET /waxa/tools/loras?category=<...>&base_model=<...>` — categorized LoRAs; `category` is one of the 8 flat categories: `action` / `art` / `characters` / `edit` / `nsfw` / `realistic` / `semi_realistic` / `turbo`.
 - `GET /waxa/tools/cover` / `/waxa/tools/lora_cover` — cover images.
 - `GET/POST /waxa/tools/bindings` — per-scope (global/project/episode) workflow and LoRA bindings per capability.
 - `GET/POST /waxa/projects/asset_recipes?studio_asset_id=<sa>` — character LoRA recipes; `POST` `action`: `save` / `delete` / `extract` (extract and save from reference-sheet metadata).
@@ -198,6 +211,7 @@ Use these nodes in ComfyUI workflows for a Waxa project (category `Waxa Tools`):
 - `WaxaLoadProjectAsset` — bind a project character / scene / prop / style reference; outputs reference images and `project_name`.
 - `WaxaLoadProjectAudio` — bind voice reference / dialogue / BGM / SFX.
 - `WaxaLoadProjectVideo` — bind a reference video (outputs reference frames, reference audio track, and video).
+- All three pickers provide an ownership selector for project-wide or one episode's assets. When an episode is selected, the list contains both project-wide assets and that episode's private assets. Execution resolves media from each selected `studio_asset_id` and does not depend on the active filter.
 
 **Save nodes**
 
@@ -211,7 +225,7 @@ Save nodes write outputs to the ComfyUI output directory and register them in th
 Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vN.ext
 ```
 
-Save-node targets support `__auto__` (reuse the current project/episode); title, description, and extra tags can be written to asset metadata via node parameters.
+Save-node targets support `__auto__` (reuse the current project/episode); `filename_prefix` expands ComfyUI `%date:...%` and `%Node.widget%` tokens and validates reserved path characters; title, description, and extra tags can be written to asset metadata via node parameters.
 
 ## 8. Audio Cues & Episode Metadata
 
@@ -285,13 +299,14 @@ python mcp_server.py --db <waxa_studio.db> [--output-dir <Output>]
 ## 13. Other Backend Capabilities (Reference Index)
 
 - Video: `POST /waxa/video/probe`, `/waxa/video/stitch`, `/waxa/video/project`; `GET /waxa/video/progress`.
+- NLE Export: `POST /waxa/projects/export` (`format`: `fcp7_xml` / `jianying` / `edl`, `fps`: `24|25|30|60`, optional `act` / `scene`; includes embedded video audio tracks and audio cues).
 - Montage: `POST /waxa/montage`.
 - Asset organization: `GET/POST /waxa/organize/config`; `POST /waxa/organize/preview`, `/waxa/organize/run`, `/waxa/organize/file`.
 - Publishing: `GET/POST /waxa/publish/settings`, `GET/POST /waxa/settings/general`, `POST /waxa/publish/piclist/heartbeat`, `/waxa/publish/piclist/upload`, `GET /waxa/providers`.
 
 ## 14. Recommended Agent Workflow
 
-1. `GET /waxa/projects/list` to find the target project; `GET /waxa/projects/plan?scope=workspace` for global gaps, or the episode `plan` for episode gaps.
+1. `GET /waxa/projects/list` to find the target project; `GET /waxa/projects/plan?scope=workspace` for global gaps, or the episode `plan` for episode gaps; skip `finalized=true` shots and prioritize shots with `agent_feedback`.
 2. Per capability, `GET /waxa/tools/resolve` for the selected workflow, default LoRAs, and matched character recipes; use `asset_choices` / `audio_choices` or asset search when reference images/audio/video are needed.
 3. Before generating, record characters/scenes/props as `asset_refs` via load nodes (or HTTP binding); order long-take groups serially first.
 4. Generated media is registered by save nodes, or written back to the shot/slot via MCP `fill_shot_from_file` / `fill_document_slot`.

@@ -154,10 +154,17 @@ const STRINGS = {
         projectAdd: "加入项目…",
         projectOnlyVideo: "只有视频能进分镜时间轴",
         projectTitle: "加入项目",
-        projectSubtitle: "把选中的 {n} 条视频放进一个项目的分镜时间轴",
+        projectSubtitle: "把选中的 {n} 个资产加入项目，可选择分镜或项目/单集资产",
         projectPick: "项目",
-        projectTarget: "加到",
+        projectImportPosition: "导入位置",
+        projectEpisode: "单集",
+        projectTarget: "加到位置",
+        projectAssetScope: "归属（项目公用 / 指定单集）",
+        projectPublicScope: "项目公用资产（所有单集可见）",
+        projectEpisodeScope: "仅单集：{name}",
         projectNewScene: "（末尾新建场景）",
+        projectSceneCount: "{n} 镜",
+        projectDefaultEpisode: "默认单集",
         projectEmpty: "还没有项目，先去项目页新建一个",
         projectOpen: "打开项目",
         projectAddButton: "加入",
@@ -558,10 +565,17 @@ const STRINGS = {
         projectAdd: "Add to project…",
         projectOnlyVideo: "Only video can go on a storyboard",
         projectTitle: "Add to project",
-        projectSubtitle: "Put the {n} selected clip(s) on a project's storyboard",
+        projectSubtitle: "Add {n} selected asset(s) to a project timeline or project/episode library",
         projectPick: "Project",
-        projectTarget: "Into",
+        projectImportPosition: "Import to",
+        projectEpisode: "Episode",
+        projectTarget: "Destination",
+        projectAssetScope: "Ownership (project-wide or one episode)",
+        projectPublicScope: "Project-wide assets (visible to every episode)",
+        projectEpisodeScope: "Episode only: {name}",
         projectNewScene: "(new scene at the end)",
+        projectSceneCount: "{n} clips",
+        projectDefaultEpisode: "Default episode",
         projectEmpty: "No projects yet — create one on the project page",
         projectOpen: "Open project",
         projectAddButton: "Add",
@@ -3533,24 +3547,36 @@ async function openProjectDialog(current) {
         opt.value = val;
         targetSelect.append(opt);
     }
-    const sceneLabel = element("p", "waxa-assets-move-label", T.projectTarget);
-    const sceneSelect = element("select", "waxa-assets-select");
-    sceneSelect.dataset.role = "waxa-scene";
+    const episodeLabel = element("p", "waxa-assets-move-label", T.projectEpisode);
+    const episodeSelect = element("select", "waxa-assets-select");
+    episodeSelect.dataset.role = "waxa-episode";
+    const destinationLabel = element("p", "waxa-assets-move-label", T.projectTarget);
+    const destinationSelect = element("select", "waxa-assets-select");
+    destinationSelect.dataset.role = "waxa-destination";
     const syncTargetVis = () => {
         const isShot = targetSelect.value === "shot";
-        sceneLabel.hidden = !isShot;
-        sceneSelect.hidden = !isShot;
+        episodeLabel.hidden = !isShot;
+        episodeSelect.hidden = !isShot;
+        destinationLabel.textContent = isShot ? T.projectTarget : T.projectAssetScope;
+        destinationLabel.hidden = false;
+        destinationSelect.hidden = false;
     };
-    targetSelect.addEventListener("change", syncTargetVis);
+    episodeSelect.addEventListener("change", () => renderDestinationOptions());
+    targetSelect.addEventListener("change", () => {
+        syncTargetVis();
+        renderDestinationOptions();
+    });
     const status = element("div", "waxa-assets-status");
     status.hidden = true;
     body.append(
         element("p", "waxa-assets-move-label", T.projectPick),
         projectSelect,
-        element("p", "waxa-assets-move-label", "导入位置"),
+        element("p", "waxa-assets-move-label", T.projectImportPosition),
         targetSelect,
-        sceneLabel,
-        sceneSelect,
+        episodeLabel,
+        episodeSelect,
+        destinationLabel,
+        destinationSelect,
         status,
     );
     syncTargetVis();
@@ -3572,58 +3598,158 @@ async function openProjectDialog(current) {
         if (event.target === backdrop) dismiss();
     });
 
-    const loadScenes = async () => {
-        sceneSelect.replaceChildren();
-        const none = element("option", null, T.projectNewScene);
-        none.value = "";
-        sceneSelect.append(none);
-        try {
-            const tree = await apiJson(
-                `/waxa/projects/get?id=${encodeURIComponent(projectSelect.value)}`,
-            );
-            for (const [episodeIndex, episode] of (tree?.episodes || []).entries()) {
-                for (const [actIndex, act] of (episode.acts || []).entries()) {
-                    for (const [sceneIndex, scene] of (act.scenes || []).entries()) {
-                        const option = element(
-                            "option",
-                            null,
-                            [
-                                episode.name || `${T.projectEpisode || "EP"} ${episodeIndex + 1}`,
-                                act.name || `幕 ${actIndex + 1}`,
-                                scene.name || `场景 ${sceneIndex + 1}`,
-                            ].join(" · "),
-                        );
-                        option.value = `${episode.id}|${act.id}|${scene.id}`;
-                        sceneSelect.append(option);
-                    }
-                }
-            }
-        } catch {
-            // A project that cannot be read still accepts the new-scene path.
+    let projectTree = { episodes: [], shots: [] };
+    const episodeDisplayName = (episode, index) =>
+        [episode.code, episode.title || episode.name]
+            .filter(Boolean)
+            .join(" ") || `${T.projectEpisode || "EP"} ${index + 1}`;
+    const sceneNumber = (scene) => {
+        const match = String(scene || "").match(/(\d+)/);
+        return match ? Number(match[1]) || 0 : 0;
+    };
+
+    const fillEpisodeOptions = () => {
+        episodeSelect.replaceChildren();
+        const episodes = projectTree.episodes || [];
+        if (!episodes.length) {
+            const option = element("option", null, T.projectDefaultEpisode);
+            option.value = "";
+            episodeSelect.append(option);
+            return;
+        }
+        for (const [index, episode] of episodes.entries()) {
+            const option = element("option", null, episodeDisplayName(episode, index));
+            option.value = episode.id;
+            episodeSelect.append(option);
         }
     };
 
-    projectSelect.addEventListener("change", () => void loadScenes());
-    await loadScenes();
+    const renderDestinationOptions = () => {
+        const isShot = targetSelect.value === "shot";
+        destinationSelect.replaceChildren();
+
+        if (!isShot) {
+            const publicOption = element("option", null, T.projectPublicScope);
+            publicOption.value = "";
+            destinationSelect.append(publicOption);
+            for (const [index, episode] of (projectTree.episodes || []).entries()) {
+                const option = element(
+                    "option",
+                    null,
+                    T.projectEpisodeScope.replace("{name}", episodeDisplayName(episode, index)),
+                );
+                option.value = episode.id;
+                destinationSelect.append(option);
+            }
+            return;
+        }
+
+        const episodeId = episodeSelect.value || "";
+        const episodeShots = (projectTree.shots || []).filter((shot) =>
+            (!episodeId || shot.episode_id === episodeId)
+            && shot.lifecycle !== "archived"
+            && (shot.act || "第一幕") !== "已归档",
+        );
+
+        // The timeline derives ACT/SCN groups from shot rows. For the
+        // "new scene" choice, advance the scene number inside the last act.
+        const endValue = { episode_id: episodeId };
+        const lastShot = episodeShots[episodeShots.length - 1];
+        if (lastShot) {
+            const lastAct = (lastShot.act || "第一幕").trim() || "第一幕";
+            let maxScene = 0;
+            for (const shot of episodeShots) {
+                if (((shot.act || "第一幕").trim() || "第一幕") === lastAct) {
+                    maxScene = Math.max(maxScene, sceneNumber(shot.scene));
+                }
+            }
+            Object.assign(endValue, {
+                act: lastAct,
+                scene: `SCN ${maxScene + 1}`,
+                clip: 1,
+            });
+        }
+        const endOption = element("option", null, T.projectNewScene);
+        endOption.value = JSON.stringify(endValue);
+        destinationSelect.append(endOption);
+
+        const groups = new Map();
+        for (const shot of episodeShots) {
+            const act = (shot.act || "第一幕").trim() || "第一幕";
+            const scene = (shot.scene || "SCN 1").trim() || "SCN 1";
+            const key = JSON.stringify([act, scene]);
+            if (!groups.has(key)) groups.set(key, { act, scene, count: 0 });
+            groups.get(key).count += 1;
+        }
+        for (const group of groups.values()) {
+            const countLabel = T.projectSceneCount.replace("{n}", String(group.count));
+            const option = element(
+                "option",
+                null,
+                `${group.act} · ${group.scene}（${countLabel}）`,
+            );
+            option.value = JSON.stringify({
+                episode_id: episodeId,
+                act: group.act,
+                scene: group.scene,
+                clip: group.count + 1,
+            });
+            destinationSelect.append(option);
+        }
+    };
+
+    const loadProjectTree = async () => {
+        episodeSelect.replaceChildren();
+        destinationSelect.replaceChildren();
+        try {
+            projectTree = await apiJson(
+                `/waxa/projects/get?id=${encodeURIComponent(projectSelect.value)}`,
+            );
+        } catch {
+            // A project that cannot be read still accepts the fallback path.
+            projectTree = { episodes: [], shots: [] };
+        }
+        fillEpisodeOptions();
+        renderDestinationOptions();
+    };
+
+    projectSelect.addEventListener("change", () => void loadProjectTree());
+    await loadProjectTree();
 
     confirm.addEventListener("click", async () => {
         if (confirm.disabled) return;
         confirm.disabled = true;
         status.hidden = true;
-        const [episodeId, actId, sceneId] = String(sceneSelect.value || "").split("|");
+        const targetKind = targetSelect.value || "shot";
+        const isShot = targetKind === "shot";
+        let episodeId = "";
+        let placement = {};
+        if (isShot) {
+            try {
+                placement = JSON.parse(destinationSelect.value || "{}");
+            } catch {
+                placement = {};
+            }
+            episodeId = placement.episode_id || episodeSelect.value || "";
+        } else {
+            episodeId = destinationSelect.value || "";
+        }
+        const requestBody = {
+            id: projectSelect.value,
+            target_kind: targetKind,
+            asset_ids: chosen.map((asset) => asset.id),
+            episode_id: episodeId || undefined,
+        };
+        if (isShot && placement.act && placement.scene) {
+            requestBody.act = placement.act;
+            requestBody.scene = placement.scene;
+            requestBody.clip = placement.clip || 1;
+        }
         try {
-            const targetKind = targetSelect.value || "shot";
             const result = await apiJson("/waxa/projects/clips", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    id: projectSelect.value,
-                    target_kind: targetKind,
-                    asset_ids: chosen.map((asset) => asset.id),
-                    episode_id: targetKind === "shot" ? (episodeId || undefined) : undefined,
-                    act_id: targetKind === "shot" ? (actId || undefined) : undefined,
-                    scene_id: targetKind === "shot" ? (sceneId || undefined) : undefined,
-                }),
+                body: JSON.stringify(requestBody),
             });
             toast("ok", T.projectTitle, T.projectAdded.replace("{n}", String(result?.added || chosen.length)));
             backdrop.remove();

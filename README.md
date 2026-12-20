@@ -287,7 +287,7 @@ python main.py ... --enable-assets --listen
 - **批量接口**：`POST /waxa/assets/batch` 在一个服务端请求/事务里处理最多 500 个资产的 `rate`、`tag_add`、`tag_remove` 与删除/归档；单项删除失败不会中断其余项目。移动、批量版本读取与打包下载也在服务端工作线程内批量执行。
 - **项目摘要同步**：`GET /waxa/projects/summary?id=<项目ID>` 只返回元数据、精简分集、计数与 revision/signature，不读取媒体、版本或资产属性；`/waxa/projects/get?id=...&view=summary` 为兼容别名。后台轮询先比较摘要签名，项目未变化时不下载完整项目，同秒多次写入也能靠 SQLite revision 识别。
 - **文件事务**：重命名、目录校准及自动整理在执行前后写入 JSONL 操作日志（默认 `waxa_operations.jsonl`，可用 `WAXA_OPERATION_LOG` 指定）；中途移动或数据库更新失败时按逆序回滚。导出到剪映不覆盖已有草稿，Windows 保留名和非法字符会完整转义。
-- **版本与启动**：Python 版本唯一来源为 `waxa_version.py`（当前 `0.8.4`），页面版本、cache query、Civitai User-Agent 与 MCP 信息统一引用；`pyproject.toml` 声明 ComfyUI/standalone/video/test 可选依赖，`requirements-standalone.txt` 供独立服务使用，`start_waxa_studio.bat` 只负责定位 Python 并把参数交给 `standalone.py`。
+- **版本与启动**：Python 版本唯一来源为 `waxa_version.py`（当前 `0.8.10`），页面版本、cache query、Civitai User-Agent 与 MCP 信息统一引用；`pyproject.toml` 声明 ComfyUI/standalone/video/test 可选依赖，`requirements-standalone.txt` 供独立服务使用，`start_waxa_studio.bat` 只负责定位 Python 并把参数交给 `standalone.py`。
 - **外部 Agent 对接**：后端不内置 AI 聊天 / 生成接口，也不维护独立的模型配置。外部 Agent 通过两条路径接入：一是运行中的 Web 服务开放的 HTTP+JSON 接口（接口清单与鉴权方式见 `skills/waxa-studio/SKILL.md`），Agent 可读取项目 / 分集 / 分镜 / 资产与生产缺口，并把生成结果回写到对应分镜；二是可选的 stdio MCP 服务器 `mcp_server.py`（`python mcp_server.py --db <waxa_studio.db> [--output-dir <output>]`），供支持 MCP 的 Agent 经标准输入输出调用同一套项目数据。灵感库与提示词仍保存在本地项目库，供 Agent 读取与转成项目。
 - **本地验收**：
 
@@ -301,6 +301,13 @@ python scripts/benchmark_assets_mv.py --rows 100000 --json
   GitHub Actions 在 Python 3.11 / 3.12 上执行同样的编译、版本一致性、前端语法与稳定离线回归集。真实资产库不属于测试输入。
 
 ## 版本
+
+- **0.8.10** 项目/单集资产管理强化、NLE 音轨导出完善与 Agent Skill 对齐：项目资产与单集资产卡片均支持 `episode_id` 作用域隔离、`upload_studio_asset` 分集上传、以及「移动到… / 复制到…」跨项目/跨单集转移（同步迁移版本与 LoRA 配方）；`project_add_clips` 归属项目资产时不再误绑定默认分集；NLE FCP7 XML 导出支持视频内嵌音轨与音频 cue 双轨导出；`skills/waxa-studio/SKILL.md` 与 `SKILL.en.md` 同步补全资产 CRUD、LoRA 8 分类、`finalized`/`agent_feedback`、前缀 Token 与 NLE 导出说明。
+- **0.8.9** 分镜定稿锁（`finalized`）、Agent 返修意见（`agent_feedback`）与时间轴键盘快捷键。
+- **0.8.8** 本地文件直接登记入共享资产库、移动端侧栏内边距同步与青蛙品牌图标更新。
+- **0.8.7** 视频/图像提示词提取修复（排除 `KSamplerSelect` 等非主采样节点并沿链接追踪采样器/调度器）、资产详情路由与移动端单行工具栏。
+- **0.8.6** 后端模块瘦身、P3 阻塞操作审计与移动端卡片高度修复。
+- **0.8.5** 保存节点 `filename_prefix` 支持 `%date:...%` 与 `%Node.widget%` 占位符展开；独立服务自动识别 ComfyUI 用户目录并共享数据库与配置。
 
 - **0.8.4** 分组工作流完善、后端健壮性加固与时间轴交互修复：幕/场景标题行新增「…」操作菜单，支持专注模式（仅显示当前幕/场景，双击标题进出）、移动到…/复制到…（精确到项目/单集/幕/场景/分镜，可新建项目或单集单独成片，默认在插入处重新划分幕/场景）、解散（并入上一幕/场景）、导出 Resolve/Premiere 兼容 XML 子集、整体归档与删除（分镜不归档、保留在资产库），标题行可折叠/展开；后端完成入参统一校验与 400/404 规范化，写路径失败按逆序回滚并补齐操作日志，项目详情资产读取合并冷/暖缓存，`studio_db.py` 进一步按域拆分为 `studio_db_projects/shots/assets/cuts.py` 子模块，嵌入与独立服务统一 64MB 上传上限，对外错误响应收敛为标准化消息（堆栈、绝对路径与内部列名只写本地日志）；时间轴 PC 端修复根容器高度链导致的列表/详情共用整页滚动问题，分镜列表与右侧详情各自独立滚动，菜单栏与多选操作栏顶部吸附，面包屑下滑收起、上滚恢复，详情改标题即时同步列表，切换分镜时详情复位顶部；补齐分组操作、跨项目移动/复制引用、目标缺失错误码等后端用例，并在 README 补注外部 Agent/MCP 对接路径。
 - **0.8.3** 性能优化、架构瘦身与单集工作流体验升级：`projects/get` 支持按单集懒加载分镜（首屏载荷体积降约 75%），`resolve_library_versions` 与 `_sibling_asset_ids` 改走 `waxa_asset_mv` 索引并加速 `projects/get` 约 20 倍；将 `studio_db.py` 拆分为 `studio_reconcile.py`、`studio_documents.py`、`studio_assets_repo.py`，将 `waxa_project_v070.js` 拆分为 `shot_detail.js`、`storyboard.js`、`episode_home.js`、`asset_picker.js`、`studio_assets.js`，并清理 `waxa_project_v070.css` 中 34.8 KB 遗留规则；移除内置 AI Create / API 配置界面，新增面向外部 Agent 的 `skills/waxa-studio/SKILL.md`；重塑单集主页为 Apple 极简排版（支持简介 `#tag` 自动提取与复制、多版本成片切换、960px 高清封面、单集专属「本集资产」与 Cuts 目录任意音视频扫描及 BGM / 台词 / 音效分类确认）；修复目录迁移重指向重复索引冲突、`/waxa/assets` 首屏闪黑及首页/资产列表音频播放与所属项目关联问题。
