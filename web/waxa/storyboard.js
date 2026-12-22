@@ -2,6 +2,7 @@
 
 import { openConfirmModal, openPromptModal } from "../studio_dialogs.js";
 import { mediaThumbUrl, nextActLabel, parseActNum } from "./project_utils.js";
+import { sendAssetWorkflowToComfyUI } from "./workflow_bridge.js";
 
 export function createStoryboard(ctx) {
     const {
@@ -339,6 +340,8 @@ function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) {
         await reloadProject();
     });
     if (shot.asset_id) {
+        addMenuItem("加载工作流到 ComfyUI", "", () =>
+            sendAssetWorkflowToComfyUI(shot.asset_id, { flash }));
         addMenuItem("归档（隐藏不启用）", "", async () => {
             await call("/waxa/projects/shots", {
                 json: {
@@ -2369,6 +2372,49 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
         const activeIds = new Set(shots.map((s) => s.id));
         return selectedAllShots().filter((s) => activeIds.has(s.id));
     };
+    const selectedAssetIds = () => [
+        ...new Set(
+            selectedActiveShots()
+                .map((s) => String(s.asset_id || "").trim())
+                .filter(Boolean),
+        ),
+    ];
+    const downloadSelectedShotAssets = () => {
+        const ids = selectedAssetIds();
+        if (!ids.length) {
+            flash("所选分镜没有可下载的关联资产", "error");
+            return;
+        }
+        const link = document.createElement("a");
+        link.href = `/waxa/assets/download?ids=${ids.map(encodeURIComponent).join(",")}`;
+        link.rel = "noopener";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        flash(`开始打包下载 ${ids.length} 个资产`, "success");
+    };
+    const mergeSelectedShotVersions = async () => {
+        const ids = selectedAssetIds();
+        if (ids.length < 2) {
+            flash("合并为多版本至少需要 2 个不同的关联资产", "error");
+            return;
+        }
+        timelineKeyBusy = true;
+        try {
+            const result = await call("/waxa/assets/join_versions", {
+                method: "POST",
+                json: { ids },
+            });
+            if (!result?.ok) {
+                throw new Error(result?.error || "合并失败");
+            }
+            flash(`已将 ${result.updated || ids.length} 个资产合并为同一版本集`, "success");
+        } catch (err) {
+            flash(err?.message || "合并版本失败", "error");
+        } finally {
+            timelineKeyBusy = false;
+        }
+    };
     const currentNavShot = () => {
         const bySel = shots.find((s) => s.id === state.selectedShotId);
         if (bySel) return bySel;
@@ -2388,12 +2434,24 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
         const key = ev.key;
         const lowerKey = String(key || "").toLowerCase();
         const isArrow = key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowDown";
+        // T toggles 定稿; F stays free so it keeps meaning "移动到文件夹" across
+        // the app instead of switching jobs on this tab.
+        // Shift+D downloads the mapped assets; plain D/Del/Backspace removes shots.
         const isShortcut = lowerKey === "m" || lowerKey === "a" || lowerKey === "c" || lowerKey === "d"
-            || lowerKey === "delete" || lowerKey === "l" || lowerKey === "f";
+            || lowerKey === "delete" || lowerKey === "backspace" || lowerKey === "l"
+            || lowerKey === "t" || lowerKey === "v";
         if (!isArrow && !isShortcut) return;
 
         if (isShortcut) {
             ev.preventDefault();
+            if (ev.shiftKey && lowerKey === "d") {
+                downloadSelectedShotAssets();
+                return;
+            }
+            if (lowerKey === "v" && !ev.shiftKey) {
+                await mergeSelectedShotVersions();
+                return;
+            }
             if (lowerKey === "l") {
                 if (state.selectedShotIds.size < 2) {
                     flash("连接长镜头需先多选至少 2 个相邻分镜", "error");
@@ -2458,7 +2516,7 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                 return;
             }
 
-            if (lowerKey === "d" || lowerKey === "delete") {
+            if (lowerKey === "d" || lowerKey === "delete" || lowerKey === "backspace") {
                 const targets = selectedAllShots();
                 if (!targets.length) {
                     flash("请先选择分镜", "error");
@@ -2519,7 +2577,7 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                 return;
             }
 
-            if (lowerKey === "f") {
+            if (lowerKey === "t") {
                 const targets = selectedActiveShots();
                 if (!targets.length) {
                     flash("请先选择要定稿或取消定稿的分镜", "error");

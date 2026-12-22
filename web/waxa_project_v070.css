@@ -3751,12 +3751,21 @@ html, body {
 
 :root[data-waxa-theme="dark"] .waxa-studio-cardmenu,
 :root[data-waxa-theme="dark"] .waxa-studio-export-menu {
-    background: rgba(28, 28, 33, 0.94);
-    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.96);
+    border-color: rgba(0, 0, 0, 0.14);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
 }
 
 :root[data-waxa-theme="dark"] .waxa-studio-cardmenu-item {
-    color: #f5f5f7;
+    color: #1d1d1f;
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-cardmenu-item:hover {
+    background: rgba(0, 0, 0, 0.065);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-cardmenu-item.is-danger {
+    color: #d92d20;
 }
 
 /* Empty boxes, Episode Home, Hero, Rows */
@@ -3786,25 +3795,60 @@ html, body {
     color: #1d1d1f;
 }
 
-/* Menus & Modals */
+/* Menus & Modals (contrast-inverted against theme, matching global Assets menu) */
 .waxa-studio-cardmenu,
 .waxa-studio-export-menu {
-    background: rgba(255, 255, 255, 0.94);
-    backdrop-filter: saturate(180%) blur(20px);
-    border: 1px solid rgba(0, 0, 0, 0.1);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+    background: #232a34;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
 }
 
 .waxa-studio-cardmenu-item {
-    color: #1d1d1f;
+    color: #eef2f7;
 }
 
 .waxa-studio-cardmenu-item:hover {
-    background: rgba(0, 0, 0, 0.055);
+    background: rgba(255, 255, 255, 0.12);
 }
 
 .waxa-studio-cardmenu-item.is-danger {
-    color: #d92d20;
+    color: #ff6b6b;
+}
+
+/* Selection check button on studio asset cards (matches .waxa-assets-check) */
+.waxa-studio-asset-check {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 3;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    line-height: 1;
+    color: transparent;
+    cursor: pointer;
+    opacity: 0;
+    border: 1.5px solid rgba(255, 255, 255, 0.85);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.45);
+    transition: opacity 0.12s ease;
+}
+
+.waxa-studio-asset-card:hover .waxa-studio-asset-check,
+.waxa-studio-asset-card.is-selected .waxa-studio-asset-check,
+.waxa-studio-asset-grid.is-multi-mode .waxa-studio-asset-check,
+.waxa-studio-asset-check.is-on,
+.waxa-studio-asset-check:focus-visible {
+    opacity: 1;
+}
+
+.waxa-studio-asset-check.is-on {
+    color: #fff;
+    border-color: transparent;
+    background: var(--waxa-prj-accent, #16a34a);
 }
 
 .waxa-studio-modal-back {

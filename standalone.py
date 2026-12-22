@@ -599,6 +599,12 @@ def create_standalone_app() -> web.Application:
         app.router.add_get("/waxa/assets/download", assets_query.asset_download)
         app.router.add_get("/waxa/assets/versions", assets_query.asset_versions)
         app.router.add_post("/waxa/assets/batch", assets_query.asset_batch)
+        try:
+            from assets_routes import asset_join_versions
+
+            app.router.add_post("/waxa/assets/join_versions", asset_join_versions)
+        except Exception as error:  # noqa: BLE001
+            print(f"[waxa] join_versions route unavailable: {error}")
         app.router.add_get("/waxa/assets/batches", assets_query.asset_batches)
         app.router.add_get("/waxa/assets/duplicates", assets_query.asset_duplicates)
         app.router.add_post("/waxa/assets/duplicates/merge", assets_query.asset_merge_duplicates)
@@ -622,6 +628,7 @@ def create_standalone_app() -> web.Application:
         app.router.add_post("/waxa/assets/delete", standalone_assets_unsupported)
         app.router.add_post("/waxa/assets/move", standalone_assets_unsupported)
         app.router.add_post("/waxa/assets/batch", standalone_assets_unsupported)
+        app.router.add_post("/waxa/assets/join_versions", standalone_assets_unsupported)
         app.router.add_get("/waxa/assets/download", standalone_assets_unsupported)
         app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
 
@@ -750,21 +757,30 @@ def startup_urls(host: str, port: int) -> dict[str, str]:
     return urls
 
 
-def _running_comfy_user_dir() -> Path | None:
-    """Read the ``--user-directory`` from a running ComfyUI process, if any."""
+def _running_comfy_dir_flag(flag_name: str) -> Path | None:
+    """Read a directory CLI flag (e.g. ``--user-directory``, ``--output-directory``) from a running ComfyUI process."""
     try:
         if os.name == "nt":
             out = subprocess.run(
                 [
-                    "wmic", "process", "where", "name='python.exe'",
-                    "get", "CommandLine",
+                    "powershell", "-NoProfile", "-Command",
+                    "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | Select-Object -ExpandProperty CommandLine",
                 ],
                 capture_output=True,
                 text=True,
                 timeout=5,
                 check=False,
             )
-            lines = out.stdout.splitlines()
+            lines = out.stdout.splitlines() if out.returncode == 0 else []
+            if not lines:
+                out2 = subprocess.run(
+                    ["wmic", "process", "where", "name='python.exe'", "get", "CommandLine"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                lines = out2.stdout.splitlines()
         else:
             lines = []
             for pid in os.listdir("/proc"):
@@ -775,17 +791,67 @@ def _running_comfy_user_dir() -> Path | None:
                 except OSError:
                     continue
                 lines.append(raw.replace(b"\0", b" ").decode(errors="ignore"))
+        pat = re.compile(rf"{re.escape(flag_name)}(?:=|\s+)(?:\"([^\"]+)\"|([^\s]+))")
         for line in lines:
-            if "--user-directory" not in line:
+            if flag_name not in line:
                 continue
             if "main.py" not in line and "comfyui" not in line.lower():
                 continue
-            match = re.search(r"--user-directory\s+\"?([^\"]+?)(?:\s+--|\s*$)", line)
+            match = pat.search(line)
             if match:
-                return Path(match.group(1).strip())
+                val = (match.group(1) or match.group(2) or "").strip()
+                if val:
+                    cand = Path(val)
+                    if cand.is_dir():
+                        return cand
     except Exception:  # noqa: BLE001 - detection is best-effort
         return None
     return None
+
+
+def _running_comfy_user_dir() -> Path | None:
+    """Read the ``--user-directory`` from a running ComfyUI process, if any."""
+    return _running_comfy_dir_flag("--user-directory")
+
+
+def _detect_output_dir(plugin_dir: Path, user_dir: str | None) -> str | None:
+    """Locate the active ComfyUI output directory when ``--output-dir`` is omitted."""
+    running = _running_comfy_dir_flag("--output-directory")
+    if running is not None:
+        return str(running)
+    comfy_root = plugin_dir.parents[1] if plugin_dir.parent.name == "custom_nodes" else None
+    if comfy_root is None:
+        return None
+    candidates: list[Path] = []
+    for p in (comfy_root / "output", comfy_root.parent / "Output", comfy_root.parent / "output"):
+        if p.is_dir() and p not in candidates:
+            candidates.append(p)
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return str(candidates[0])
+    # Multiple output directories exist (e.g. default ComfyUI/output vs sibling D:\AI\Output):
+    # prefer whichever actually holds paths recorded in waxa_studio.db.
+    if user_dir:
+        db_cand = Path(user_dir) / "default" / "comfyui-waxa-tools" / "waxa_studio.db"
+        if db_cand.is_file():
+            try:
+                import sqlite3
+                with sqlite3.connect(f"{db_cand.as_uri()}?mode=ro", uri=True, timeout=2) as con:
+                    sample = [
+                        Path(str(r[0])).resolve()
+                        for r in con.execute("SELECT path FROM asset_paths WHERE path != '' LIMIT 40").fetchall()
+                    ]
+                if sample:
+                    best = max(
+                        candidates,
+                        key=lambda root: sum(1 for sp in sample if sp.is_relative_to(root.resolve())),
+                    )
+                    if any(sp.is_relative_to(best.resolve()) for sp in sample):
+                        return str(best)
+            except Exception:  # noqa: BLE001
+                pass
+    return str(candidates[0])
 
 
 def _detect_user_dir(plugin_dir: Path) -> str | None:
@@ -864,13 +930,6 @@ def main() -> None:
     plugin_dir = Path(__file__).resolve().parent
     comfy_root = plugin_dir.parents[1] if plugin_dir.parent.name == "custom_nodes" else None
     if comfy_root is not None:
-        candidate_output = comfy_root / "output"
-        if (
-            not args.output_dir
-            and not os.environ.get("WAXA_OUTPUT_DIR")
-            and candidate_output.is_dir()
-        ):
-            os.environ["WAXA_OUTPUT_DIR"] = str(candidate_output)
         if (
             not args.user_dir
             and not os.environ.get("WAXA_USER_DIR")
@@ -879,6 +938,14 @@ def main() -> None:
             detected = _detect_user_dir(plugin_dir)
             if detected:
                 os.environ["WAXA_USER_DIR"] = detected
+        if not args.output_dir and not os.environ.get("WAXA_OUTPUT_DIR"):
+            detected_out = _detect_output_dir(plugin_dir, os.environ.get("WAXA_USER_DIR"))
+            if detected_out:
+                os.environ["WAXA_OUTPUT_DIR"] = detected_out
+        if not os.environ.get("WAXA_INPUT_DIR"):
+            running_in = _running_comfy_dir_flag("--input-directory")
+            if running_in is not None:
+                os.environ["WAXA_INPUT_DIR"] = str(running_in)
 
     if args.output_dir:
         os.environ["WAXA_OUTPUT_DIR"] = os.path.abspath(args.output_dir)

@@ -853,8 +853,20 @@ def _parse_selection_payload(selection_json: str, legacy_asset: str = "") -> tup
     return selected, merge_cats
 
 
+ALL_ASSETS_PROJECT_CHOICE = "无项目（全部资产）"
+
+
+def _load_project_options() -> list[str]:
+    opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE]
+    if ALL_ASSETS_PROJECT_CHOICE not in opts:
+        opts.append(ALL_ASSETS_PROJECT_CHOICE)
+    return opts or [ALL_ASSETS_PROJECT_CHOICE]
+
+
 def _resolve_effective_project_name(db: Any, project_choice: str, project_override: str = "") -> tuple[str, str]:
     eff = str(project_override or "").strip() or str(project_choice or "").strip()
+    if eff in {ALL_ASSETS_PROJECT_CHOICE, "__none__", "__all__"}:
+        return eff, ""
     pid = db.parse_project_choice(eff)
     if pid:
         proj = db.get_project_full(pid)
@@ -873,7 +885,7 @@ class WaxaLoadProjectAsset(io.ComfyNode):
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
+        proj_opts = _load_project_options()
         return io.Schema(
             node_id="WaxaLoadProjectAsset",
             display_name="Load Waxa Project Asset",
@@ -949,7 +961,7 @@ class WaxaLoadProjectAudio(io.ComfyNode):
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
+        proj_opts = _load_project_options()
         return io.Schema(
             node_id="WaxaLoadProjectAudio",
             display_name="Load Waxa Project Audio",
@@ -1006,7 +1018,7 @@ class WaxaLoadProjectVideo(io.ComfyNode):
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        proj_opts = [p for p in _project_options() if p != _studio_db().NEW_PROJECT_CHOICE] or ["<none>"]
+        proj_opts = _load_project_options()
         return io.Schema(
             node_id="WaxaLoadProjectVideo",
             display_name="Load Waxa Project Video",

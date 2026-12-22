@@ -652,7 +652,7 @@ class BatchGroupTests(unittest.TestCase):
             );
             create table assets (
                 id text primary key, content_id text, name text, mime_type text,
-                created_at text, user_metadata text, job_id text
+                created_at text, updated_at text, user_metadata text, system_metadata text, job_id text
             );
             """
         )
@@ -677,7 +677,7 @@ class BatchGroupTests(unittest.TestCase):
                 (f"c-{asset_id}", rf"D:\AI\Output\{name}"),
             )
             con.execute(
-                "insert into assets values (?, ?, ?, 'image/png', ?, ?, ?)",
+                "insert into assets (id, content_id, name, mime_type, created_at, user_metadata, job_id) values (?, ?, ?, 'image/png', ?, ?, ?)",
                 (
                     asset_id,
                     f"c-{asset_id}",
@@ -785,6 +785,81 @@ class VersionsRouteTests(unittest.TestCase):
 
         fake = types.SimpleNamespace(query={})
         self.assertEqual(asyncio.run(assets_query.asset_versions(fake)).status, 400)
+
+
+class CategoryBatchAndFilterTests(unittest.TestCase):
+    """Purpose category batch update and query filtering on assets."""
+
+    def setUp(self):
+        import sqlite3
+
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name, "assets.db")
+        con = sqlite3.connect(self.db)
+        con.executescript(
+            """
+            create table asset_contents (
+                id text primary key, path text, is_missing integer default 0,
+                size_bytes integer, mtime_ns integer
+            );
+            create table assets (
+                id text primary key, content_id text, name text, mime_type text,
+                created_at text, updated_at text, user_metadata text, system_metadata text, job_id text
+            );
+            create table asset_tags (
+                asset_id text, tag_name text, origin text, added_at text
+            );
+            create table asset_info_meta (
+                asset_id text primary key, preview_id text
+            );
+            """
+        )
+        out_dir = assets_query._common().output_dir()
+        con.execute(
+            "insert into asset_contents (id, path, size_bytes, mtime_ns) values ('c1', ?, 10, 1)",
+            (str(Path(out_dir, "char_01.png")),),
+        )
+        con.execute(
+            "insert into asset_contents (id, path, size_bytes, mtime_ns) values ('c2', ?, 10, 1)",
+            (str(Path(out_dir, "prop_01.png")),),
+        )
+        con.execute(
+            "insert into assets (id, content_id, name, mime_type, created_at, user_metadata, job_id) values ('a1', 'c1', 'char_01.png', 'image/png', '2026-12-20 00:00:00', '{}', null)"
+        )
+        con.execute(
+            "insert into assets (id, content_id, name, mime_type, created_at, user_metadata, job_id) values ('a2', 'c2', 'prop_01.png', 'image/png', '2026-12-20 00:00:01', '{}', null)"
+        )
+        con.commit()
+        con.close()
+        self._old_db = assets_query._assets_db_path
+        assets_query._assets_db_path = lambda: str(self.db)
+
+    def tearDown(self):
+        assets_query._assets_db_path = self._old_db
+        self.temp.cleanup()
+
+    def test_batch_set_category_and_filter_query(self):
+        res, status = assets_query._asset_batch_sync(
+            {"action": "category", "ids": ["a1"], "category": "character"}
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(res["updated"], ["a1"])
+        self.assertEqual(res["updated_count"], 1)
+
+        res2, status2 = assets_query._asset_batch_sync(
+            {"action": "category", "ids": ["a2"], "category": "prop"}
+        )
+        self.assertEqual(status2, 200)
+        self.assertEqual(res2["updated"], ["a2"])
+        self.assertEqual(res2["updated_count"], 1)
+
+        chars = assets_query._query_sync({"category": "character"})
+        self.assertEqual([it["id"] for it in chars["assets"]], ["a1"])
+        self.assertEqual(chars["assets"][0]["category"], "character")
+
+        props = assets_query._query_sync({"category": "prop"})
+        self.assertEqual([it["id"] for it in props["assets"]], ["a2"])
+        self.assertEqual(props["assets"][0]["category"], "prop")
 
 
 if __name__ == "__main__":

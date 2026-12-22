@@ -518,11 +518,24 @@ def refresh_materialized(
                 ((asset_id,) for asset_id in stale),
             )
         removed = len(stale)
+        try:
+            src_stats = source_con.execute(
+                "SELECT COALESCE(MAX(rowid), 0), COALESCE(MAX(updated_at), '') FROM assets"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            src_stats = source_con.execute(
+                "SELECT COALESCE(MAX(rowid), 0), '' FROM assets"
+            ).fetchone()
+        max_rowid = str(int((src_stats[0] if src_stats else 0) or 0))
+        max_updated_at = str((src_stats[1] if src_stats else "") or "")
+
         signature = f"{start_signature}|{flags_ver}"
         for key, value in (
             ("signature", signature),
             ("built_at", f"{time.time():.6f}"),
             ("rows", str(len(seen))),
+            ("max_rowid", max_rowid),
+            ("max_updated_at", max_updated_at),
             ("projection_version", PROJECTION_VERSION),
             (
                 "last_sync",
@@ -588,9 +601,9 @@ def refresh_materialized(
 
 def _min_interval() -> float:
     try:
-        return max(0.0, float(os.environ.get("WAXA_MV_MIN_INTERVAL", "2.0")))
+        return max(0.0, float(os.environ.get("WAXA_MV_MIN_INTERVAL", "0.3")))
     except ValueError:
-        return 2.0
+        return 0.3
 
 
 def _build_in_thread(index_path: str, args: tuple[Any, ...]) -> None:
@@ -660,6 +673,189 @@ def start_background(
                 timer.start()
             return False
         return _spawn_worker_locked(index_path, args)
+
+
+def try_sync_delta(
+    source_path: str,
+    index_path: str,
+    roots: dict[str, str],
+    extension_groups: dict[str, tuple[str, ...]],
+    *,
+    max_delta: int = 200,
+) -> bool:
+    """Fast incremental MV sync (< 20ms) when <= max_delta rows were added or updated.
+
+    Falls back to False (triggering full background rebuild) if deletions occurred,
+    metadata markers are missing, or more than max_delta rows changed.
+    """
+    if not source_path or not os.path.isfile(source_path) or not os.path.isfile(index_path):
+        return False
+    with _LOCK:
+        if index_path in _BUILDING:
+            return False
+
+    start_signature = source_marker(source_path)
+    index_con: sqlite3.Connection | None = None
+    source_con: sqlite3.Connection | None = None
+    try:
+        index_con = sqlite3.connect(
+            _sqlite_uri(index_path), uri=True, timeout=5.0, isolation_level=None
+        )
+        index_con.execute("PRAGMA busy_timeout=5000")
+        if _meta_get(index_con, "projection_version") != PROJECTION_VERSION:
+            return False
+        mv_rows_raw = _meta_get(index_con, "rows")
+        mv_max_rowid_raw = _meta_get(index_con, "max_rowid")
+        mv_max_updated = _meta_get(index_con, "max_updated_at")
+        flags_ver = _meta_get(index_con, "flags_version") or "none"
+        if mv_rows_raw is None or mv_max_rowid_raw is None or mv_max_updated is None:
+            return False
+        mv_rows = int(mv_rows_raw)
+        mv_max_rowid = int(mv_max_rowid_raw)
+
+        source_con = _readonly(source_path, timeout=5.0)
+        source_con.execute("BEGIN")
+        try:
+            stat = source_con.execute(
+                "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(MAX(updated_at), '') FROM assets"
+            ).fetchone()
+            has_updated_at = True
+        except sqlite3.OperationalError:
+            stat = source_con.execute(
+                "SELECT COUNT(*), COALESCE(MAX(rowid), 0), '' FROM assets"
+            ).fetchone()
+            has_updated_at = False
+        src_count = int((stat[0] if stat else 0) or 0)
+        src_max_rowid = int((stat[1] if stat else 0) or 0)
+        src_max_updated = str((stat[2] if stat else "") or "")
+        if src_count < mv_rows:
+            return False
+
+        if has_updated_at:
+            changed = source_con.execute(
+                f"""
+                SELECT a.id, a.content_id, a.name, a.mime_type, a.created_at,
+                       a.user_metadata, a.job_id, a.system_metadata,
+                       ac.path, ac.size_bytes, ac.mtime_ns, ac.is_missing
+                  FROM assets a
+                  JOIN asset_contents ac ON ac.id = a.content_id
+                 WHERE a.rowid > ? OR a.updated_at > ?
+                 LIMIT ?
+                """,
+                (mv_max_rowid, mv_max_updated, max_delta + 1),
+            ).fetchall()
+        else:
+            changed = source_con.execute(
+                f"""
+                SELECT a.id, a.content_id, a.name, a.mime_type, a.created_at,
+                       a.user_metadata, a.job_id, NULL,
+                       ac.path, ac.size_bytes, ac.mtime_ns, ac.is_missing
+                  FROM assets a
+                  JOIN asset_contents ac ON ac.id = a.content_id
+                 WHERE a.rowid > ?
+                 LIMIT ?
+                """,
+                (mv_max_rowid, max_delta + 1),
+            ).fetchall()
+
+        if len(changed) > max_delta:
+            return False
+        if not changed:
+            if src_count != mv_rows:
+                return False
+            # Source DB file/wal touched (e.g. unrelated table or no-op); keep MV current.
+            index_con.execute("BEGIN IMMEDIATE")
+            index_con.execute(
+                f"INSERT INTO {META_TABLE} (key, value) VALUES ('signature', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (f"{start_signature}|{flags_ver}",),
+            )
+            index_con.execute("COMMIT")
+            return True
+
+        aids = [str(r[0]) for r in changed]
+        cids = list({str(r[1] or "") for r in changed if r[1]})
+        tags_by_asset: dict[str, list[str]] = {}
+        try:
+            ph = ",".join("?" * len(aids))
+            for aid, tag_name in source_con.execute(
+                f"SELECT asset_id, tag_name FROM asset_tags WHERE asset_id IN ({ph})", aids
+            ):
+                t = str(tag_name or "").strip()
+                if t:
+                    tags_by_asset.setdefault(str(aid), []).append(t)
+        except sqlite3.OperationalError:
+            pass
+
+        flags_map: dict[str, tuple[int, int, str]] = {}
+        if cids:
+            try:
+                ph = ",".join("?" * len(cids))
+                for cid, hw, hp, res in index_con.execute(
+                    f"SELECT content_id, has_workflow, has_prompt, resources FROM flags WHERE content_id IN ({ph})",
+                    cids,
+                ):
+                    flags_map[str(cid)] = (int(hw or 0), int(hp or 0), str(res or ""))
+            except sqlite3.OperationalError:
+                pass
+
+        root_keys = sorted(_canon_roots(roots).items(), key=lambda item: -len(item[1]))
+        ext_map: dict[str, str] = {}
+        for group, extensions in extension_groups.items():
+            for extension in extensions:
+                ext_map[str(extension).lower()] = str(group)
+
+        columns = ", ".join(MV_COLUMNS) + ", fingerprint"
+        placeholders = ",".join("?" * (len(MV_COLUMNS) + 1))
+        update_columns = [c for c in MV_COLUMNS if c != "asset_id"] + ["fingerprint"]
+        upsert_sql = (
+            f"INSERT INTO {MV_TABLE} ({columns}) VALUES ({placeholders}) "
+            "ON CONFLICT(asset_id) DO UPDATE SET "
+            + ", ".join(f"{c}=excluded.{c}" for c in update_columns)
+        )
+        batch = []
+        for row in changed:
+            aid = str(row[0])
+            cid = str(row[1] or "")
+            tags = tags_by_asset.get(aid, [])
+            flags = flags_map.get(cid, (0, 0, ""))
+            fp = _row_fingerprint(row, cid, tags, flags)
+            batch.append((*_project_row(row, tags, flags, root_keys, ext_map), fp))
+
+        index_con.execute("BEGIN IMMEDIATE")
+        index_con.executemany(upsert_sql, batch)
+        for key, value in (
+            ("signature", f"{start_signature}|{flags_ver}"),
+            ("built_at", f"{time.time():.6f}"),
+            ("rows", str(src_count)),
+            ("max_rowid", str(src_max_rowid)),
+            ("max_updated_at", src_max_updated),
+        ):
+            index_con.execute(
+                f"INSERT INTO {META_TABLE} (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+        index_con.execute("COMMIT")
+        return True
+    except sqlite3.Error:
+        if index_con is not None and index_con.in_transaction:
+            try:
+                index_con.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        return False
+    finally:
+        if source_con is not None:
+            try:
+                source_con.close()
+            except sqlite3.Error:
+                pass
+        if index_con is not None:
+            try:
+                index_con.close()
+            except sqlite3.Error:
+                pass
 
 
 def is_current(source_path: str, index_path: str) -> bool:

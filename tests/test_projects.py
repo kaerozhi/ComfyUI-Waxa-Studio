@@ -1904,6 +1904,64 @@ class StudioDbTests(unittest.TestCase):
             self.assertEqual(len(bgm_cues), 1)
             self.assertEqual(bgm_cues[0]["asset_id"], "aid-bgm-1")
 
+    def test_all_assets_scope_lists_and_resolves_plain_asset_id(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets_db = os.path.join(tmp, "assets.db")
+            img_path = os.path.join(self.out_dir, "free_ref.png")
+            with open(img_path, "wb") as f:
+                f.write(b"pngdata")
+            con = sqlite3.connect(assets_db)
+            try:
+                con.executescript(
+                    """
+                    CREATE TABLE asset_contents (
+                        id TEXT PRIMARY KEY, path TEXT, is_missing INTEGER DEFAULT 0,
+                        size_bytes INTEGER, mtime_ns INTEGER
+                    );
+                    CREATE TABLE assets (
+                        id TEXT PRIMARY KEY, content_id TEXT, name TEXT, mime_type TEXT,
+                        created_at TEXT, user_metadata TEXT, system_metadata TEXT, job_id TEXT
+                    );
+                    CREATE TABLE asset_tags (
+                        asset_id TEXT, tag_name TEXT, origin TEXT, added_at TEXT
+                    );
+                    CREATE TABLE asset_info_meta (
+                        asset_id TEXT PRIMARY KEY, preview_id TEXT
+                    );
+                    """
+                )
+                con.execute(
+                    "INSERT INTO asset_contents (id, path, size_bytes, mtime_ns) VALUES ('c-free', ?, 7, 1)",
+                    (img_path,),
+                )
+                con.execute(
+                    "INSERT INTO assets (id, content_id, name, mime_type, created_at, user_metadata, job_id) VALUES ('aid-free-1', 'c-free', 'free_ref.png', 'image/png', '2026-12-22 00:00:00', ?, NULL)",
+                    (json.dumps({"waxa_category": "character", "waxa_title": "Free Char"}),),
+                )
+                con.commit()
+            finally:
+                con.close()
+
+            prev_env = os.environ.get("WAXA_ASSETS_DB")
+            os.environ["WAXA_ASSETS_DB"] = assets_db
+            try:
+                items = studio_db.list_studio_assets_structured("无项目（全部资产）", media_kind="image")
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["id"], "aid-free-1")
+                self.assertEqual(items[0]["type"], "character")
+                self.assertEqual(items[0]["name"], "free_ref.png")
+
+                resolved = studio_db.resolve_studio_asset_media("无项目（全部资产）", "aid-free-1")
+                self.assertEqual(resolved.get("asset_id"), "aid-free-1")
+                self.assertEqual((resolved.get("media") or {}).get("path"), img_path)
+            finally:
+                if prev_env is None:
+                    os.environ.pop("WAXA_ASSETS_DB", None)
+                else:
+                    os.environ["WAXA_ASSETS_DB"] = prev_env
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

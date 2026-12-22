@@ -1393,11 +1393,277 @@ function attachChromeScroll(scrollEl) {
     }, { passive: true });
 }
 
+/*
+ * Shortcut matrix for Settings → 快捷键.
+ * Rows are functions, columns are the surfaces that own a key handler:
+ * the asset grid (list), its lightbox, and the storyboard timeline
+ * (web/waxa_assets_v026.js, web/waxa/storyboard.js).
+ * A cell is `true` when that surface uses the row's key, a string when it uses
+ * a different one, and absent when the action does not exist there. Because
+ * the same table also drives the consistency audit, keep it truthful rather
+ * than tidy.
+ */
+const SHORTCUT_SURFACES = [
+    { key: "list", label: "资产库 · 列表" },
+    { key: "lightbox", label: "资产详情 · 灯箱" },
+    { key: "timeline", label: "项目 · 分镜时间轴" },
+];
+
+const SHORTCUT_MATRIX = [
+    { name: "全选", key: "Ctrl + A", list: true },
+    { name: "取消选择", key: "Alt + A", list: true },
+    { name: "框选", key: "拖拽", list: true },
+    { name: "归档", key: "A", list: true, lightbox: true, timeline: true },
+    { name: "删除（含文件）", key: "D / Del / Backspace", list: true, lightbox: true, timeline: "D / Del / Backspace" },
+    {
+        name: "移动",
+        note: "列表与灯箱里是「加入项目」，时间轴里是「移动到幕 / 场景」，都是把选中的东西放进项目里的指定位置。",
+        key: "M",
+        list: true,
+        lightbox: true,
+        timeline: true,
+    },
+    { name: "移动到文件夹", key: "F", list: true, lightbox: true },
+    { name: "编辑标签", key: "E", lightbox: true },
+    { name: "评分", key: "0 – 5", list: true, lightbox: true },
+    { name: "发布到 CivitAI", key: "P", list: true, lightbox: true },
+    { name: "上传到 PicList", key: "U", list: true, lightbox: true },
+    {
+        name: "合并为多版本",
+        key: "V",
+        list: true,
+        timeline: true,
+        note: "时间轴里按选中分镜当前引用的媒体合并为同一全局版本集，不改动剪辑顺序。",
+    },
+    { name: "拼接成片", key: "S", list: true },
+    { name: "打包下载", key: "⇧ + D", list: true, timeline: "⇧ + D" },
+    { name: "加载工作流", key: "W", list: true },
+    { name: "上一张 / 下一张", key: "← / →", lightbox: true, intentional: "「前一个 / 后一个」在两个界面都是同一个方向直觉，只是灯箱在翻看、时间轴在挪位置。" },
+    { name: "复制到幕 / 场景", key: "C", timeline: true },
+    { name: "切换定稿", key: "T", timeline: true },
+    { name: "连接长镜头", key: "L", timeline: true },
+    { name: "同场景内前移 / 后移", key: "← / →", timeline: true, intentional: "同上：方向键表示前一个 / 后一个。" },
+    { name: "移到上一个 / 下一个场景", key: "↑ / ↓", timeline: true },
+];
+
+const SHORTCUT_GENERAL = [
+    ["Esc", "关闭弹窗 / 退出详情"],
+    ["Enter", "执行搜索、确认标题、跳转页码"],
+];
+
+/** The key a given surface actually uses for one row, or null when unsupported. */
+function shortcutCellKey(row, surface) {
+    const cell = row[surface];
+    if (!cell) return null;
+    return cell === true ? row.key : cell;
+}
+
+/**
+ * Scan the matrix for the things a table like this exists to reveal:
+ * one key doing two jobs on the same surface, one key doing different jobs on
+ * different surfaces, and one function drifting to another key between them.
+ */
+function auditShortcutMatrix() {
+    const sameSurface = [];
+    const drift = [];
+    const acknowledged = [];
+    const byKey = new Map();
+    const rowByName = new Map(SHORTCUT_MATRIX.map((r) => [r.name, r]));
+    for (const surface of SHORTCUT_SURFACES) {
+        const perSurface = new Map();
+        for (const row of SHORTCUT_MATRIX) {
+            const key = shortcutCellKey(row, surface.key);
+            if (!key) continue;
+            if (!perSurface.has(key)) perSurface.set(key, []);
+            perSurface.get(key).push(row.name);
+            if (!byKey.has(key)) byKey.set(key, new Map());
+            const users = byKey.get(key);
+            if (!users.has(row.name)) users.set(row.name, []);
+            users.get(row.name).push(surface.label);
+        }
+        for (const [key, names] of perSurface) {
+            if (names.length > 1) sameSurface.push({ surface: surface.label, key, names });
+        }
+    }
+    // Same key, different function, across surfaces (M = 加入项目 in the grid
+    // but 移动到幕/场景 in the timeline, and so on). Rows can opt out with
+    // `intentional` when the overlap is deliberate.
+    const crossSurface = [];
+    for (const [key, users] of byKey) {
+        if (users.size <= 1) continue;
+        const entries = [...users].map(([name, surfaces]) => ({ name, surfaces }));
+        const allIntentional = entries.every((e) => rowByName.get(e.name)?.intentional);
+        const target = allIntentional ? acknowledged : crossSurface;
+        target.push({ key, users: entries, reason: allIntentional ? rowByName.get(entries[0].name).intentional : "" });
+    }
+    for (const row of SHORTCUT_MATRIX) {
+        const pairs = SHORTCUT_SURFACES
+            .map((s) => ({ surface: s.label, key: shortcutCellKey(row, s.key) }))
+            .filter((x) => x.key);
+        const distinct = [...new Set(pairs.map((x) => x.key))];
+        if (distinct.length > 1) drift.push({ name: row.name, pairs });
+    }
+    return { sameSurface, crossSurface, acknowledged, drift };
+}
+
+/** Render "Ctrl + A" / "D / Del" style key specs as key caps. */
+function paintShortcutKeys(spec) {
+    const wrap = element("div", "waxa-settings-keys");
+    String(spec)
+        .split(" / ")
+        .forEach((chord, chordIndex) => {
+            if (chordIndex) wrap.append(element("span", "waxa-settings-keys-or", "/"));
+            chord.split(" + ").forEach((part, partIndex) => {
+                if (partIndex) wrap.append(element("span", "waxa-settings-keys-or", "+"));
+                wrap.append(element("kbd", "waxa-settings-kbd", part));
+            });
+        });
+    return wrap;
+}
+
+/** 功能 × 界面 × 快捷键 对照表 */
+function paintShortcutMatrixCard() {
+    const card = element("div", "waxa-settings-card");
+    card.append(element("h3", "", "快捷键对照表"));
+    card.append(element(
+        "p",
+        "waxa-settings-note",
+        "行是要做的事，列是界面：✓ 表示该界面支持这一行，格子里的键与最后一列不同时会直接写出该界面的键，— 表示该界面没有这个动作。"
+            + "在搜索框、标签框等输入框里打字时，字母键不会触发；Mac 上把 Ctrl 换成 Cmd。",
+    ));
+
+    const wrap = element("div", "waxa-settings-tablewrap");
+    const table = element("table", "waxa-settings-table");
+    // Rows that show up in the audit get a marker, so "同一个键在做两件事" is
+    // visible in the table itself and not only in the card below.
+    const audit = auditShortcutMatrix();
+    const flagged = new Set();
+    for (const hit of audit.crossSurface) for (const user of hit.users) flagged.add(user.name);
+    for (const hit of audit.sameSurface) for (const name of hit.names) flagged.add(name);
+    for (const hit of audit.drift) flagged.add(hit.name);
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    headRow.append(element("th", "waxa-settings-th-fn", "功能"));
+    for (const surface of SHORTCUT_SURFACES) {
+        headRow.append(element("th", "waxa-settings-th-surface", surface.label));
+    }
+    headRow.append(element("th", "waxa-settings-th-key", "快捷键"));
+    thead.append(headRow);
+    table.append(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const row of SHORTCUT_MATRIX) {
+        const tr = document.createElement("tr");
+        if (flagged.has(row.name)) {
+            tr.className = "is-flagged";
+            tr.title = "该行在下面的「一致性检查」里有提示";
+        }
+        const fnCell = element("td", "waxa-settings-td-fn");
+        fnCell.append(element("span", "waxa-settings-fn-name", row.name));
+        if (row.note) fnCell.append(element("span", "waxa-settings-fn-note", row.note));
+        tr.append(fnCell);
+        for (const surface of SHORTCUT_SURFACES) {
+            const key = shortcutCellKey(row, surface.key);
+            const td = element("td", "waxa-settings-td-surface");
+            if (!key) {
+                td.classList.add("is-muted");
+                td.textContent = "—";
+            } else if (key === row.key) {
+                td.classList.add("is-supported");
+                td.textContent = "✓";
+                td.title = key;
+            } else {
+                td.classList.add("is-variant");
+                td.append(paintShortcutKeys(key));
+            }
+            tr.append(td);
+        }
+        const keyCell = element("td", "waxa-settings-td-key");
+        keyCell.append(paintShortcutKeys(row.key));
+        tr.append(keyCell);
+        tbody.append(tr);
+    }
+    table.append(tbody);
+    wrap.append(table);
+    card.append(wrap);
+    return card;
+}
+
+/** 自动生成的一致性检查：同界面撞键、跨界面同键不同义、同功能换键 */
+function paintShortcutAuditCard() {
+    const card = element("div", "waxa-settings-card");
+    card.append(element("h3", "", "一致性检查"));
+    card.append(element(
+        "p",
+        "waxa-settings-note",
+        "由上面的表自动算出，改表即改结论。三类问题：同一界面里一键两用；不同界面用同一个键做不同的事；同一件事在不同界面换了键。",
+    ));
+    const { sameSurface, crossSurface, acknowledged, drift } = auditShortcutMatrix();
+    const list = element("div", "waxa-settings-audit");
+    if (!sameSurface.length && !crossSurface.length && !drift.length) {
+        list.append(element("p", "waxa-settings-note", "未发现冲突：每个界面内没有一键两用，同一功能在各界面键位一致。"));
+    }
+    for (const hit of sameSurface) {
+        const item = element("div", "waxa-settings-audit-item");
+        item.append(
+            element("span", "waxa-settings-badge is-bad", "一键两用"),
+            element("span", "", `${hit.surface}：${hit.key} 同时用于「${hit.names.join("」「")}」`),
+        );
+        list.append(item);
+    }
+    for (const hit of crossSurface) {
+        const item = element("div", "waxa-settings-audit-item");
+        const detail = hit.users.map((u) => `${u.name}（${u.surfaces.join("、")}）`).join(" / ");
+        item.append(
+            element("span", "waxa-settings-badge is-warn", "跨界面同键"),
+            element("span", "", `${hit.key}：${detail}`),
+        );
+        list.append(item);
+    }
+    for (const hit of drift) {
+        const item = element("div", "waxa-settings-audit-item");
+        const detail = hit.pairs.map((p) => `${p.surface.split(" · ").pop()} ${p.key}`).join("、");
+        item.append(
+            element("span", "waxa-settings-badge is-warn", "键位漂移"),
+            element("span", "", `「${hit.name}」：${detail}`),
+        );
+        list.append(item);
+    }
+    // Deliberate reuse: nothing to fix, but worth telling the reader so the
+    // table's duplicate keys do not look like an oversight.
+    for (const hit of acknowledged) {
+        const item = element("div", "waxa-settings-audit-item is-ack");
+        const detail = hit.users.map((u) => `${u.name}（${u.surfaces.join("、")}）`).join(" / ");
+        item.append(
+            element("span", "waxa-settings-badge is-ok", "已确认共用"),
+            element("span", "", `${hit.key}：${detail}${hit.reason ? `。${hit.reason}` : ""}`),
+        );
+        list.append(item);
+    }
+    card.append(list);
+    return card;
+}
+
+/** 不按界面区分、所有界面共用的按键 */
+function paintShortcutGeneralCard() {
+    const card = element("div", "waxa-settings-card");
+    card.append(element("h3", "", "通用按键"));
+    const list = element("div", "waxa-settings-keylist");
+    for (const [keys, label] of SHORTCUT_GENERAL) {
+        const row = element("div", "waxa-settings-keyline");
+        row.append(element("span", "waxa-settings-keylabel", label), paintShortcutKeys(keys));
+        list.append(row);
+    }
+    card.append(list);
+    return card;
+}
+
 function paintSettingsPage(host) {
     const page = element("div", "waxa-settings-page");
     paintAppleHeader(page, "Settings", "系统配置与媒体管理");
     const urlTab = new URLSearchParams(window.location.search).get("tab");
-    let activeTab = ["appearance", "folders", "security", "publish"].includes(urlTab) ? urlTab : "appearance";
+    const settingsTabs = ["appearance", "folders", "security", "publish", "shortcuts"];
+    let activeTab = settingsTabs.includes(urlTab) ? urlTab : "appearance";
 
     const tabsBar = element("div", "waxa-settings-tabs");
     const body = element("div", "");
@@ -1408,6 +1674,7 @@ function paintSettingsPage(host) {
         ["folders", "文件夹管理"],
         ["security", "访问安全"],
         ["publish", "发布"],
+        ["shortcuts", "快捷键"],
     ];
 
     const renderTabs = () => {
@@ -1429,6 +1696,9 @@ function paintSettingsPage(host) {
 
     const renderTabBody = async () => {
         body.replaceChildren();
+        // Each tab starts at its own top; the shortcut list is long enough that
+        // carrying the previous scroll position would look like a broken page.
+        page.scrollTop = 0;
         if (activeTab === "appearance") {
             const card = element("div", "waxa-settings-card");
             card.append(element("h3", "", "主题与配色"));
@@ -1519,6 +1789,8 @@ function paintSettingsPage(host) {
             }
             card.append(layoutRow);
             body.append(card);
+        } else if (activeTab === "shortcuts") {
+            body.append(paintShortcutMatrixCard(), paintShortcutAuditCard(), paintShortcutGeneralCard());
         } else if (activeTab === "folders") {
             const card = element("div", "waxa-settings-card");
             card.append(element("h3", "", "隐藏文件夹与过滤"));

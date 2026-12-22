@@ -754,10 +754,80 @@ def list_studio_audio_choices(project_choice: str, *, episode_id: str = "") -> l
     )
 
 
+ALL_ASSETS_CHOICE = "无项目（全部资产）"
+
+
+def _is_all_assets_choice(project_choice: str) -> bool:
+    return str(project_choice or "").strip() in {ALL_ASSETS_CHOICE, "__none__", "__all__"}
+
+
+def _query_global_assets_structured(
+    *, media_kind: str = "all", search: str = "", category: str = "", limit: int = 80
+) -> list[dict[str, Any]]:
+    """Query global ComfyUI assets for the '无项目（全部资产）' load-node scope."""
+    try:
+        try:
+            from . import assets_query_read
+        except ImportError:
+            import assets_query_read  # type: ignore
+
+        mk = str(media_kind or "all").strip().lower()
+        q_params: dict[str, str] = {
+            "sort": "newest",
+            "limit": str(max(1, min(int(limit or 80), 200))),
+        }
+        if mk in ("image", "video", "audio"):
+            q_params["type"] = mk
+        if search:
+            q_params["q"] = search
+        if category:
+            q_params["category"] = category
+        data = assets_query_read._query_sync(q_params)
+        items = data.get("assets") or data.get("items") or []
+    except Exception:  # noqa: BLE001
+        return []
+
+    out: list[dict[str, Any]] = []
+    for it in items:
+        aid = str(it.get("id") or "").strip()
+        if not aid:
+            continue
+        raw_cat = str(it.get("category") or "").strip()
+        t = _db()._normalize_studio_asset_type(raw_cat, default="style_ref") if raw_cat else "style_ref"
+        kind = str(it.get("kind") or "image").lower()
+        preview_url = str(it.get("preview_url") or it.get("url") or "")
+        out.append({
+            "id": aid,
+            "type": t,
+            "type_label": _STUDIO_TYPE_LABELS.get(t, "资产库"),
+            "name": str(it.get("title") or it.get("name") or aid),
+            "active_asset_id": aid,
+            "episode_id": "",
+            "media": {
+                "asset_id": aid,
+                "kind": kind,
+                "url": preview_url,
+                "thumb_url": str(it.get("thumb_url") or preview_url),
+                "name": str(it.get("name") or ""),
+            },
+        })
+    return out
+
+
 def list_studio_assets_structured(
-    project_choice: str, *, media_kind: str = "all", episode_id: str = ""
+    project_choice: str,
+    *,
+    media_kind: str = "all",
+    episode_id: str = "",
+    search: str = "",
+    category: str = "",
+    limit: int = 80,
 ) -> list[dict[str, Any]]:
     """Return structured studio assets with resolved media metadata for ComfyUI Load node panels."""
+    if _is_all_assets_choice(project_choice):
+        return _query_global_assets_structured(
+            media_kind=media_kind, search=search, category=category, limit=limit
+        )
     project_id = _db().parse_project_choice(project_choice)
     if not project_id:
         return []
@@ -827,6 +897,16 @@ def resolve_studio_asset_media(project_choice: str, asset_choice: str) -> dict[s
             if row:
                 sa_id = str(row["id"])
     if not sa_id:
+        media = _db().resolve_media_map([text]).get(text, {})
+        if media and media.get("path"):
+            return {
+                "studio_asset_id": "",
+                "project_id": "",
+                "type": str(media.get("category") or "style_ref"),
+                "name": str(media.get("name") or text),
+                "asset_id": text,
+                "media": media,
+            }
         return {}
     with _db().connect() as conn:
         row = conn.execute("SELECT * FROM studio_assets WHERE id = ?", (sa_id,)).fetchone()

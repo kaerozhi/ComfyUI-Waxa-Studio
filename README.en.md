@@ -265,6 +265,7 @@ Errors from publishing, proxies, port checks and the API list are in [docs/troub
 
 ## Version
 
+- **0.9.0** Unified Assets / Studio Assets / Load Nodes & large-library responsiveness: added 6-category purpose classification (`character`, `prop`, `scene`, `storyboard_ref`, `style_ref`, `poster`) across `/waxa/assets`, unified right-click / `⋯` menus, theme-contrasting menus, and hover-reveal checkboxes with inline batch bar (`版本 ▾`: merge version set vs asset collection, batch rate/tag/download) replacing the old new-tab popup; added `"无项目（全部资产）"` free-search asset mounting to `WaxaLoadProjectAsset/Audio/Video`; fixed standalone output-dir detection, added `< 20 ms` `waxa_assets_mv.try_sync_delta()` incremental projection sync (eliminating 8s full-table fallback), parallelized version-set metadata writes, and added standalone `/waxa/assets/stats` live auto-refresh.
 - **0.8.10** Studio & episode asset scoping (`episode_id`), cross-project/episode asset move & copy (`studio_assets` + `episode_home`), FCP7 XML embedded video audio track export, and synchronized Agent Skill docs (`skills/waxa-studio/SKILL.md` / `SKILL.en.md`).
 - **0.8.9** Shot `finalized` lock, `agent_feedback` revision notes, and storyboard timeline keyboard shortcuts.
 - **0.8.5–0.8.8** Save-node prefix token expansion (`%date:...%`, `%Node.widget%`), standalone shared ComfyUI user-dir config, prompt extraction fixes, and local asset DB registration.

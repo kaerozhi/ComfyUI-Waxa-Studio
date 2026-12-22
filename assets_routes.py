@@ -274,6 +274,36 @@ async def asset_batch(request: web.Request) -> web.Response:
 
 
 
+async def asset_join_versions(request: web.Request) -> web.Response:
+    """Join arbitrary asset ids into one waxa_version set (timeline etc.)."""
+    try:
+        payload = await request.json()
+    except Exception:  # noqa: BLE001
+        payload = None
+    if not isinstance(payload, dict):
+        return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+    ids = payload.get("ids")
+    if not isinstance(ids, list):
+        return web.json_response({"ok": False, "error": "ids_required"}, status=400)
+    try:
+        try:
+            from . import studio_db
+        except ImportError:  # standalone top-level import
+            import studio_db  # type: ignore
+
+        result = await asyncio.to_thread(
+            studio_db.join_asset_versions,
+            [str(x) for x in ids][:200],
+            str(payload.get("main_id") or ""),
+        )
+    except Exception as error:  # noqa: BLE001
+        return _common().internal_error_response(
+            error, code="join_versions_failed", public="合并版本失败，请稍后重试。", status=500
+        )
+    status = 200 if result.get("ok") else 400
+    return web.json_response(result, status=status, headers={"Cache-Control": "no-store"})
+
+
 async def asset_duplicates(_request: web.Request) -> web.Response:
     """How many records the merge would fold in; cheap enough to poll."""
     try:
@@ -454,6 +484,7 @@ def register_routes() -> None:
     routes.get("/waxa/assets/download")(asset_download)
     routes.get("/waxa/assets/versions")(asset_versions)
     routes.post("/waxa/assets/batch")(asset_batch)
+    routes.post("/waxa/assets/join_versions")(asset_join_versions)
     routes.get("/waxa/assets/batches")(asset_batches)
     routes.get("/waxa/assets/duplicates")(asset_duplicates)
     routes.post("/waxa/assets/duplicates/merge")(asset_merge_duplicates)

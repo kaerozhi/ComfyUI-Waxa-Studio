@@ -684,55 +684,61 @@ function paintEpisodeHome(host) {
                 } else {
                     cover.append(element("div", "waxa-studio-proj-placeholder", studioTypeLabel(item.type)));
                 }
+                const buildEpMenuItems = () => [
+                    { text: "查看详情", onClick: () => openStudioAssetDetailModal(proj, item) },
+                    {
+                        text: "移动到...",
+                        onClick: () => void openTransferStudioAssetModal({
+                            mode: "move",
+                            proj,
+                            item,
+                            call,
+                            element,
+                            flash,
+                            reloadProject,
+                        }),
+                    },
+                    {
+                        text: "复制到...",
+                        onClick: () => void openTransferStudioAssetModal({
+                            mode: "copy",
+                            proj,
+                            item,
+                            call,
+                            element,
+                            flash,
+                            reloadProject,
+                        }),
+                    },
+                    {
+                        text: T.remove,
+                        danger: true,
+                        onClick: async () => {
+                            const ok = await openConfirmModal({
+                                title: "移除本集资产",
+                                message: `确认从本集移除「${item.name}」？（原始媒体文件保留）`,
+                                confirmLabel: T.remove,
+                                danger: true,
+                            });
+                            if (!ok) return;
+                            await call("/waxa/projects/assets", {
+                                json: { action: "delete", project_id: proj.id, studio_asset_id: item.id },
+                            });
+                            await reloadProject();
+                        },
+                    },
+                ];
                 const moreBtn = element("button", "waxa-corner-tr waxa-corner-more", "⋯");
                 moreBtn.type = "button";
                 moreBtn.title = "更多操作";
                 moreBtn.addEventListener("click", (e) => {
                     e.stopPropagation();
-                    openCornerMenu(moreBtn, [
-                        { text: "查看详情", onClick: () => openStudioAssetDetailModal(proj, item) },
-                        {
-                            text: "移动到...",
-                            onClick: () => void openTransferStudioAssetModal({
-                                mode: "move",
-                                proj,
-                                item,
-                                call,
-                                element,
-                                flash,
-                                reloadProject,
-                            }),
-                        },
-                        {
-                            text: "复制到...",
-                            onClick: () => void openTransferStudioAssetModal({
-                                mode: "copy",
-                                proj,
-                                item,
-                                call,
-                                element,
-                                flash,
-                                reloadProject,
-                            }),
-                        },
-                        {
-                            text: T.remove,
-                            danger: true,
-                            onClick: async () => {
-                                const ok = await openConfirmModal({
-                                    title: "移除本集资产",
-                                    message: `确认从本集移除「${item.name}」？（原始媒体文件保留）`,
-                                    confirmLabel: T.remove,
-                                    danger: true,
-                                });
-                                if (!ok) return;
-                                await call("/waxa/projects/assets", {
-                                    json: { action: "delete", project_id: proj.id, studio_asset_id: item.id },
-                                });
-                                await reloadProject();
-                            },
-                        },
-                    ]);
+                    openCornerMenu(moreBtn, buildEpMenuItems());
+                });
+                card.addEventListener("contextmenu", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openCornerMenu(e, buildEpMenuItems());
                 });
                 const bl = element("div", "waxa-corner-bl");
                 bl.append(element("span", "waxa-corner-tag", studioTypeLabel(item.type)));

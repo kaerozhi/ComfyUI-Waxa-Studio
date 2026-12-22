@@ -308,6 +308,9 @@ const STRINGS = {
         menuLoadWorkflow: "在 ComfyUI 中加载工作流",
         menuNoWorkflow: "这张图没有内嵌工作流",
         workflowSent: "已发送到 ComfyUI 页面",
+        workflowNoneSelected: "选中的资产里没有图片或视频可发送",
+        workflowOneAtATime: "ComfyUI 一次只加载一个工作流，已发送选中的第一个",
+        workflowNeedsComfyUI: "独立管理页无法载入工作流，请在 ComfyUI 页面里打开资产库再发送",
         menuCopyPrompt: "复制提示词",
         menuExportWorkflow: "导出工作流",
         menuDelete: "归档",
@@ -474,7 +477,7 @@ const STRINGS = {
         editorTitle: "编辑资产",
         editorHint:
             "标题与描述存在资产的自定义元数据里，标签会同步到 ComfyUI 的标签系统；发布到 CivitAI 时会自动读这三项。",
-        lightboxKeys: "←→ / 滚轮 翻页 · 0-5 评分 · D 删除文件 · A 归档 · E 编辑 · M 移动",
+        lightboxKeys: "←→ / 滚轮 翻页 · 0-5 评分 · D 删除文件 · A 归档 · E 编辑 · M 加入项目 · F 移动",
         lbArchive: "归档",
         lbDelete: "删除",
         zoomOn: "放大",
@@ -721,6 +724,10 @@ const STRINGS = {
         menuLoadWorkflow: "Open as workflow in ComfyUI",
         menuNoWorkflow: "This file has no embedded workflow",
         workflowSent: "Sent to the ComfyUI tab",
+        workflowNoneSelected: "No image or video in the selection to send from",
+        workflowOneAtATime: "ComfyUI loads one workflow at a time; sent the first of the selection",
+        workflowNeedsComfyUI:
+            "The standalone manager cannot load workflows; open the assets panel inside ComfyUI and try again",
         menuCopyPrompt: "Copy prompt",
         menuExportWorkflow: "Export workflow",
         menuDelete: "Archive",
@@ -886,7 +893,8 @@ const STRINGS = {
         editorTitle: "Edit asset",
         editorHint:
             "Title and description live in the asset's user metadata, tags sync to ComfyUI's tag system, and publishing to CivitAI reads all three back.",
-        lightboxKeys: "←→ / wheel page · 0-5 rate · D delete file · A archive · E edit · M move",
+        lightboxKeys:
+            "←→ / wheel page · 0-5 rate · D delete file · A archive · E edit · M add to project · F move",
         lbArchive: "Archive",
         lbDelete: "Delete",
         zoomOn: "Enlarge",
@@ -1578,21 +1586,24 @@ async function joinVersionSet(current) {
     let written = 0;
     const mainId =
         keepMain && involved.has(keepMain) ? keepMain : ordered[ordered.length - 1]?.id;
-    for (const [index, asset] of ordered.entries()) {
-        const metadata = { ...(asset.user_metadata || {}) };
-        metadata[VERSION_META] = {
-            set: target,
-            index: index + 1,
-            main: asset.id === mainId,
-        };
-        try {
-            await putAssetMetadata(asset.id, metadata);
-            written += 1;
-        } catch (error) {
-            viewSay(current, "error", error.message || String(error));
-            break;
-        }
-    }
+    let lastError = null;
+    await Promise.all(
+        ordered.map(async (asset, index) => {
+            const metadata = { ...(asset.user_metadata || {}) };
+            metadata[VERSION_META] = {
+                set: target,
+                index: index + 1,
+                main: asset.id === mainId,
+            };
+            try {
+                await putAssetMetadata(asset.id, metadata);
+                written += 1;
+            } catch (error) {
+                lastError = error;
+            }
+        }),
+    );
+    if (lastError && !written) viewSay(current, "error", lastError.message || String(lastError));
     if (written) viewSay(current, "success", T.versionJoined.replace("{n}", String(written)));
     await refreshAfterVersionChange(current);
 }
@@ -1601,24 +1612,23 @@ async function joinVersionSet(current) {
 async function leaveVersionSet(current) {
     const ids = [...current.selected];
     let cleared = 0;
-    for (const id of ids) {
-        let asset = null;
-        try {
-            asset = await loadAsset(id, true);
-        } catch {
-            asset = null;
-        }
-        if (!asset || !versionOf(asset)) continue;
-        const metadata = { ...(asset.user_metadata || {}) };
-        delete metadata[VERSION_META];
-        try {
-            await putAssetMetadata(id, metadata);
-            cleared += 1;
-        } catch (error) {
-            viewSay(current, "error", error.message || String(error));
-            break;
-        }
-    }
+    await Promise.all(
+        ids.map(async (id) => {
+            let asset = null;
+            try {
+                asset = await loadAsset(id, true);
+            } catch {
+                asset = null;
+            }
+            if (!asset || !versionOf(asset)) return;
+            const metadata = { ...(asset.user_metadata || {}) };
+            delete metadata[VERSION_META];
+            try {
+                await putAssetMetadata(id, metadata);
+                cleared += 1;
+            } catch {}
+        }),
+    );
     if (cleared) viewSay(current, "success", T.versionLeft.replace("{n}", String(cleared)));
     await refreshAfterVersionChange(current);
 }
@@ -1802,6 +1812,28 @@ function installAutoBatch() {
             scheduleAutoGroup();
             scheduleLiveRefresh(500);
         });
+        return;
+    }
+    if (STANDALONE) {
+        // Standalone port (e.g. 8199) has no ComfyUI /ws broadcast; poll cheap
+        // /waxa/assets/stats so new ComfyUI outputs appear automatically.
+        let lastTotal = null;
+        window.setInterval(async () => {
+            if (document.hidden || !state.results?.reload) return;
+            const active = document.activeElement;
+            if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+            try {
+                const stats = await apiJson("/waxa/assets/stats");
+                const total = Number(stats?.total ?? -1);
+                if (total >= 0) {
+                    if (lastTotal !== null && total !== lastTotal) {
+                        scheduleAutoGroup();
+                        scheduleLiveRefresh(100);
+                    }
+                    lastTotal = total;
+                }
+            } catch {}
+        }, 4000);
         return;
     }
     // The dedicated page has no ComfyUI shell. Note that execution_success is
@@ -3066,6 +3098,30 @@ const TYPE_CHOICES = [
     ["audio", () => T.typeAudio],
 ];
 
+const ASSET_CATEGORY_CHOICES = [
+    ["all", "全部分类"],
+    ["character", "角色"],
+    ["prop", "物品"],
+    ["scene", "场景"],
+    ["storyboard_ref", "分镜参考"],
+    ["style_ref", "风格参考"],
+    ["poster", "海报"],
+    ["none", "未分类"],
+];
+
+const ASSET_CATEGORY_LABELS = {
+    character: "角色",
+    prop: "物品",
+    scene: "场景",
+    storyboard_ref: "分镜参考",
+    style_ref: "风格参考",
+    poster: "海报",
+    voice_ref: "音色参考",
+    dialogue: "台词",
+    bgm: "BGM",
+    sfx: "音效",
+};
+
 const WAXA_PAGE_SIZE_KEY = "waxa_page_size";
 function getPageSize() {
     try {
@@ -3286,6 +3342,30 @@ async function publishSelectionToCivitai(current) {
     if (picked.length > 1) toast("info", T.publishCivitai, T.publishOneAtATime);
 }
 
+/**
+ * A workflow replaces whatever graph is on the canvas, so a multi-selection
+ * sends the first still or clip and says the rest were left alone — the same
+ * one-at-a-time honesty as CivitAI publishing.
+ *
+ * Deliberately not filtered on `has_workflow`: that flag only says the search
+ * index has looked at the file yet, and on a library that was never indexed it
+ * is false for everything, real workflows included. Loading one whose file
+ * truly has none fails on its own and says why.
+ */
+async function sendSelectionWorkflow(current) {
+    const picked = selectedAssets(current).filter(
+        (asset) => asset.kind === "image" || asset.kind === "video",
+    );
+    if (!picked.length) {
+        toast("warning", T.menuLoadWorkflow, T.workflowNoneSelected);
+        return;
+    }
+    if (picked.length > 1) {
+        toast("info", T.menuLoadWorkflow, T.workflowOneAtATime);
+    }
+    await openAssetWorkflow(picked[0]);
+}
+
 async function deleteAsset(asset, current, deleteFile = false, options = {}) {
     if (!window.confirm(deleteFile ? T.deleteFileConfirm : T.deleteConfirm)) return false;
     try {
@@ -3471,6 +3551,12 @@ function closeMoveDialog() {
     state.moveDialog = null;
 }
 
+function closeProjectDialog() {
+    if (!state.projectDialog) return;
+    state.projectDialog.backdrop.remove();
+    state.projectDialog = null;
+}
+
 /**
  * Put the selection on a project's storyboard.
  *
@@ -3478,9 +3564,14 @@ function closeMoveDialog() {
  * dialog says so instead of failing after the click. The scene list comes from
  * the project itself; picking nothing means "a new scene at the end", which is
  * what you want the first time and never again.
+ *
+ * `ids` lets a caller name its own assets instead of the grid's ticked tiles,
+ * which is what the detail view needs: it has exactly one asset on screen and
+ * no selection behind it. `after` runs once the clip is really added, so that
+ * caller can close itself the way it does for the folder picker.
  */
-async function openProjectDialog(current) {
-    const chosen = selectedAssets(current);
+async function openProjectDialog(current, ids = null, after = null) {
+    const chosen = ids ? ids.map((id) => ({ id })) : selectedAssets(current);
     if (!chosen.length) {
         toast("info", T.projectTitle, T.emptySelection || "请先选择至少一个资产");
         return;
@@ -3505,6 +3596,9 @@ async function openProjectDialog(current) {
     const modal = element("div", "waxa-assets-modal waxa-assets-small");
     modal.setAttribute("role", "dialog");
     modal.setAttribute("aria-modal", "true");
+    // Registered so the detail view knows an overlay is on top of it and keeps
+    // its single-letter keys to itself while this one is open.
+    state.projectDialog = { backdrop };
 
     const header = element("header", "waxa-assets-header");
     const heading = element("div", "waxa-assets-heading");
@@ -3589,8 +3683,18 @@ async function openProjectDialog(current) {
     footer.append(cancel, confirm);
 
     const dismiss = () => {
+        document.removeEventListener("keydown", onEscape, true);
+        if (state.projectDialog?.backdrop === backdrop) state.projectDialog = null;
         backdrop.remove();
     };
+    const onEscape = (event) => {
+        if (event.key !== "Escape") return;
+        if (state.projectDialog?.backdrop !== backdrop) return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+    };
+    document.addEventListener("keydown", onEscape, true);
     header.append(heading, closeButton);
     closeButton.addEventListener("click", dismiss);
     cancel.addEventListener("click", dismiss);
@@ -3752,7 +3856,10 @@ async function openProjectDialog(current) {
                 body: JSON.stringify(requestBody),
             });
             toast("ok", T.projectTitle, T.projectAdded.replace("{n}", String(result?.added || chosen.length)));
-            backdrop.remove();
+            dismiss();
+            // The caller may be a view that has to step out once the asset has
+            // really landed, the way the folder picker does.
+            if (after) after();
         } catch (error) {
             const duplicate = error.message === "already_in_scene";
             status.hidden = false;
@@ -4790,12 +4897,16 @@ function openLightbox(current, index, opts = {}) {
                 closeMoveDialog();
                 return;
             }
+            if (state.projectDialog) {
+                closeProjectDialog();
+                return;
+            }
             if (!state.tagDialog) closeLightbox();
             return;
         }
         // Never steal keys from the editor dialog or from anything typed into.
         const node = event.target;
-        if (state.tagDialog || state.moveDialog) return;
+        if (state.tagDialog || state.moveDialog || state.projectDialog) return;
         if (
             node &&
             (node.tagName === "INPUT" ||
@@ -4855,6 +4966,15 @@ function openLightbox(current, index, opts = {}) {
             return;
         }
         if (key === "m") {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            // Same letter as the grid's batch bar: M means "move into a
+            // project". The dialog sits above this view and closes it once the
+            // clip has really been added.
+            void openProjectDialog(current, [active.id], closeLightbox);
+            return;
+        }
+        if (key === "f") {
             event.preventDefault();
             event.stopImmediatePropagation();
             // Moving rewrites the path, so the picture on screen is stale after
@@ -5032,9 +5152,15 @@ async function openAssetWorkflow(asset) {
         toast("success", T.menuLoadWorkflow, T.workflowSent);
         return;
     }
-    // No ComfyUI tab listening (closed, or a browser without BroadcastChannel):
-    // load it in a page of its own. It always targets the app root, never this
-    // page's /waxa/assets path.
+    // No ComfyUI tab listening (closed, or a browser without BroadcastChannel).
+    // The standalone manager has no graph to load, so opening a tab on its own
+    // origin would only land on the project view: say so instead.
+    if (STANDALONE) {
+        toast("warning", T.menuLoadWorkflow, T.workflowNeedsComfyUI);
+        return;
+    }
+    // On the ComfyUI origin, load it in a page of its own. It always targets the
+    // app root, never this page's /waxa/assets path.
     const url = `${window.location.origin}/?waxa=workflow&asset=${encodeURIComponent(asset.id)}`;
     const win = window.open(url, "_blank");
     if (!win) toast("warning", T.menuLoadWorkflow, T.popoutBlocked);
@@ -5058,6 +5184,98 @@ async function loadPendingWorkflow() {
     } catch (error) {
         toast("error", T.menuLoadWorkflow, error.message || String(error));
     }
+}
+
+async function setAssetsCategory(ids, category, current) {
+    const cleanIds = [...new Set((ids || []).filter(Boolean))];
+    if (!cleanIds.length) return;
+    const response = await apiFetch("/waxa/assets/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "category", ids: cleanIds, category: category || "" }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data?.ok) {
+        notify(data?.error || "设置分类失败", "error");
+        return;
+    }
+    const label = category ? (ASSET_CATEGORY_LABELS[category] || category) : "未分类";
+    notify(`已将 ${cleanIds.length} 项设为「${label}」`, "success");
+    if (current) {
+        for (const item of current.items || []) {
+            if (cleanIds.includes(item.id)) item.category = category || "";
+        }
+        renderResultCards(current);
+    }
+}
+
+function openCategoryPickerDialog(ids, current) {
+    const cleanIds = [...new Set((ids || []).filter(Boolean))];
+    if (!cleanIds.length) return;
+    const backdrop = element("div", "waxa-assets-backdrop waxa-assets-elevated");
+    const modal = element("div", "waxa-assets-modal waxa-assets-small");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+
+    const close = () => {
+        window.removeEventListener("keydown", onKey);
+        backdrop.remove();
+    };
+    const onKey = (ev) => {
+        if (ev.key === "Escape") {
+            ev.stopPropagation();
+            close();
+        }
+    };
+    window.addEventListener("keydown", onKey);
+
+    const header = element("header", "waxa-assets-header");
+    const heading = element("div", "waxa-assets-heading");
+    heading.append(
+        element("span", "waxa-assets-kicker", `Waxa · v${PLUGIN_VERSION}`),
+        element("h2", "", `设置用途分类（${cleanIds.length} 项）`),
+        element("p", "waxa-assets-subtitle", "为选中的资产设置固定用途分类，便于项目与工作流节点按分类检索引用。"),
+    );
+    const closeButton = element("button", "waxa-assets-close", "×");
+    closeButton.type = "button";
+    closeButton.setAttribute("aria-label", T.close);
+    closeButton.addEventListener("click", close);
+    header.append(heading, closeButton);
+
+    const body = element("div", "waxa-assets-body");
+    const grid = element("div", "");
+    grid.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;padding:4px 0;";
+    for (const [val, label] of [
+        ["character", "角色"],
+        ["prop", "物品"],
+        ["scene", "场景"],
+        ["storyboard_ref", "分镜参考"],
+        ["style_ref", "风格参考"],
+        ["poster", "海报"],
+        ["", "清除分类"],
+    ]) {
+        const b = element("button", "waxa-assets-button", label);
+        b.type = "button";
+        b.addEventListener("click", async () => {
+            close();
+            await setAssetsCategory(cleanIds, val, current);
+        });
+        grid.append(b);
+    }
+    body.append(grid);
+
+    const footer = element("footer", "waxa-assets-footer");
+    const cancelBtn = element("button", "waxa-assets-button", T.cancel);
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", close);
+    footer.append(cancelBtn);
+
+    modal.append(header, body, footer);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) close();
+    });
+    document.body.append(backdrop);
 }
 
 function openCardMenu(event, current, index, tile) {
@@ -5127,6 +5345,13 @@ function openCardMenu(event, current, index, tile) {
     separator();
     add(T.copy, () => void copyName(asset));
     add(T.tags, () => void openTagEditor(asset.id));
+    add("设置用途分类…", () => openCategoryPickerDialog([asset.id], current));
+    add("加入项目…", () => {
+        current.selected.clear();
+        current.selected.add(asset.id);
+        paintSelection(current);
+        void openProjectDialog(current);
+    });
     separator();
     add(T.menuDelete, () => void deleteAsset(asset, current, false));
     add(T.menuDeleteFile, () => void deleteAsset(asset, current, true));
@@ -5287,8 +5512,25 @@ function buildTile(asset, index, current) {
     });
     media.append(check);
 
-    // Bottom-left corner of media: compact type/info tags (p / wf / vN)
+    // Top-right "..." button — shares the exact same menu as right-click
+    const moreBtn = element("button", "waxa-assets-more", "⋯");
+    moreBtn.type = "button";
+    moreBtn.title = "更多操作";
+    moreBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
+    moreBtn.addEventListener("click", (event) => {
+        stop(event);
+        const rect = moreBtn.getBoundingClientRect();
+        openCardMenu({ clientX: rect.right - 160, clientY: rect.bottom + 4 }, current, index, tile);
+    });
+    media.append(moreBtn);
+
+    // Bottom-left corner of media: compact type/info tags (category / p / wf / vN)
     const cornerBadges = element("div", "waxa-assets-corner-bl");
+    if (asset.category && ASSET_CATEGORY_LABELS[asset.category]) {
+        const cBadge = element("span", "waxa-assets-badge", ASSET_CATEGORY_LABELS[asset.category]);
+        cBadge.dataset.kind = "cat";
+        cornerBadges.append(cBadge);
+    }
     if (asset.has_workflow) {
         const badge = element("span", "waxa-assets-badge", T.badgeWorkflow);
         badge.dataset.kind = "wf";
@@ -5520,6 +5762,15 @@ async function openResults(options = {}) {
         },
         T.labelType,
     );
+    const categorySelect = buildSelect(
+        ASSET_CATEGORY_CHOICES,
+        "all",
+        (value) => {
+            current.category = value;
+            void current.fetchPage(1);
+        },
+        "分类：",
+    );
 
     const filterWrap = element("div", "waxa-assets-filterwrap");
     const filterButton = element("button", "waxa-assets-chip", T.filterButton);
@@ -5600,6 +5851,7 @@ async function openResults(options = {}) {
         ratingSelect,
         sourceSelect,
         typeSelect,
+        categorySelect,
         filterWrap,
         toolbarDivider,
         folderButton,
@@ -5630,6 +5882,7 @@ async function openResults(options = {}) {
         ratingSelect,
         sourceSelect,
         typeSelect,
+        categorySelect,
         filterWrap,
         toolbarDivider,
         folderButton,
@@ -5639,6 +5892,7 @@ async function openResults(options = {}) {
         [T.labelRating, () => ratingSelect],
         [T.labelSource, () => sourceSelect],
         [T.labelType, () => typeSelect],
+        ["分类", () => categorySelect],
     ];
 
     // null until the first measurement: the initial call must actually build
@@ -5784,6 +6038,9 @@ async function openResults(options = {}) {
         },
         "",
     );
+    // Digits rate the ticked tiles directly; the select is the visible form of
+    // the same action, and its tooltip names the keys.
+    batchRating.title = "0 – 5";
     const batchTagInput = element("input", "waxa-assets-input");
     batchTagInput.placeholder = T.batchTagPlaceholder;
     const batchTagButton = element("button", "waxa-assets-chip", T.batchTagAdd);
@@ -5806,7 +6063,7 @@ async function openResults(options = {}) {
      * the button's rect on open: the dialog clips its own overflow, so an
      * absolutely positioned menu inside the bar would never be seen.
      */
-    const menuItem = (label, onSelect, hint) => {
+    const menuItem = (label, onSelect, hint, shortcut) => {
         const item = element("button", "waxa-assets-menu-item", label);
         item.type = "button";
         item.setAttribute("role", "menuitem");
@@ -5815,6 +6072,9 @@ async function openResults(options = {}) {
             if (hint) item.append(element("span", "waxa-assets-menu-hint", hint));
             return item;
         }
+        // The key that fires this item, printed on its right edge: the batch
+        // shortcuts stay discoverable instead of living only in a changelog.
+        if (shortcut) item.append(element("span", "waxa-assets-kbd", shortcut));
         item.addEventListener("click", () => {
             onSelect();
         });
@@ -5895,7 +6155,7 @@ async function openResults(options = {}) {
         menuItem(T.stitchVideo, () => {
             quick.close();
             void openStitchDialog(current);
-        }),
+        }, null, "S"),
     );
 
     const publish = makeDropdown(T.publish);
@@ -5908,6 +6168,7 @@ async function openResults(options = {}) {
               }
             : null,
         T.publishCivitaiOff,
+        "P",
     );
     const piclistItem = menuItem(
         T.publishPiclist,
@@ -5918,6 +6179,7 @@ async function openResults(options = {}) {
               }
             : null,
         T.publishPiclistOff,
+        "U",
     );
     publish.menu.append(civitaiItem, piclistItem);
     publish.wrap.hidden = !civitaiEnabled() && !piclistEnabled();
@@ -5935,22 +6197,26 @@ async function openResults(options = {}) {
      */
     const files = makeDropdown(T.batchFiles);
     files.menu.append(
+        menuItem(T.menuLoadWorkflow, () => {
+            files.close();
+            void sendSelectionWorkflow(current);
+        }, null, "W"),
         menuItem(T.batchMove, () => {
             files.close();
             void openMoveDialog(current);
-        }),
+        }, null, "F"),
         menuItem(T.batchDownload, () => {
             files.close();
             batchDownload(current);
-        }),
+        }, null, "⇧D"),
         menuItem(T.batchRemove, () => {
             files.close();
             void batchDelete(current, false);
-        }),
+        }, null, "A"),
         menuItem(T.batchDeleteFile, () => {
             files.close();
             void batchDelete(current, true);
-        }),
+        }, null, "D"),
     );
 
     // makeDropdown starts hidden and nobody unhides it later: quick is shown by
@@ -5966,7 +6232,7 @@ async function openResults(options = {}) {
     const versionJoin = menuItem(T.versionJoin, () => {
         versions.close();
         void joinVersionSet(current);
-    });
+    }, null, "V");
     const versionLeave = menuItem(T.versionLeave, () => {
         versions.close();
         void leaveVersionSet(current);
@@ -5983,12 +6249,17 @@ async function openResults(options = {}) {
         menuItem(T.projectAdd, () => {
             projects.close();
             void openProjectDialog(current);
+        }, null, "M"),
+        menuItem("设置用途分类…", () => {
+            projects.close();
+            openCategoryPickerDialog([...current.selected], current);
         }),
     );
     projects.wrap.hidden = false;
 
     const batchClear = element("button", "waxa-assets-chip", T.batchClear);
     batchClear.type = "button";
+    batchClear.title = "Alt + A";
     batchClear.addEventListener("click", () => {
         current.selected.clear();
         paintSelection(current);
@@ -5997,6 +6268,7 @@ async function openResults(options = {}) {
     batchTagGroup.append(batchTagInput, batchTagButton);
     const batchSelectAll = element("button", "waxa-assets-chip", T.selectAll);
     batchSelectAll.type = "button";
+    batchSelectAll.title = "Ctrl / ⌘ + A";
     batchSelectAll.addEventListener("click", () => {
         for (const asset of current.items) current.selected.add(asset.id);
         paintSelection(current);
@@ -6061,7 +6333,42 @@ async function openResults(options = {}) {
     };
     if (viewSelect) viewSelect.addEventListener("change", () => switchView(viewSelect.value));
 
-    modal.append(header, toolbar, batchBar, status, browse, footer);
+    // Project/episode scope chip: tells the user the grid is filtered and lets
+    // them include project-public library assets or leave the scope.
+    // Project/episode scope is read before the scope bar is built. It is only
+    // meaningful on the dedicated page; the picker modal browses the whole
+    // library, and scope is intentionally not part of persisted filters.
+    const scope = options.standalone ? readScopeFromUrl() : null;
+    let scopeBar = null;
+    if (scope) {
+        scopeBar = element("div", "waxa-assets-scope-bar");
+        const label = scope.episodeId
+            ? `单集资产 · ${scope.projectName ? `${scope.projectName} / ` : ""}${scope.episodeName || "当前单集"}`
+            : `项目资产 · ${scope.projectName || "当前项目"}`;
+        const text = element("span", "waxa-assets-scope-label", `🔗 ${label}`);
+        scopeBar.append(text);
+        if (scope.episodeId) {
+            const publicLabel = element("label", "waxa-assets-scope-toggle");
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.checked = scope.includePublic;
+            checkbox.addEventListener("change", () => {
+                window.location.href = scopeUrl(scope, { includePublic: checkbox.checked });
+            });
+            publicLabel.append(checkbox, document.createTextNode("包含项目公用资产"));
+            scopeBar.append(publicLabel);
+        }
+        const exitBtn = element("button", "waxa-assets-scope-exit", "查看全部资产 ×");
+        exitBtn.type = "button";
+        exitBtn.addEventListener("click", () => {
+            window.location.href = scopeUrl(scope, { clear: true });
+        });
+        scopeBar.append(exitBtn);
+    }
+
+    modal.append(header);
+    if (scopeBar) modal.append(scopeBar);
+    modal.append(toolbar, batchBar, status, browse, footer);
     backdrop.append(modal);
     document.body.append(backdrop);
 
@@ -6073,6 +6380,7 @@ async function openResults(options = {}) {
         scroll,
         emptyEl,
         status,
+        scope,
         page: Math.max(1, Math.floor(Number(savedFilters.page) || 1)),
         // Explicit values from context menus (rating/tag/q) win over the
         // persisted session; everything else restores the last filter set.
@@ -6084,6 +6392,7 @@ async function openResults(options = {}) {
         folder: savedFilters.folder || "",
         folderRecursive: savedFilters.folderRecursive !== false,
         mediaType: savedFilters.mediaType || "all",
+        category: savedFilters.category || "all",
         versionMain: savedFilters.versionMain !== false,
         meta: Boolean(savedFilters.meta),
         workflow: Boolean(savedFilters.workflow),
@@ -6146,6 +6455,7 @@ async function openResults(options = {}) {
             folder: current.folder,
             folderRecursive: current.folderRecursive,
             mediaType: current.mediaType,
+            category: current.category,
             versionMain: current.versionMain,
             meta: current.meta,
             workflow: current.workflow,
@@ -6220,6 +6530,7 @@ async function openResults(options = {}) {
         ratingSelect.value = "all";
         sourceSelect.value = "media";
         typeSelect.value = "all";
+        categorySelect.value = "all";
         folderRootSelect.value = "output";
         Object.assign(current, {
             q: "",
@@ -6230,6 +6541,7 @@ async function openResults(options = {}) {
             sort: "generated:desc",
             source: "media",
             mediaType: "all",
+            category: "all",
             versionMain: true,
             meta: false,
             workflow: false,
@@ -6346,7 +6658,109 @@ async function openResults(options = {}) {
         }
     };
     document.addEventListener("pointerdown", onDocDown, true);
+
+    /*
+     * Batch shortcuts. The grid owns no text field, so a bare letter is free to
+     * act on the ticked tiles — but only while this dialog is the one on screen
+     * and no overlay sits above it. Letters follow the surfaces that already had
+     * them: the timeline (A archive, D delete) and the detail view (P publish,
+     * U upload, 0-5 rate). Two keys are list-only on purpose: M means "move into
+     * a project" here, so the folder move takes the adjacent F that the detail
+     * view does not use.
+     */
+    const selectAllTiles = () => {
+        for (const asset of current.items) current.selected.add(asset.id);
+        paintSelection(current);
+    };
+    const clearTiles = () => {
+        current.selected.clear();
+        paintSelection(current);
+    };
+    const batchKeyActions = {
+        a: () => void batchArchive(current),
+        d: () => void batchWipe(current),
+        delete: () => void batchWipe(current),
+        // Backspace deletes in the lightbox too; keep one key set everywhere.
+        backspace: () => void batchWipe(current),
+        m: () => void openProjectDialog(current),
+        f: () => void openMoveDialog(current),
+        v: () => void joinVersionSet(current),
+        // Civitai takes one post per asset, so P publishes the first still of
+        // the selection and says so; without it, the same key falls back to the
+        // PicList upload rather than doing nothing.
+        p: () =>
+            civitaiEnabled()
+                ? void publishSelectionToCivitai(current)
+                : void uploadToPiclist(selectedAssets(current)),
+        u: () => void uploadToPiclist(selectedAssets(current)),
+        s: () => void openStitchDialog(current),
+        // A graph replaces the canvas, so W sends one and says the rest stayed.
+        w: () => void sendSelectionWorkflow(current),
+    };
+    const batchShortcutBlocked = () =>
+        Boolean(
+            state.results !== current ||
+                state.lightbox ||
+                state.tagDialog ||
+                state.moveDialog ||
+                state.projectDialog ||
+                state.montageDialog ||
+                state.stitchDialog ||
+                state.organizeDialog ||
+                state.cardMenu ||
+                current.menusOpen?.(),
+        );
+    const onBatchKeyDown = (event) => {
+        if (event.defaultPrevented || event.repeat) return;
+        if (batchShortcutBlocked()) return;
+        const node = event.target;
+        if (
+            node &&
+            (node.tagName === "INPUT" ||
+                node.tagName === "TEXTAREA" ||
+                node.tagName === "SELECT" ||
+                node.isContentEditable)
+        ) {
+            return;
+        }
+        const key = String(event.key || "");
+        const lower = key.toLowerCase();
+        const chord = event.ctrlKey || event.metaKey;
+
+        if (chord && !event.altKey && !event.shiftKey && lower === "a") {
+            event.preventDefault();
+            selectAllTiles();
+            return;
+        }
+        if (event.altKey && !chord && !event.shiftKey && lower === "a") {
+            event.preventDefault();
+            clearTiles();
+            return;
+        }
+        if (event.shiftKey && !chord && !event.altKey && lower === "d") {
+            event.preventDefault();
+            event.stopPropagation();
+            batchDownload(current);
+            return;
+        }
+        // Everything below is a plain key; a chord belongs to the browser
+        // (Ctrl+P print, Ctrl+S save page).
+        if (chord || event.altKey || event.shiftKey) return;
+        if (!current.selected.size) return;
+        if (/^[0-5]$/.test(key)) {
+            event.preventDefault();
+            void batchRate(current, Number(key));
+            return;
+        }
+        const action = batchKeyActions[lower];
+        if (!action) return;
+        event.preventDefault();
+        action();
+    };
+    document.addEventListener("keydown", onBatchKeyDown, true);
+
     current.cleanup = () => {
+        document.removeEventListener("keydown", onBatchKeyDown, true);
         document.removeEventListener("pointerdown", onDocDown, true);
         scroll.removeEventListener("pointerdown", onMarqueeDown);
         resizeObserver.disconnect();
@@ -6570,6 +6984,7 @@ async function openResults(options = {}) {
             params.set("media_type", current.mediaType);
             if (current.versionMain) params.set("version", "main");
             if (current.rating !== "all") params.set("rating", current.rating);
+            if (current.category && current.category !== "all") params.set("category", current.category);
             if (current.q) params.set("q", current.q);
             if (current.tag) params.set("tags", current.tag);
             if (current.resource) {
@@ -6587,6 +7002,15 @@ async function openResults(options = {}) {
                     "folder_recursive",
                     current.folderRecursive ? "1" : "0",
                 );
+            }
+            if (current.scope?.projectId) {
+                params.set("scope_project_id", current.scope.projectId);
+                if (current.scope.episodeId) {
+                    params.set("scope_episode_id", current.scope.episodeId);
+                }
+                if (current.scope.includePublic) {
+                    params.set("scope_include_public", "1");
+                }
             }
 
             const url = `/waxa/assets/query?${params.toString()}`;
@@ -6702,6 +7126,7 @@ async function openResults(options = {}) {
     ratingSelect.value = current.rating;
     sourceSelect.value = current.source;
     typeSelect.value = current.mediaType;
+    categorySelect.value = current.category || "all";
     metaBox.querySelector("input").checked = current.meta;
     versionBox.querySelector("input").checked = current.versionMain;
     workflowBox.querySelector("input").checked = current.workflow;
@@ -8612,6 +9037,7 @@ function installEscapeKey() {
         else if (state.stitchDialog) closeStitchDialog();
         else if (state.montageDialog) closeMontageDialog();
         else if (state.tagDialog) closeTagDialog();
+        else if (state.projectDialog) closeProjectDialog();
         else if (state.organizeDialog) closeOrganizeDialog();
         else if (state.results) closeResults();
     });
@@ -8646,6 +9072,43 @@ function installHooks() {
 /** True only on the dedicated page, never inside ComfyUI's workspace. */
 function onStandalonePage() {
     return /\/waxa\/assets\/?$/.test(window.location.pathname);
+}
+
+/** Parse project/episode inclusion scope from the page URL. */
+function readScopeFromUrl() {
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const projectId = (params.get("scope_project_id") || "").trim();
+        if (!projectId) return null;
+        return {
+            projectId,
+            episodeId: (params.get("scope_episode_id") || "").trim(),
+            includePublic: params.get("scope_public") === "1",
+            projectName: (params.get("pn") || "").trim(),
+            episodeName: (params.get("en") || "").trim(),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/** Rebuild the current URL with scope toggles, preserving unrelated filters. */
+function scopeUrl(scope, { includePublic, clear } = {}) {
+    const url = new URL(window.location.href);
+    if (clear) {
+        ["scope_project_id", "scope_episode_id", "scope_public", "pn", "en"].forEach(
+            (key) => url.searchParams.delete(key),
+        );
+        return url.toString();
+    }
+    url.searchParams.set("scope_project_id", scope.projectId);
+    if (scope.episodeId) url.searchParams.set("scope_episode_id", scope.episodeId);
+    else url.searchParams.delete("scope_episode_id");
+    if (includePublic) url.searchParams.set("scope_public", "1");
+    else url.searchParams.delete("scope_public");
+    if (scope.projectName) url.searchParams.set("pn", scope.projectName);
+    if (scope.episodeName) url.searchParams.set("en", scope.episodeName);
+    return url.toString();
 }
 
 /** Boot the asset manager as a page of its own (served at /waxa/assets). */

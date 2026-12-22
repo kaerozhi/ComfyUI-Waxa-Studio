@@ -207,6 +207,10 @@ def _mv_usable() -> bool:
     try:
         if waxa_assets_mv.is_current(source, index):
             return True
+        if waxa_assets_mv.try_sync_delta(
+            source, index, _mv_roots(), EXTENSION_GROUPS
+        ):
+            return True
         waxa_assets_mv.start_background(
             source, index, _mv_roots(), EXTENSION_GROUPS
         )
@@ -258,6 +262,16 @@ def _build_mv_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
     elif rating in {"1", "2", "3", "4", "5"}:
         where.append("mv.rating = ?")
         params.append(int(rating))
+
+    category = (query.get("category") or "all").strip().lower()
+    if category == "style":
+        category = "style_ref"
+    mv_cat_expr = "json_extract(mv.user_metadata, '$.waxa_category')"
+    if category == "none":
+        where.append(f"({mv_cat_expr} is null or {mv_cat_expr} = '')")
+    elif category and category != "all":
+        where.append(f"{mv_cat_expr} = ?")
+        params.append(category)
 
     for tag in _csv(query.get("tags")):
         if tag.startswith("waxa:rating:"):
@@ -910,6 +924,16 @@ def _build_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
         where.append(f"{rating_expr} = ?")
         params.append(int(rating))
 
+    category = (query.get("category") or "all").strip().lower()
+    if category == "style":
+        category = "style_ref"
+    cat_expr = "json_extract(a.user_metadata, '$.waxa_category')"
+    if category == "none":
+        where.append(f"({cat_expr} is null or {cat_expr} = '')")
+    elif category and category != "all":
+        where.append(f"{cat_expr} = ?")
+        params.append(category)
+
     for tag in _csv(query.get("tags")):
         if tag.startswith("waxa:rating:"):
             continue
@@ -1180,6 +1204,12 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
     exclude_self_episode_id = str(
         query.get("exclude_self_episode_id") or ""
     ).strip()[:128]
+    # Inclusion scope for the project/episode asset browser: when present the
+    # grid is restricted to assets referenced by that project/episode instead
+    # of the whole library.
+    scope_project_id = str(query.get("scope_project_id") or "").strip()[:128]
+    scope_episode_id = str(query.get("scope_episode_id") or "").strip()[:128]
+    scope_include_public = query.get("scope_include_public") in {"1", "true", "yes"}
     index_path = _q()._index_path()
     has_index = _q()._index_ready()
     want_workflow = query.get("has_workflow") in {"1", "true"}
@@ -1306,6 +1336,39 @@ def _query_sync(query: dict[str, str]) -> dict[str, Any]:
                 )
             except sqlite3.Error:
                 # Never let an optional picker filter break the whole grid.
+                pass
+        if scope_project_id:
+            scoped_ids: list[str] = []
+            try:
+                try:
+                    from . import studio_db
+                except ImportError:
+                    import studio_db  # type: ignore
+                scoped_ids = studio_db.scoped_asset_ids(
+                    scope_project_id,
+                    scope_episode_id,
+                    include_public=scope_include_public,
+                )
+            except Exception as error:  # noqa: BLE001 - never break browsing
+                print(f"[waxa] asset scope lookup failed: {error}")
+            # An explicit scope with zero members must return an empty grid,
+            # not silently fall back to the whole library.
+            try:
+                con.execute(
+                    "create temp table if not exists waxa_scoped_assets "
+                    "(asset_id text primary key)"
+                )
+                con.execute("delete from temp.waxa_scoped_assets")
+                con.executemany(
+                    "insert or ignore into waxa_scoped_assets (asset_id) values (?)",
+                    [(asset_id,) for asset_id in dict.fromkeys(scoped_ids)],
+                )
+                id_column = "mv.asset_id" if use_mv else "a.id"
+                where.append(
+                    "exists (select 1 from temp.waxa_scoped_assets x "
+                    f"where x.asset_id = {id_column})"
+                )
+            except sqlite3.Error:
                 pass
         if use_mv:
             # The projection already carries every column this page needs;
@@ -1566,6 +1629,7 @@ def _row_to_item(
         "mtime": row["mtime_ns"],
         "created_at": row["created_at"],
         "rating": rating,
+        "category": str(metadata.get("waxa_category") or ""),
         "tags": tags,
         "preview_url": preview,
         "has_metadata": bool(row["has_meta"]),
@@ -2670,6 +2734,10 @@ def _asset_batch_sync(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     elif action in {"tag_remove", "tags_remove", "remove_tags"}:
         result = waxa_asset_batch.batch_tags(
             db_path, ids, payload.get("tags") or [], remove=True
+        )
+    elif action in {"category", "set_category"}:
+        result = waxa_asset_batch.batch_category(
+            db_path, ids, payload.get("category") or ""
         )
     elif action in {"delete", "archive", "delete_file"}:
         delete_file = bool(payload.get("delete_file")) or action == "delete_file"

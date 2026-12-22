@@ -27,6 +27,8 @@ async def studio_asset_choices(request: web.Request) -> web.Response:
     audio_only = (request.query.get("audio_only") or "").strip().lower() in ("1", "true", "yes")
     structured = (request.query.get("structured") or "").strip().lower() in ("1", "true", "yes")
     media_kind = (request.query.get("media_kind") or ("audio" if audio_only else "all")).strip().lower()
+    search = (request.query.get("q") or "").strip()
+    category = (request.query.get("category") or "").strip()
     choices = await asyncio.to_thread(
         _q()._db().list_studio_asset_choices,
         project,
@@ -40,6 +42,8 @@ async def studio_asset_choices(request: web.Request) -> web.Response:
             project,
             media_kind=media_kind,
             episode_id=episode_id,
+            search=search,
+            category=category,
         )
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 

@@ -17,6 +17,20 @@ from typing import Any, Callable
 
 RATING_META = "waxa_rating"
 RATING_PREFIX = "waxa:rating:"
+CATEGORY_META = "waxa_category"
+VALID_CATEGORIES = frozenset({
+    "",
+    "character",
+    "prop",
+    "scene",
+    "storyboard_ref",
+    "style_ref",
+    "poster",
+    "voice_ref",
+    "dialogue",
+    "bgm",
+    "sfx",
+})
 SYSTEM_TAGS = frozenset({"missing", "preview"})
 
 
@@ -275,6 +289,57 @@ def batch_delete(
         "shared_count": shared,
         "files_removed": files_removed,
     }
+
+
+def batch_category(db_path: str, ids: list[str], category: str) -> dict[str, Any]:
+    ids = _clean_ids(ids)
+    if not ids:
+        return {"ok": False, "error": "ids_required"}
+    norm = str(category or "").strip().lower()
+    if norm == "style":
+        norm = "style_ref"
+    if norm not in VALID_CATEGORIES:
+        return {"ok": False, "error": "invalid_category"}
+    con = _open_write(db_path)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        missing = _missing_ids(con, ids)
+        now = _utc_now()
+        updated: list[str] = []
+        for offset in range(0, len(ids), 400):
+            chunk = [aid for aid in ids[offset : offset + 400] if aid not in missing]
+            if not chunk:
+                continue
+            ph = ",".join("?" * len(chunk))
+            rows = con.execute(
+                f"SELECT id, user_metadata FROM assets WHERE id IN ({ph})", chunk
+            ).fetchall()
+            for row in rows:
+                aid = str(row[0])
+                meta = _parse_meta(row[1])
+                if norm:
+                    meta[CATEGORY_META] = norm
+                else:
+                    meta.pop(CATEGORY_META, None)
+                con.execute(
+                    "UPDATE assets SET user_metadata = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(meta, ensure_ascii=False), now, aid),
+                )
+                updated.append(aid)
+        con.execute("COMMIT")
+        return {
+            "ok": True,
+            "category": norm,
+            "updated": updated,
+            "updated_count": len(updated),
+            "missing": sorted(missing),
+        }
+    except Exception as error:  # noqa: BLE001
+        con.execute("ROLLBACK")
+        _common().log_exception("batch_category", error)
+        return {"ok": False, "error": "db_write_failed"}
+    finally:
+        con.close()
 
 
 def asset_db_exists(path: str) -> bool:

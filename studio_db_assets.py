@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import time
 from typing import Any
 
 
@@ -892,5 +893,229 @@ def asset_ids_in_episode(project_id: str, episode_id: str) -> list[str]:
         )
     except sqlite3.Error:
         return []
+    finally:
+        con.close()
+
+
+def scoped_asset_ids(
+    project_id: str,
+    episode_id: str = "",
+    *,
+    include_public: bool = False,
+) -> list[str]:
+    """Asset ids for the project/episode-scoped asset browser.
+
+    No ``episode_id`` means the whole project: timeline clips and their
+    versions, cuts, the project/episode studio library and the cover.
+
+    With an episode it is that episode's timeline + its own studio library;
+    ``include_public`` additionally folds in project-public library assets
+    (``studio_assets.episode_id`` empty), matching the "项目公用 / 仅单集"
+    placement split in the join-project dialog.
+    """
+
+    pid = str(project_id or "").strip()
+    eid = str(episode_id or "").strip()
+    if not pid:
+        return []
+    path = _db().db_path()
+    if not os.path.exists(path):
+        return []
+    try:
+        con = sqlite3.connect(
+            _db()._readonly_uri(path), uri=True, timeout=10, check_same_thread=False
+        )
+    except sqlite3.Error:
+        return []
+    try:
+        if not eid:
+            rows = con.execute(
+                """
+                WITH refs(asset_id) AS (
+                    SELECT s.asset_id FROM shots s
+                     WHERE s.project_id = ? AND s.asset_id != ''
+                    UNION ALL
+                    SELECT sv.asset_id FROM shot_versions sv
+                      JOIN shots s ON s.id = sv.shot_id
+                     WHERE s.project_id = ? AND sv.asset_id != ''
+                    UNION ALL
+                    SELECT c.output_asset_id FROM cuts c
+                     WHERE c.project_id = ? AND c.output_asset_id != ''
+                    UNION ALL
+                    SELECT sa.active_asset_id FROM studio_assets sa
+                     WHERE sa.project_id = ? AND sa.active_asset_id != ''
+                    UNION ALL
+                    SELECT sav.asset_id FROM studio_asset_versions sav
+                      JOIN studio_assets sa ON sa.id = sav.studio_asset_id
+                     WHERE sa.project_id = ? AND sav.asset_id != ''
+                    UNION ALL
+                    SELECT p.cover_asset_id FROM projects p
+                     WHERE p.id = ? AND p.cover_asset_id != ''
+                )
+                SELECT DISTINCT asset_id FROM refs
+                """,
+                (pid, pid, pid, pid, pid, pid),
+            ).fetchall()
+        else:
+            public_sql = ""
+            # shots / shot_versions / cuts / studio_assets / studio_asset_versions
+            params: list[Any] = [
+                pid, eid, pid, eid,
+                pid, eid, pid, eid,
+                pid, eid,
+            ]
+            if include_public:
+                public_sql = """
+                    UNION ALL
+                    SELECT sa.active_asset_id FROM studio_assets sa
+                     WHERE sa.project_id = ?
+                       AND (sa.episode_id IS NULL OR sa.episode_id = '')
+                       AND sa.active_asset_id != ''
+                    UNION ALL
+                    SELECT sav.asset_id FROM studio_asset_versions sav
+                      JOIN studio_assets sa ON sa.id = sav.studio_asset_id
+                     WHERE sa.project_id = ?
+                       AND (sa.episode_id IS NULL OR sa.episode_id = '')
+                       AND sav.asset_id != ''
+                """
+                params.extend([pid, pid])
+            rows = con.execute(
+                f"""
+                WITH refs(asset_id) AS (
+                    SELECT s.asset_id FROM shots s
+                     WHERE s.project_id = ? AND s.episode_id = ? AND s.asset_id != ''
+                    UNION ALL
+                    SELECT sv.asset_id FROM shot_versions sv
+                      JOIN shots s ON s.id = sv.shot_id
+                     WHERE s.project_id = ? AND s.episode_id = ? AND sv.asset_id != ''
+                    UNION ALL
+                    SELECT c.output_asset_id FROM cuts c
+                     WHERE c.project_id = ? AND c.episode_id = ? AND c.output_asset_id != ''
+                    UNION ALL
+                    SELECT sa.active_asset_id FROM studio_assets sa
+                     WHERE sa.project_id = ? AND sa.episode_id = ?
+                       AND sa.active_asset_id != ''
+                    UNION ALL
+                    SELECT sav.asset_id FROM studio_asset_versions sav
+                      JOIN studio_assets sa ON sa.id = sav.studio_asset_id
+                     WHERE sa.project_id = ? AND sa.episode_id = ?
+                       AND sav.asset_id != ''
+                    {public_sql}
+                )
+                SELECT DISTINCT asset_id FROM refs
+                """,
+                tuple(params),
+            ).fetchall()
+        return _expand_sibling_asset_ids(
+            [str(row[0]) for row in rows if row and row[0]]
+        )
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+
+VERSION_META_KEY = "waxa_version"
+
+
+def join_asset_versions(asset_ids: list[str], main_id: str = "") -> dict[str, Any]:
+    """Write one ``waxa_version`` set over the given assets.
+
+    Mirrors the grid's V shortcut server-side so surfaces that only have asset
+    ids (timeline multi-select, future scoped views) get identical grouping:
+    existing members of every touched set are folded in, the newest take is
+    main unless an explicit main / single-set main survives, and indexes are
+    assigned in rowid order.
+    """
+
+    ids = list(dict.fromkeys(str(a).strip() for a in (asset_ids or []) if str(a or "").strip()))
+    if len(ids) < 2:
+        return {"ok": False, "error": "need_two_assets", "updated": 0}
+    assets_db = _db()._common().assets_db_path()
+    if not assets_db or not os.path.exists(assets_db):
+        return {"ok": False, "error": "assets_unavailable", "updated": 0}
+    con = sqlite3.connect(assets_db, timeout=30.0)
+    con.row_factory = sqlite3.Row
+    try:
+        ph = ",".join("?" * len(ids))
+        rows = con.execute(
+            f"SELECT id, user_metadata, rowid AS sort_row FROM assets WHERE id IN ({ph})",
+            ids,
+        ).fetchall()
+        if len(rows) < 2:
+            return {"ok": False, "error": "need_two_assets", "updated": 0}
+
+        meta_by_id = {r["id"]: _db()._json_dict(r["user_metadata"]) for r in rows}
+        set_ids = {
+            str(m.get(VERSION_META_KEY, {}).get("set") or "")
+            for m in meta_by_id.values()
+            if isinstance(m.get(VERSION_META_KEY), dict)
+        }
+        set_ids.discard("")
+
+        # Fold in every member of touched existing sets.
+        if set_ids:
+            sph = ",".join("?" * len(set_ids))
+            extra = con.execute(
+                """
+                SELECT id, user_metadata, rowid AS sort_row FROM assets
+                 WHERE json_extract(user_metadata, '$.waxa_version.set') IN ("""
+                + sph
+                + ")",
+                tuple(set_ids),
+            ).fetchall()
+            for r in extra:
+                if r["id"] not in meta_by_id:
+                    meta_by_id[r["id"]] = _db()._json_dict(r["user_metadata"])
+                    rows.append(r)
+
+        ordered = sorted(rows, key=lambda r: int(r["sort_row"] or 0))
+        member_ids = [r["id"] for r in ordered]
+        existing_sets = [
+            str(meta_by_id[aid].get(VERSION_META_KEY, {}).get("set") or "")
+            for aid in member_ids
+            if isinstance(meta_by_id[aid].get(VERSION_META_KEY), dict)
+        ]
+        target_set = next((s for s in existing_sets if s), "") or (
+            f"vs-{int(time.time() * 1000):x}"
+        )
+
+        requested_main = str(main_id or "").strip()
+        keep_main = ""
+        if len(set_ids) == 1:
+            for aid in member_ids:
+                info = meta_by_id[aid].get(VERSION_META_KEY)
+                if isinstance(info, dict) and info.get("main"):
+                    keep_main = aid
+                    break
+        if requested_main in meta_by_id:
+            keep_main = requested_main
+        main_asset = keep_main if keep_main in meta_by_id else member_ids[-1]
+
+        updated = 0
+        for index, aid in enumerate(member_ids, start=1):
+            meta = meta_by_id[aid]
+            meta[VERSION_META_KEY] = {
+                "set": target_set,
+                "index": index,
+                "main": aid == main_asset,
+            }
+            con.execute(
+                "UPDATE assets SET user_metadata = ? WHERE id = ?",
+                (json.dumps(meta, ensure_ascii=False), aid),
+            )
+            updated += 1
+        con.commit()
+        return {
+            "ok": True,
+            "set": target_set,
+            "main": main_asset,
+            "ids": member_ids,
+            "updated": updated,
+        }
+    except sqlite3.Error as error:
+        con.rollback()
+        _db()._ops_log("join_asset_versions", "failed", error=str(error))
+        return {"ok": False, "error": "write_failed", "detail": str(error), "updated": 0}
     finally:
         con.close()

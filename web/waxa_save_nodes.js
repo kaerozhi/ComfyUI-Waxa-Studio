@@ -963,16 +963,25 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
   root.style.cssText =
     "display:flex;flex-direction:column;gap:8px;padding:8px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;color:#e5e7eb;box-sizing:border-box;width:100%;max-height:540px;overflow-y:auto;background:#18181b;border-radius:8px;border:1px solid #2e2e36;";
 
+  const ALL_ASSETS_CHOICE = "无项目（全部资产）";
+  const isAllAssetsScope = (pVal) =>
+    pVal === ALL_ASSETS_CHOICE || pVal === "__none__" || pVal === "__all__";
+
   const scopeBar = document.createElement("div");
   scopeBar.style.cssText =
-    "display:flex;align-items:center;gap:8px;padding:6px 8px;background:#222228;border-radius:6px;border:1px solid #32323c;";
+    "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;background:#222228;border-radius:6px;border:1px solid #32323c;";
   const scopeLabel = document.createElement("span");
   scopeLabel.textContent = "归属";
   scopeLabel.style.cssText = "color:#a1a1aa;font-size:11px;white-space:nowrap;";
   const episodeSel = document.createElement("select");
   episodeSel.style.cssText =
-    "min-width:0;flex:1;height:26px;border-radius:5px;border:1px solid #3f3f46;background:#18181b;color:#e5e7eb;padding:0 6px;font-size:11.5px;";
-  scopeBar.append(scopeLabel, episodeSel);
+    "min-width:120px;flex:1;height:26px;border-radius:5px;border:1px solid #3f3f46;background:#18181b;color:#e5e7eb;padding:0 6px;font-size:11.5px;";
+  const searchInput = document.createElement("input");
+  searchInput.type = "search";
+  searchInput.placeholder = "搜索资产（关键词 / 标签）…";
+  searchInput.style.cssText =
+    "min-width:150px;flex:1.2;height:26px;border-radius:5px;border:1px solid #3f3f46;background:#18181b;color:#e5e7eb;padding:0 8px;font-size:11.5px;";
+  scopeBar.append(scopeLabel, episodeSel, searchInput);
   root.appendChild(scopeBar);
 
   let cardScale = 100;
@@ -1027,7 +1036,7 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
 
   const uploadFilesToCategory = async (files, catKey) => {
     const pVal = effectiveProject();
-    if (!pVal || pVal === "<none>") {
+    if (!pVal || pVal === "<none>" || isAllAssetsScope(pVal)) {
       statusLine.textContent = "请先选择一个 Waxa 项目后再拖入参考文件";
       return;
     }
@@ -1130,12 +1139,18 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     statusLine.textContent = `素材 ${allItems.length} · 已激活 ${state.selected.length} · 占用 ${slots.length} 个${outputType}槽位`;
 
     const minW = Math.round(126 * (cardScale / 100));
+    const qText = String(searchInput.value || "").trim().toLowerCase();
+    const allMode = isAllAssetsScope(effectiveProject());
+    const visibleItems = (!allMode && qText)
+      ? allItems.filter((it) => `${it.name || ""} ${it.type_label || ""} ${it.id || ""}`.toLowerCase().includes(qText))
+      : allItems;
 
     for (const [catKey, catLabel] of CATEGORIES) {
-      const items = allItems.filter((it) => {
+      const items = visibleItems.filter((it) => {
         const normType = normalizeCatType(it.type);
         return (CATEGORIES.some(([k]) => k === normType) ? normType : fallbackCat) === catKey;
       });
+      if ((allMode || qText) && !items.length) continue;
       const box = document.createElement("div");
       box.style.cssText =
         "border:1px solid #2e2e36;border-radius:8px;padding:8px;background:#1e1e24;transition:border-color .15s,background .15s;";
@@ -1275,10 +1290,10 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
     episodeSel.replaceChildren();
     const publicOpt = document.createElement("option");
     publicOpt.value = "";
-    publicOpt.textContent = "项目公用资产";
+    publicOpt.textContent = isAllAssetsScope(pVal) ? "全部资产库（不限项目）" : "项目公用资产";
     episodeSel.appendChild(publicOpt);
 
-    if (!pVal || pVal === "<none>") {
+    if (!pVal || pVal === "<none>" || isAllAssetsScope(pVal)) {
       episodeSel.disabled = true;
       episodeSel.value = "";
       return;
@@ -1332,6 +1347,8 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
         project: pVal,
         episode_id: state.episode_id || "",
       });
+      const q = String(searchInput.value || "").trim();
+      if (isAllAssetsScope(pVal) && q) params.set("q", q);
       const res = await fetch(`/waxa/projects/asset_choices?${params.toString()}`);
       if (!res.ok) return;
       const data = await res.json();
@@ -1340,6 +1357,16 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
       renderPanel();
     } catch {}
   };
+
+  let searchTimer = 0;
+  searchInput.addEventListener("input", () => {
+    window.clearTimeout(searchTimer);
+    if (isAllAssetsScope(effectiveProject())) {
+      searchTimer = window.setTimeout(() => void refreshAssets(), 240);
+    } else {
+      renderPanel();
+    }
+  });
 
   const refreshScope = async () => {
     await refreshEpisodes();
@@ -1351,8 +1378,8 @@ function attachLoadProjectAssetHooks(node, { mediaKind = "image" } = {}) {
       const res = await fetch("/waxa/projects/choices");
       if (!res.ok) return;
       const data = await res.json();
-      const opts = (Array.isArray(data?.choices) ? data.choices : ["<none>"]).filter((c) => c !== NEW_PROJECT);
-      if (!opts.length) opts.push("<none>");
+      const opts = (Array.isArray(data?.choices) ? data.choices : []).filter((c) => c !== NEW_PROJECT && c !== "<none>");
+      if (!opts.includes(ALL_ASSETS_CHOICE)) opts.push(ALL_ASSETS_CHOICE);
       projW.options.values = opts;
       if (!opts.includes(projW.value)) projW.value = opts[0];
       await refreshScope();
