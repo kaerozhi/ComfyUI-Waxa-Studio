@@ -647,10 +647,11 @@ class WaxaSaveAudioToProject(io.ComfyNode):
                 except Exception as error:  # noqa: BLE001
                     print(f"[waxa-tools] attach audio to project failed: {error}")
 
+        audio_ui = ui.SavedAudios(final_results) if hasattr(ui, "SavedAudios") else {"audio": final_results}
         return io.NodeOutput(
             audio,
             project_name,
-            ui=ui.PreviewAudio(final_results),
+            ui=audio_ui,
         )
 
 

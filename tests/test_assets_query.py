@@ -861,6 +861,42 @@ class CategoryBatchAndFilterTests(unittest.TestCase):
         self.assertEqual([it["id"] for it in props["assets"]], ["a2"])
         self.assertEqual(props["assets"][0]["category"], "prop")
 
+    def test_reads_tela_comment_json_from_video_container(self):
+        import json
+        import sys
+        from unittest import mock
+
+        comment_payload = json.dumps(
+            {
+                "frames": 107,
+                "height": 1088,
+                "width": 1920,
+                "model": "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+                "options": ["preset=hybrid-15step", "audio=generate"],
+                "prompt": "Ink-wash cat ear twitch",
+                "seed": 430275350,
+            }
+        )
+        fake_detail = {
+            "width": 1920,
+            "height": 1088,
+            "duration": 4.458,
+            "fps": 24.0,
+            "tags": {"comment": comment_payload},
+        }
+        mod = sys.modules[assets_query.read_generation_meta.__module__]
+        with mock.patch.object(mod, "_video_container_meta", return_value=fake_detail):
+            meta = assets_query.read_generation_meta("D:/tmp/tela_clip.mp4")
+        self.assertEqual(meta["prompt"], "Ink-wash cat ear twitch")
+        self.assertEqual(
+            meta["resources"],
+            [{"type": "checkpoint", "name": "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors"}],
+        )
+        self.assertEqual(meta["params"]["seed"], 430275350)
+        self.assertEqual(meta["params"]["steps"], 15)
+        self.assertEqual(meta["params"]["sampler_name"], "hybrid-15step")
+        self.assertEqual(meta["params"]["frames"], 107)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

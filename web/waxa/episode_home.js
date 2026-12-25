@@ -2,7 +2,7 @@
 
 import { openConfirmModal } from "../studio_dialogs.js";
 import { mediaThumbUrl, safeExternalHttpUrl } from "./project_utils.js";
-import { openTransferStudioAssetModal } from "./studio_assets.js";
+import { mountStudioAssetsSection, openTransferStudioAssetModal } from "./studio_assets.js";
 import { openScopeBindingsModal } from "./tools_page.js";
 
 function extractHashTags(text) {
@@ -24,6 +24,7 @@ function extractHashTags(text) {
 export function createEpisodeHome(ctx) {
     const {
         AUDIO_ROLE_LABELS,
+        STUDIO_ASSET_TYPES,
         T,
         call,
         currentEpisode,
@@ -670,95 +671,24 @@ function paintEpisodeHome(host) {
         epAssetSec.append(element("div", "waxa-studio-empty-box", "暂无本集专属资产与音频。此处添加的角色/道具/BGM/音效/台词仅对当前单集有效，不会混入全局项目资产。"));
     } else {
         if (epAssets.length) {
-            const aGrid = element("div", "waxa-studio-proj-grid");
-            for (const item of epAssets) {
-                const card = element("article", "waxa-studio-proj-card");
-                const cover = element("div", "waxa-studio-proj-cover waxa-corner-host");
-                const thumb = mediaThumbUrl(item.media);
-                if (thumb) {
-                    const img = document.createElement("img");
-                    img.src = thumb;
-                    img.alt = item.name || "";
-                    img.loading = "lazy";
-                    cover.append(img);
-                } else {
-                    cover.append(element("div", "waxa-studio-proj-placeholder", studioTypeLabel(item.type)));
-                }
-                const buildEpMenuItems = () => [
-                    { text: "查看详情", onClick: () => openStudioAssetDetailModal(proj, item) },
-                    {
-                        text: "移动到...",
-                        onClick: () => void openTransferStudioAssetModal({
-                            mode: "move",
-                            proj,
-                            item,
-                            call,
-                            element,
-                            flash,
-                            reloadProject,
-                        }),
-                    },
-                    {
-                        text: "复制到...",
-                        onClick: () => void openTransferStudioAssetModal({
-                            mode: "copy",
-                            proj,
-                            item,
-                            call,
-                            element,
-                            flash,
-                            reloadProject,
-                        }),
-                    },
-                    {
-                        text: T.remove,
-                        danger: true,
-                        onClick: async () => {
-                            const ok = await openConfirmModal({
-                                title: "移除本集资产",
-                                message: `确认从本集移除「${item.name}」？（原始媒体文件保留）`,
-                                confirmLabel: T.remove,
-                                danger: true,
-                            });
-                            if (!ok) return;
-                            await call("/waxa/projects/assets", {
-                                json: { action: "delete", project_id: proj.id, studio_asset_id: item.id },
-                            });
-                            await reloadProject();
-                        },
-                    },
-                ];
-                const moreBtn = element("button", "waxa-corner-tr waxa-corner-more", "⋯");
-                moreBtn.type = "button";
-                moreBtn.title = "更多操作";
-                moreBtn.addEventListener("click", (e) => {
-                    e.stopPropagation();
-                    openCornerMenu(moreBtn, buildEpMenuItems());
-                });
-                card.addEventListener("contextmenu", (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    openCornerMenu(e, buildEpMenuItems());
-                });
-                const bl = element("div", "waxa-corner-bl");
-                bl.append(element("span", "waxa-corner-tag", studioTypeLabel(item.type)));
-                if ((item.versions || []).length > 1) {
-                    bl.append(element("span", "waxa-corner-tag", `v${item.versions.length}`));
-                }
-                cover.append(moreBtn, bl);
-                cover.addEventListener("click", (e) => {
-                    if (!e.target.closest("button")) openStudioAssetDetailModal(proj, item);
-                });
-                const bottom = element("div", "waxa-ep-card-bottom");
-                const info = element("div", "waxa-ep-card-info");
-                info.append(element("div", "waxa-studio-proj-title", item.name || "未命名"));
-                if (item.summary) info.append(element("div", "waxa-ep-card-desc", item.summary));
-                bottom.append(info);
-                bottom.addEventListener("click", () => openStudioAssetDetailModal(proj, item));
-                card.append(cover, bottom);
-                aGrid.append(card);
-            }
-            epAssetSec.append(aGrid);
+            mountStudioAssetsSection({
+                proj,
+                assets: (proj.assets || []).filter((a) => a.episode_id === ep.id),
+                container: epAssetSec,
+                emptyMessage: "暂无该分类的本集资产，点击右上角「＋ 新建本集资产」添加。",
+                filterKey: "episodeAssetFilter",
+                STUDIO_ASSET_TYPES,
+                T,
+                call,
+                element,
+                flash,
+                openAssetPicker,
+                openCornerMenu,
+                openStudioAssetDetailModal,
+                reloadProject,
+                state,
+                studioTypeLabel,
+            });
         }
         if (epAudioCues.length) {
             const audioList = element("div", "waxa-ep-pub-list");

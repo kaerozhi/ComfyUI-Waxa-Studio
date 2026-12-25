@@ -2690,6 +2690,7 @@ function paintEpisodeHome(host) {
     if (!_episodeHomeApi) {
         _episodeHomeApi = createEpisodeHome({
             AUDIO_ROLE_LABELS,
+            STUDIO_ASSET_TYPES,
             T,
             call,
             currentEpisode,
@@ -2718,6 +2719,7 @@ function _storyboard() {
     if (!_storyboardApi) {
         _storyboardApi = createStoryboard({
             AUDIO_ROLE_LABELS,
+            STUDIO_ASSET_TYPES,
             T,
             archivedShots,
             attachChromeScroll,
@@ -2752,6 +2754,7 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     if (!_shotDetailApi) {
         _shotDetailApi = createShotDetail({
             AUDIO_ROLE_LABELS,
+            STUDIO_ASSET_TYPES,
             T,
             assetMetaCache,
             buildFilmstripUrl,

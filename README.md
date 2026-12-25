@@ -287,7 +287,7 @@ python main.py ... --enable-assets --listen
 - **批量接口**：`POST /waxa/assets/batch` 在一个服务端请求/事务里处理最多 500 个资产的 `rate`、`tag_add`、`tag_remove` 与删除/归档；单项删除失败不会中断其余项目。移动、批量版本读取与打包下载也在服务端工作线程内批量执行。
 - **项目摘要同步**：`GET /waxa/projects/summary?id=<项目ID>` 只返回元数据、精简分集、计数与 revision/signature，不读取媒体、版本或资产属性；`/waxa/projects/get?id=...&view=summary` 为兼容别名。后台轮询先比较摘要签名，项目未变化时不下载完整项目，同秒多次写入也能靠 SQLite revision 识别。
 - **文件事务**：重命名、目录校准及自动整理在执行前后写入 JSONL 操作日志（默认 `waxa_operations.jsonl`，可用 `WAXA_OPERATION_LOG` 指定）；中途移动或数据库更新失败时按逆序回滚。导出到剪映不覆盖已有草稿，Windows 保留名和非法字符会完整转义。
-- **版本与启动**：Python 版本唯一来源为 `waxa_version.py`（当前 `0.9.0`），页面版本、cache query、Civitai User-Agent 与 MCP 信息统一引用；`pyproject.toml` 声明 ComfyUI/standalone/video/test 可选依赖，`requirements-standalone.txt` 供独立服务使用，`start_waxa_studio.bat` 只负责定位 Python 并把参数交给 `standalone.py`。
+- **版本与启动**：Python 版本唯一来源为 `waxa_version.py`（当前 `0.9.1`），页面版本、cache query、Civitai User-Agent 与 MCP 信息统一引用；`pyproject.toml` 声明 ComfyUI/standalone/video/test 可选依赖，`requirements-standalone.txt` 供独立服务使用，`start_waxa_studio.bat` 只负责定位 Python 并把参数交给 `standalone.py`。
 - **外部 Agent 对接**：后端不内置 AI 聊天 / 生成接口，也不维护独立的模型配置。外部 Agent 通过两条路径接入：一是运行中的 Web 服务开放的 HTTP+JSON 接口（接口清单与鉴权方式见 `skills/waxa-studio/SKILL.md`），Agent 可读取项目 / 分集 / 分镜 / 资产与生产缺口，并把生成结果回写到对应分镜；二是可选的 stdio MCP 服务器 `mcp_server.py`（`python mcp_server.py --db <waxa_studio.db> [--output-dir <output>]`），供支持 MCP 的 Agent 经标准输入输出调用同一套项目数据。灵感库与提示词仍保存在本地项目库，供 Agent 读取与转成项目。
 - **本地验收**：
 
@@ -302,6 +302,7 @@ python scripts/benchmark_assets_mv.py --rows 100000 --json
 
 ## 版本
 
+- **0.9.1** 单集资产全面对齐项目资产、批量工具栏增强与多端兼容修复：抽离 `mountStudioAssetsSection` 共享组件使「本集资产」与「项目资产」拥有完全一致的瀑布流、分类筛选、悬停多选框、统一右键/`⋯` 菜单及内联批量工具栏；`openTransferStudioAssetModal` 与项目/单集批量工具栏新增多选「批量移动到… / 复制到…」、`编辑 ▾（拼图 / 拼接视频）` 及 `文件 ▾（载入工作流）`；修复 `WaxaSaveAudioToProject` 使用 `ui.PreviewAudio(final_results)` 抛 `TypeError` 的问题（改为 `ui.SavedAudios(final_results)`）；资产详情「所属项目」补充单集归属解析与直达跳转（`projects_for_asset()` 透传 `episodes`）；`read_generation_meta()` 新增 `_extract_comment_json()` 以支持解析 `tela` 生成的 MP4 容器 `comment` JSON 参数（提示词、模型、Seed、步数与采样器）。
 - **0.9.0** 资产库/项目资产/Load 节点三端交互统一与大库查询性能跃升：全局资产库新增 6 大用途分类（角色/物品/场景/分镜参考/风格参考/海报）筛选、角标及右键/批量设置，与项目资产右键/`⋯` 菜单及悬停多选框（点击即进多选、取消选择自动退出）统一，菜单采用与主题反色的高对比配色；移除项目/单集「资产库批量视图 ↗」新标签跳转，评分、加标签、打包下载及「版本 ▾（合并为版本集 / 合并为资产集）」直接内联于项目多选工具栏；`WaxaLoadProjectAsset/Audio/Video` 新增「无项目（全部资产）」模式，支持按关键词/标签直接检索挂载全库任意资产；修复项目资产缩略图与 `standalone.py` 目录探测问题，新增 `waxa_assets_mv.try_sync_delta()` 增量同步（避免大库写入后回退 8 秒全表扫描）、并发合并元数据及 8199 独立版 `/waxa/assets/stats` 自动刷新。
 - **0.8.10** 项目/单集资产管理强化、NLE 音轨导出完善与 Agent Skill 对齐：项目资产与单集资产卡片均支持 `episode_id` 作用域隔离、`upload_studio_asset` 分集上传、以及「移动到… / 复制到…」跨项目/跨单集转移（同步迁移版本与 LoRA 配方）；`project_add_clips` 归属项目资产时不再误绑定默认分集；NLE FCP7 XML 导出支持视频内嵌音轨与音频 cue 双轨导出；`skills/waxa-studio/SKILL.md` 与 `SKILL.en.md` 同步补全资产 CRUD、LoRA 8 分类、`finalized`/`agent_feedback`、前缀 Token 与 NLE 导出说明。
 - **0.8.9** 分镜定稿锁（`finalized`）、Agent 返修意见（`agent_feedback`）与时间轴键盘快捷键。

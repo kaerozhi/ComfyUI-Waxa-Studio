@@ -663,12 +663,12 @@ def projects_for_asset(asset_id: str) -> list[dict[str, Any]]:
               JOIN projects p ON p.id = s.project_id
              WHERE p.lifecycle != 'archived' AND s.lifecycle != 'archived' AND sv.asset_id IN ({ph})
             UNION
-            SELECT p.id, p.title, sa.type AS ref_kind, sa.name AS target_name, '' AS episode_id
+            SELECT p.id, p.title, sa.type AS ref_kind, sa.name AS target_name, coalesce(sa.episode_id, '') AS episode_id
               FROM studio_assets sa
               JOIN projects p ON p.id = sa.project_id
              WHERE p.lifecycle != 'archived' AND sa.lifecycle != 'archived' AND sa.active_asset_id IN ({ph})
             UNION
-            SELECT p.id, p.title, sa.type AS ref_kind, sa.name AS target_name, '' AS episode_id
+            SELECT p.id, p.title, sa.type AS ref_kind, sa.name AS target_name, coalesce(sa.episode_id, '') AS episode_id
               FROM studio_asset_versions sav
               JOIN studio_assets sa ON sa.id = sav.studio_asset_id
               JOIN projects p ON p.id = sa.project_id
@@ -691,20 +691,44 @@ def projects_for_asset(asset_id: str) -> list[dict[str, Any]]:
             [*all_ids, *all_ids, *all_ids, *all_ids, *all_ids, *all_ids, *all_ids],
         ).fetchall()
 
+        ep_ids = list(
+            dict.fromkeys(str(r["episode_id"] or "").strip() for r in rows if str(r["episode_id"] or "").strip())
+        )
+        ep_map: dict[str, dict[str, str]] = {}
+        if ep_ids:
+            ep_ph = ",".join("?" * len(ep_ids))
+            for er in conn.execute(
+                f"SELECT id, code, title FROM episodes WHERE id IN ({ep_ph}) AND lifecycle != 'archived'",
+                ep_ids,
+            ).fetchall():
+                ep_map[str(er["id"])] = {
+                    "id": str(er["id"]),
+                    "code": str(er["code"] or ""),
+                    "title": str(er["title"] or ""),
+                }
+
     by_project: dict[str, dict[str, Any]] = {}
     for r in rows:
         pid = r["id"]
         entry = by_project.get(pid)
         detail = str(r["target_name"] or "").strip()
+        eid = str(r["episode_id"] or "").strip()
+        ep_info = ep_map.get(eid) if eid else None
         if entry is None:
             by_project[pid] = {
                 "id": pid,
                 "title": r["title"],
-                "episode_id": r["episode_id"] or "",
+                "episode_id": eid,
+                "episodes": [ep_info] if ep_info else [],
                 "refs": [detail] if detail else [],
             }
-        elif detail and detail not in entry["refs"]:
-            entry["refs"].append(detail)
+        else:
+            if not entry["episode_id"] and eid:
+                entry["episode_id"] = eid
+            if ep_info and not any(e["id"] == eid for e in entry["episodes"]):
+                entry["episodes"].append(ep_info)
+            if detail and detail not in entry["refs"]:
+                entry["refs"].append(detail)
     return list(by_project.values())
 
 

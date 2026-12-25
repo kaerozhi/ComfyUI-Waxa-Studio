@@ -2361,6 +2361,80 @@ def _video_container_meta(path: str) -> dict[str, Any] | None:
 
 
 
+def _extract_comment_json(raw_comment: str, meta: dict[str, Any]) -> None:
+    """Extract generation metadata from a JSON ``comment`` tag (e.g. tela MP4 outputs)."""
+    try:
+        data = json.loads(raw_comment)
+    except ValueError:
+        return
+    if not isinstance(data, dict):
+        return
+
+    if not meta.get("raw_parameters"):
+        meta["raw_parameters"] = raw_comment
+
+    if not meta.get("prompt") and isinstance(data.get("prompt"), str) and data["prompt"].strip():
+        meta["prompt"] = data["prompt"].strip()
+    if (
+        not meta.get("negative_prompt")
+        and isinstance(data.get("negative_prompt"), str)
+        and data["negative_prompt"].strip()
+    ):
+        meta["negative_prompt"] = data["negative_prompt"].strip()
+
+    resources = list(meta.get("resources") or [])
+    seen_res = {(r.get("type"), r.get("name")) for r in resources if isinstance(r, dict)}
+    model_name = data.get("model")
+    if isinstance(model_name, str) and model_name.strip():
+        key = ("checkpoint", model_name.strip())
+        if key not in seen_res:
+            resources.append({"type": "checkpoint", "name": model_name.strip()})
+            seen_res.add(key)
+    for lora in data.get("loras") or []:
+        if isinstance(lora, str) and lora.strip():
+            key = ("lora", lora.strip())
+            if key not in seen_res:
+                resources.append({"type": "lora", "name": lora.strip()})
+                seen_res.add(key)
+        elif isinstance(lora, dict) and isinstance(lora.get("name"), str) and lora["name"].strip():
+            name = lora["name"].strip()
+            key = ("lora", name)
+            if key not in seen_res:
+                entry: dict[str, Any] = {"type": "lora", "name": name}
+                w = _as_float(lora.get("weight", lora.get("strength")))
+                if w is not None:
+                    entry["weight"] = w
+                resources.append(entry)
+                seen_res.add(key)
+    meta["resources"] = resources
+
+    params = meta.setdefault("params", {})
+    for key in ("seed", "steps", "frames", "width", "height"):
+        if params.get(key) is None and data.get(key) is not None:
+            try:
+                params[key] = int(data[key])
+            except (TypeError, ValueError):
+                pass
+    if params.get("cfg") is None and data.get("cfg") is not None:
+        cfg_val = _as_float(data.get("cfg"))
+        if cfg_val is not None:
+            params["cfg"] = cfg_val
+
+    options = data.get("options")
+    if isinstance(options, list):
+        for opt in options:
+            if not isinstance(opt, str):
+                continue
+            if opt.startswith("preset="):
+                preset = opt.split("=", 1)[1].strip()
+                if preset and not params.get("sampler_name"):
+                    params["sampler_name"] = preset
+                if params.get("steps") is None:
+                    m_steps = re.search(r"(\d+)\s*step", preset, re.IGNORECASE)
+                    if m_steps:
+                        params["steps"] = int(m_steps.group(1))
+
+
 def read_generation_meta(path: str) -> dict[str, Any]:
     """Prompt / workflow / resources for an image or video output file.
 
@@ -2428,6 +2502,13 @@ def read_generation_meta(path: str) -> dict[str, Any]:
                 _extract_comfy(graph, meta)
             except Exception:  # noqa: BLE001 - malformed graph must not 500
                 pass
+
+    comment_raw = tags.get("comment")
+    if isinstance(comment_raw, str) and comment_raw.strip().startswith("{"):
+        try:
+            _extract_comment_json(comment_raw, meta)
+        except Exception:  # noqa: BLE001 - malformed comment must not 500
+            pass
 
     meta["prompt"] = _strip_reasoning(meta.get("prompt"))
     meta["negative_prompt"] = _strip_reasoning(meta.get("negative_prompt"))

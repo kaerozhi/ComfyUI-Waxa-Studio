@@ -4094,19 +4094,30 @@ function assetInfoBlock(asset, onEdit, meta) {
     projRow.append(element("span", "waxa-assets-info-label", T.fieldProjects));
     const projWrap = element("div", "waxa-assets-info-tags");
     if (projects.length) {
+        const navTo = (pid, eid = "") => {
+            closeLightbox();
+            if (state.results?.openProject) {
+                state.results.openProject(pid, eid);
+            } else {
+                const epSuffix = eid ? `/ep/${encodeURIComponent(eid)}` : "";
+                window.location.href = `/waxa/projects#/p/${encodeURIComponent(pid)}${epSuffix}`;
+            }
+        };
         for (const proj of projects) {
             const chip = element("button", "waxa-assets-project-chip", proj.title || proj.id);
             chip.type = "button";
             if (proj.refs?.length) chip.title = proj.refs.join(" · ");
-            chip.addEventListener("click", () => {
-                closeLightbox();
-                if (state.results?.openProject) {
-                    state.results.openProject(proj.id);
-                } else {
-                    window.location.href = `/waxa/projects#/p/${encodeURIComponent(proj.id)}`;
-                }
-            });
+            chip.addEventListener("click", () => navTo(proj.id));
             projWrap.append(chip);
+            for (const ep of proj.episodes || []) {
+                if (!ep?.id) continue;
+                const epLabel = ep.title || ep.code || ep.id;
+                const epChip = element("button", "waxa-assets-project-chip", epLabel);
+                epChip.type = "button";
+                epChip.title = `${proj.title || proj.id}${ep.code ? ` · ${ep.code}` : ""}${ep.title ? ` ${ep.title}` : ""}`;
+                epChip.addEventListener("click", () => navTo(proj.id, ep.id));
+                projWrap.append(epChip);
+            }
         }
     } else {
         projWrap.append(element("span", "waxa-assets-info-value is-empty", T.notSetValue));
@@ -6294,9 +6305,13 @@ async function openResults(options = {}) {
 
     let projectFrame = null;
     let activeView = "assets";
-    const switchView = (next, projectId = "") => {
+    const switchView = (next, projectId = "", episodeId = "") => {
         if (next === "projects") {
-            const targetHash = projectId ? `#/p/${encodeURIComponent(projectId)}` : "";
+            const targetHash = projectId
+                ? (episodeId
+                    ? `#/p/${encodeURIComponent(projectId)}/ep/${encodeURIComponent(episodeId)}`
+                    : `#/p/${encodeURIComponent(projectId)}`)
+                : "";
             if (STANDALONE) {
                 window.location.href = `/waxa/projects${targetHash}`;
                 return;
@@ -6592,8 +6607,8 @@ async function openResults(options = {}) {
         updateFilterBadge();
         void current.fetchPage(1);
     };
-    current.openProject = (projectId) => {
-        if (projectId) switchView("projects", projectId);
+    current.openProject = (projectId, episodeId = "") => {
+        if (projectId) switchView("projects", projectId, episodeId);
     };
 
     title.classList.add("is-home");
