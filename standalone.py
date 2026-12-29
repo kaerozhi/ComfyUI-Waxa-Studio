@@ -269,6 +269,37 @@ def create_standalone_app() -> web.Application:
         )
 
     async def standalone_assets_scan(_request: web.Request) -> web.Response:
+        db_path = _assets_db()
+        out_dir = waxa_common.output_dir()
+        if db_path and out_dir and os.path.isdir(out_dir):
+            import waxa_assets_mv
+            import waxa_output_watcher
+
+            stats = await asyncio.to_thread(
+                waxa_output_watcher.reconcile_output_directory,
+                db_path,
+                out_dir,
+            )
+            if stats["inserted"] or stats["restored"]:
+                idx = assets_query._index_path()
+                roots = assets_query._mv_roots()
+                if not await asyncio.to_thread(
+                    waxa_assets_mv.try_sync_delta,
+                    db_path,
+                    idx,
+                    roots,
+                    assets_query.EXTENSION_GROUPS,
+                ):
+                    waxa_assets_mv.start_background(
+                        db_path,
+                        idx,
+                        roots,
+                        assets_query.EXTENSION_GROUPS,
+                    )
+            return web.json_response(
+                {"ok": True, "started": True, **stats},
+                headers={"Cache-Control": "no-store"},
+            )
         page = await asyncio.to_thread(
             media_store.scan_local_media,
             None,
@@ -609,6 +640,7 @@ def create_standalone_app() -> web.Application:
         app.router.add_get("/waxa/assets/duplicates", assets_query.asset_duplicates)
         app.router.add_post("/waxa/assets/duplicates/merge", assets_query.asset_merge_duplicates)
         app.router.add_get("/waxa/assets/folders", assets_query.asset_folders)
+        app.router.add_get("/waxa/assets/colors/status", assets_query.asset_colors_status)
         app.router.add_post("/waxa/assets/scan", standalone_assets_scan)
     else:
         app.router.add_get("/waxa/assets/query", standalone_assets_query)
@@ -978,8 +1010,42 @@ def main() -> None:
 
     app = create_standalone_app()
     import threading
+    import assets_query
     import studio_tools
+    import waxa_assets_mv
+    import waxa_common
+    import waxa_output_watcher
+
     threading.Thread(target=studio_tools.startup_auto_scan, daemon=True).start()
+
+    db_path = waxa_common.assets_db_path()
+    out_dir = waxa_common.output_dir()
+    if db_path and os.path.isfile(db_path) and out_dir and os.path.isdir(out_dir):
+        def _sync_mv_after_ingest() -> None:
+            try:
+                idx = assets_query._index_path()
+                roots = assets_query._mv_roots()
+                if not waxa_assets_mv.try_sync_delta(
+                    db_path, idx, roots, assets_query.EXTENSION_GROUPS
+                ):
+                    waxa_assets_mv.start_background(
+                        db_path, idx, roots, assets_query.EXTENSION_GROUPS
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+
+        waxa_output_watcher.start_output_watcher(
+            db_path,
+            out_dir,
+            index_path=assets_query._index_path(),
+            debounce_seconds=1.8,
+            on_ingested=_sync_mv_after_ingest,
+        )
+
+        async def _stop_watchers(_app: web.Application) -> None:
+            waxa_output_watcher.stop_all_watchers()
+
+        app.on_cleanup.append(_stop_watchers)
     security = app.get(waxa_security.STATE_KEY)
     if isinstance(security, waxa_security.WaxaSecurity):
         code = security.manager.ensure_initialized()

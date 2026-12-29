@@ -753,6 +753,7 @@ export function mountStudioAssetsSection({
                         : []),
                 ];
                 if (mediaAid && ["image", "video"].includes(mediaKind)) {
+                    items.push({ sep: true });
                     items.push({
                         text: "复制提示词",
                         onClick: async () => {
@@ -804,6 +805,7 @@ export function mountStudioAssetsSection({
                         });
                     }
                 }
+                items.push({ sep: true });
                 if (mediaAid) {
                     items.push({
                         text: "编辑标签",
@@ -864,6 +866,7 @@ export function mountStudioAssetsSection({
                             reloadProject,
                         }),
                     },
+                    { sep: true },
                     {
                         text: isArchivedAsset ? "恢复启用" : "归档（隐藏不启用）",
                         onClick: async () => {
@@ -1996,6 +1999,10 @@ function openCornerMenu(anchorOrEvent, items) {
     const menu = element("div", "waxa-studio-cardmenu");
     menu._anchorBtn = anchorOrEvent;
     for (const item of items) {
+        if (item?.sep) {
+            menu.append(element("div", "waxa-studio-cardmenu-sep"));
+            continue;
+        }
         const btn = element("button", `waxa-studio-cardmenu-item${item.danger ? " is-danger" : ""}`, item.text);
         btn.type = "button";
         btn.addEventListener("click", (e) => {

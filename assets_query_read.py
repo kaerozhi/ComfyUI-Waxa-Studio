@@ -205,14 +205,15 @@ def _mv_usable() -> bool:
     if not source or not os.path.isfile(source) or not os.path.isfile(index):
         return False
     try:
-        if waxa_assets_mv.is_current(source, index):
+        roots = _mv_roots()
+        if waxa_assets_mv.is_current(source, index, roots):
             return True
         if waxa_assets_mv.try_sync_delta(
-            source, index, _mv_roots(), EXTENSION_GROUPS
+            source, index, roots, EXTENSION_GROUPS
         ):
             return True
         waxa_assets_mv.start_background(
-            source, index, _mv_roots(), EXTENSION_GROUPS
+            source, index, roots, EXTENSION_GROUPS
         )
     except Exception:  # noqa: BLE001 - any failure keeps the canonical path
         pass
@@ -272,6 +273,60 @@ def _build_mv_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
     elif category and category != "all":
         where.append(f"{mv_cat_expr} = ?")
         params.append(category)
+
+    cr = (query.get("content_rating") or "all").strip().lower()
+    mv_cr_expr = "lower(coalesce(json_extract(mv.user_metadata, '$.waxa_content_rating'), ''))"
+    if cr == "none":
+        where.append(f"{mv_cr_expr} = ''")
+    elif cr == "safe":
+        where.append(f"{mv_cr_expr} = 'pg'")
+    elif cr in {"pg", "r", "x", "xxx"}:
+        where.append(f"{mv_cr_expr} = ?")
+        params.append(cr)
+
+    color_spec = (query.get("color") or "").strip().lower()
+    if color_spec:
+        try:
+            from . import waxa_colors
+        except ImportError:
+            import waxa_colors  # type: ignore
+
+        try:
+            acc = float(query.get("color_accuracy") or 70)
+        except (TypeError, ValueError):
+            acc = 70.0
+        max_de = waxa_colors.accuracy_to_delta_e(acc)
+        if color_spec in {"achromatic", "gray", "grayscale", "bw"}:
+            max_chroma = max(6.0, max_de * 0.55)
+            where.append(
+                "(select coalesce(sum(ac_c.ratio), 0) from asset_colors ac_c "
+                "where ac_c.content_id = mv.content_id and ac_c.chroma <= ?) >= 0.55"
+            )
+            params.append(max_chroma)
+        else:
+            rgb = waxa_colors.hex_to_rgb(color_spec)
+            if rgb is not None:
+                l0, a0, b0 = waxa_colors.rgb_to_lab(*rgb)
+                d = max_de
+                d2 = d * d
+                min_ratio = 0.08 if acc >= 50 else 0.05
+                where.append(
+                    "exists (select 1 from asset_colors ac_c "
+                    "where ac_c.content_id = mv.content_id "
+                    "and ac_c.l between ? and ? "
+                    "and ac_c.a between ? and ? "
+                    "and ac_c.b between ? and ? "
+                    "and ac_c.ratio >= ? "
+                    "and ((ac_c.l - ?)*(ac_c.l - ?) + (ac_c.a - ?)*(ac_c.a - ?) + (ac_c.b - ?)*(ac_c.b - ?)) <= ?)"
+                )
+                params.extend([
+                    l0 - d, l0 + d,
+                    a0 - d, a0 + d,
+                    b0 - d, b0 + d,
+                    min_ratio,
+                    l0, l0, a0, a0, b0, b0,
+                    d2,
+                ])
 
     for tag in _csv(query.get("tags")):
         if tag.startswith("waxa:rating:"):
@@ -933,6 +988,37 @@ def _build_where(query: dict[str, str]) -> tuple[list[str], list[Any]]:
     elif category and category != "all":
         where.append(f"{cat_expr} = ?")
         params.append(category)
+
+    cr = (query.get("content_rating") or "all").strip().lower()
+    cr_expr = "lower(coalesce(json_extract(a.user_metadata, '$.waxa_content_rating'), ''))"
+    if cr == "none":
+        where.append(f"{cr_expr} = ''")
+    elif cr == "safe":
+        where.append(f"{cr_expr} = 'pg'")
+    elif cr in {"pg", "r", "x", "xxx"}:
+        where.append(f"{cr_expr} = ?")
+        params.append(cr)
+
+    color_spec = (query.get("color") or "").strip().lower()
+    if color_spec:
+        try:
+            from . import waxa_colors
+        except ImportError:
+            import waxa_colors  # type: ignore
+
+        try:
+            acc = float(query.get("color_accuracy") or 70)
+        except (TypeError, ValueError):
+            acc = 70.0
+        matched_cids = waxa_colors.matching_content_ids(_q()._index_path(), color_spec, acc)
+        if matched_cids is not None:
+            if not matched_cids:
+                where.append("1 = 0")
+            else:
+                # Cap inline list for canonical fallback safety
+                subset = matched_cids[:2000]
+                where.append("a.content_id in (" + ",".join("?" * len(subset)) + ")")
+                params.extend(subset)
 
     for tag in _csv(query.get("tags")):
         if tag.startswith("waxa:rating:"):
@@ -1630,6 +1716,7 @@ def _row_to_item(
         "created_at": row["created_at"],
         "rating": rating,
         "category": str(metadata.get("waxa_category") or ""),
+        "content_rating": str(metadata.get("waxa_content_rating") or ""),
         "tags": tags,
         "preview_url": preview,
         "has_metadata": bool(row["has_meta"]),
@@ -2819,6 +2906,10 @@ def _asset_batch_sync(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     elif action in {"category", "set_category"}:
         result = waxa_asset_batch.batch_category(
             db_path, ids, payload.get("category") or ""
+        )
+    elif action in {"content_rating", "set_content_rating"}:
+        result = waxa_asset_batch.batch_content_rating(
+            db_path, ids, payload.get("content_rating") if "content_rating" in payload else (payload.get("value") or "")
         )
     elif action in {"delete", "archive", "delete_file"}:
         delete_file = bool(payload.get("delete_file")) or action == "delete_file"

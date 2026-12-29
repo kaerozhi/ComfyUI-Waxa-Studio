@@ -1,6 +1,604 @@
 // Waxa Studio — Shot Detail Inspector & Version / Audio / Reference Panel.
 
 import { mediaThumbUrl, parseActNum } from "./project_utils.js";
+import { sendAssetWorkflowToComfyUI } from "./workflow_bridge.js";
+import {
+    hasUsableGenMeta,
+    formatMetaToText,
+    appendGenDataSections,
+} from "./asset_gen_view.js";
+
+export function openAssetDetailLightbox({
+    entries = null,
+    index = 0,
+    assetId = "",
+    media = null,
+    title = "",
+    call,
+    element,
+    flash,
+    metaCache = null,
+    onNavigate = null,
+}) {
+    const list = Array.isArray(entries) && entries.length
+        ? entries
+        : (media?.url ? [{ assetId, media, title }] : []);
+    if (!list.length) return;
+    let curIdx = Math.max(0, Math.min(list.length - 1, Number(index) || 0));
+    let zoomed = false;
+    let curMeta = null;
+    let curAssetRecord = null;
+    let wheelLockUntil = 0;
+
+    const back = element("div", "waxa-studio-asset-lightbox");
+
+    const stage = element("div", "waxa-studio-asset-lightbox-stage");
+
+    const topLeft = element("div", "");
+    topLeft.style.cssText =
+        "position:absolute;top:14px;left:16px;z-index:5;display:flex;align-items:center;gap:10px;padding:5px 12px;border-radius:999px;background:rgba(15,18,24,0.72);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.12);font-size:12.5px;color:#e2e8f0;max-width:60%;";
+    const counterEl = element("span", "");
+    counterEl.style.cssText = "font-variant-numeric:tabular-nums;color:#94a3b8;white-space:nowrap;";
+    const stageTitleEl = element("span", "");
+    stageTitleEl.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+    topLeft.append(counterEl, stageTitleEl);
+
+    const topRight = element("div", "");
+    topRight.style.cssText =
+        "position:absolute;top:14px;right:16px;z-index:5;display:flex;align-items:center;gap:8px;";
+    const zoomBtn = element("button", "", "放大");
+    zoomBtn.type = "button";
+    zoomBtn.style.cssText =
+        "border:1px solid rgba(255,255,255,0.16);background:rgba(15,18,24,0.72);backdrop-filter:blur(8px);color:#eef2f7;border-radius:8px;padding:5px 11px;font-size:12px;cursor:pointer;";
+    const closeBtn = element("button", "", "×");
+    closeBtn.type = "button";
+    closeBtn.title = "关闭 (Esc)";
+    closeBtn.style.cssText =
+        "border:1px solid rgba(255,255,255,0.16);background:rgba(15,18,24,0.72);backdrop-filter:blur(8px);color:#eef2f7;border-radius:8px;width:32px;height:32px;font-size:19px;line-height:1;cursor:pointer;";
+    topRight.append(zoomBtn, closeBtn);
+
+    const mediaHost = element("div", "");
+    mediaHost.style.cssText =
+        "width:100%;height:100%;display:flex;align-items:center;justify-content:center;padding:56px 52px 44px;box-sizing:border-box;overflow:hidden;";
+
+    const mkNavBtn = (label, sideProp) => {
+        const b = element("button", "", label);
+        b.type = "button";
+        b.style.cssText =
+            `position:absolute;top:50%;${sideProp}:14px;transform:translateY(-50%);z-index:5;width:40px;height:56px;border-radius:10px;border:1px solid rgba(255,255,255,0.14);background:rgba(15,18,24,0.62);backdrop-filter:blur(8px);color:#f8fafc;font-size:24px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;`;
+        return b;
+    };
+    const prevBtn = mkNavBtn("‹", "left");
+    const nextBtn = mkNavBtn("›", "right");
+
+    const hintBar = element("div", "waxa-studio-asset-lightbox-hint");
+    hintBar.style.cssText =
+        "position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:5;padding:4px 12px;border-radius:999px;background:rgba(15,18,24,0.68);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.1);font-size:11.5px;color:#94a3b8;white-space:nowrap;pointer-events:none;";
+    hintBar.textContent = "←→ / 滚轮 翻页 · 0-5 评分 · E 编辑 · C 复制提示词 · Esc 关闭";
+
+    stage.append(topLeft, topRight, mediaHost, prevBtn, nextBtn, hintBar);
+
+    const side = element("aside", "waxa-studio-asset-lightbox-side");
+
+    back.append(stage, side);
+    document.body.append(back);
+
+    const copyText = async (text, label) => {
+        if (!text) return;
+        try {
+            await navigator.clipboard.writeText(text);
+            flash(`已复制${label}`, "success");
+        } catch {
+            flash(`复制${label}失败`, "error");
+        }
+    };
+
+    const mkSmallBtn = (txt, onClick) => {
+        const b = element("button", "", txt);
+        b.type = "button";
+        b.style.cssText =
+            "border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#eef2f7;border-radius:6px;padding:4px 9px;font-size:11.5px;cursor:pointer;";
+        b.addEventListener("click", onClick);
+        return b;
+    };
+
+    const applyZoom = () => {
+        const img = mediaHost.querySelector("img");
+        if (!img) {
+            zoomBtn.hidden = true;
+            return;
+        }
+        zoomBtn.hidden = false;
+        zoomBtn.textContent = zoomed ? "适应" : "放大";
+        if (zoomed) {
+            mediaHost.style.overflow = "auto";
+            mediaHost.style.alignItems = "flex-start";
+            mediaHost.style.justifyContent = "flex-start";
+            img.style.maxWidth = "none";
+            img.style.maxHeight = "none";
+            img.style.cursor = "zoom-out";
+        } else {
+            mediaHost.style.overflow = "hidden";
+            mediaHost.style.alignItems = "center";
+            mediaHost.style.justifyContent = "center";
+            img.style.maxWidth = "100%";
+            img.style.maxHeight = "100%";
+            img.style.cursor = "zoom-in";
+        }
+    };
+
+    zoomBtn.addEventListener("click", () => {
+        zoomed = !zoomed;
+        applyZoom();
+    });
+
+    const curEntry = () => list[curIdx];
+
+    const rateCurrent = async (val) => {
+        const aid = curEntry()?.assetId;
+        if (!aid) return;
+        try {
+            await call("/waxa/assets/batch", {
+                json: { action: "rate", ids: [aid], value: val },
+            });
+            if (curAssetRecord) {
+                curAssetRecord.user_metadata = { ...(curAssetRecord.user_metadata || {}), waxa_rating: val || undefined };
+            }
+            flash(val ? `已评分 ★${val}` : "已清除评分", "success");
+            renderSidePanel();
+        } catch (err) {
+            flash(err?.message || "评分失败", "error");
+        }
+    };
+
+    const saveMetaField = async (key, rawValue) => {
+        const entry = curEntry();
+        const aid = entry?.assetId;
+        if (!aid) return;
+        const val = String(rawValue || "").trim();
+        const nextMeta = { ...(curAssetRecord?.user_metadata || {}) };
+        if (val) nextMeta[key] = val;
+        else delete nextMeta[key];
+        try {
+            await call(`/api/assets/${encodeURIComponent(aid)}`, {
+                method: "PUT",
+                json: { user_metadata: nextMeta },
+            });
+            curAssetRecord = { ...(curAssetRecord || {}), user_metadata: nextMeta };
+            if (key === "waxa_title") {
+                stageTitleEl.textContent = val || entry?.title || entry?.media?.name || "";
+            }
+            flash("已保存", "success");
+            renderSidePanel();
+        } catch (err) {
+            flash(err?.message || "保存失败", "error");
+            renderSidePanel();
+        }
+    };
+
+    const parseEditableTags = (raw) =>
+        [...new Set(String(raw || "").split(/[,，\n\r]+/).map((s) => s.trim()).filter(Boolean))];
+
+    const saveTagsInline = async (rawText) => {
+        const aid = curEntry()?.assetId;
+        if (!aid) return;
+        const allTags = curAssetRecord?.tags || [];
+        const original = allTags.filter((t) => t !== "output" && t !== "input" && !String(t).startsWith("waxa:"));
+        const next = parseEditableTags(rawText);
+        const added = next.filter((t) => !original.includes(t));
+        const removed = original.filter((t) => !next.includes(t));
+        if (!added.length && !removed.length) {
+            renderSidePanel();
+            return;
+        }
+        try {
+            if (added.length) {
+                await call(`/api/assets/${encodeURIComponent(aid)}/tags`, {
+                    method: "POST",
+                    json: { tags: added },
+                });
+            }
+            let protectedTags = [];
+            if (removed.length) {
+                const res = await call(`/api/assets/${encodeURIComponent(aid)}/tags`, {
+                    method: "DELETE",
+                    json: { tags: removed },
+                });
+                protectedTags = res?.protected || [];
+            }
+            const keptSystem = allTags.filter((t) => t === "output" || t === "input" || String(t).startsWith("waxa:"));
+            curAssetRecord = {
+                ...(curAssetRecord || {}),
+                tags: [...new Set([...keptSystem, ...next, ...protectedTags])],
+            };
+            flash(protectedTags.length ? `已保存（受保护标签保留：${protectedTags.join(", ")}）` : "已保存标签", "success");
+            renderSidePanel();
+        } catch (err) {
+            flash(err?.message || "保存标签失败", "error");
+            renderSidePanel();
+        }
+    };
+
+    const renderSidePanel = () => {
+        side.replaceChildren();
+        const entry = curEntry();
+        const m = entry?.media || {};
+        const aid = entry?.assetId || "";
+        const um = curAssetRecord?.user_metadata || {};
+        const rating = Number(um.waxa_rating || 0);
+        const assetTitle = String(um.waxa_title || "").trim();
+        const assetDesc = String(um.waxa_description || "").trim();
+        const tags = (curAssetRecord?.tags || []).filter((t) => !String(t).startsWith("waxa:"));
+        const editableTags = tags.filter((t) => t !== "output" && t !== "input");
+        const projects = Array.isArray(curMeta?.projects) ? curMeta.projects : [];
+
+        // Section 1: 资产信息
+        const sec1 = element("section", "");
+        sec1.style.cssText = "display:flex;flex-direction:column;gap:10px;padding-bottom:14px;border-bottom:1px solid rgba(255,255,255,0.08);";
+        const s1Head = element("div", "");
+        s1Head.style.cssText = "display:flex;align-items:center;justify-content:space-between;";
+        const s1Title = element("div", "", "资产信息");
+        s1Title.style.cssText = "font-size:13.5px;font-weight:600;color:#f8fafc;";
+        s1Head.append(s1Title);
+        sec1.append(s1Head);
+
+        const addInfoRow = (label, contentNode) => {
+            const row = element("div", "");
+            row.style.cssText = "display:grid;grid-template-columns:64px 1fr;gap:8px;align-items:start;";
+            const lbl = element("span", "", label);
+            lbl.style.cssText = "color:#94a3b8;font-size:12px;padding-top:2px;";
+            row.append(lbl, contentNode);
+            sec1.append(row);
+        };
+
+        const makeInlineText = ({ value, placeholder, multiline = false, editKey, onSave }) => {
+            const host = element("div", aid ? "waxa-inline-editable" : "");
+            host.textContent = value || placeholder;
+            host.style.cssText = value
+                ? `color:#f1f5f9;${multiline ? "white-space:pre-wrap;" : ""}word-break:break-word;`
+                : "color:#64748b;font-style:italic;";
+            if (!aid) return host;
+            host.dataset.inlineEdit = editKey;
+            host.title = multiline ? "点击编辑（失焦或 Ctrl+Enter 保存，Esc 取消）" : "点击编辑（回车或失焦保存，Esc 取消）";
+            host.addEventListener("click", () => {
+                if (host.dataset.editing === "1") return;
+                host.dataset.editing = "1";
+                const inp = document.createElement(multiline ? "textarea" : "input");
+                inp.className = "waxa-inline-editor";
+                if (multiline) inp.rows = 3;
+                else inp.type = "text";
+                inp.value = value;
+                inp.placeholder = placeholder;
+                let done = false;
+                const finish = (commit) => {
+                    if (done) return;
+                    done = true;
+                    const nextVal = inp.value.trim();
+                    if (commit && nextVal !== value) {
+                        void onSave(nextVal);
+                    } else {
+                        renderSidePanel();
+                    }
+                };
+                inp.addEventListener("keydown", (ev) => {
+                    if (ev.key === "Escape") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        finish(false);
+                    } else if (ev.key === "Enter" && (!multiline || ev.ctrlKey || ev.metaKey)) {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        finish(true);
+                    }
+                });
+                inp.addEventListener("blur", () => finish(true));
+                host.replaceWith(inp);
+                inp.focus();
+                if (!multiline) inp.select();
+            });
+            return host;
+        };
+
+        // Rating stars
+        if (aid) {
+            const starWrap = element("div", "");
+            starWrap.style.cssText = "display:flex;align-items:center;gap:4px;";
+            for (let i = 1; i <= 5; i += 1) {
+                const sb = element("button", "", i <= rating ? "★" : "☆");
+                sb.type = "button";
+                sb.title = `评分 ${i} 星`;
+                sb.style.cssText = `border:0;background:transparent;padding:0 2px;font-size:16px;cursor:pointer;color:${i <= rating ? "#f59e0b" : "#475569"};`;
+                sb.addEventListener("click", () => void rateCurrent(i === rating ? 0 : i));
+                starWrap.append(sb);
+            }
+            addInfoRow("评分", starWrap);
+        }
+
+        addInfoRow(
+            "标题",
+            makeInlineText({
+                value: assetTitle,
+                placeholder: "未填写",
+                multiline: false,
+                editKey: "title",
+                onSave: (v) => saveMetaField("waxa_title", v),
+            }),
+        );
+
+        addInfoRow(
+            "描述",
+            makeInlineText({
+                value: assetDesc,
+                placeholder: "未填写",
+                multiline: true,
+                editKey: "description",
+                onSave: (v) => saveMetaField("waxa_description", v),
+            }),
+        );
+
+        const projWrap = element("div", "");
+        projWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;";
+        if (projects.length) {
+            for (const p of projects) {
+                const pc = element("span", "", p.title || p.id);
+                pc.style.cssText = "padding:2px 8px;border-radius:999px;background:rgba(34,197,94,0.16);border:1px solid rgba(34,197,94,0.45);color:#86efac;font-size:11.5px;";
+                projWrap.append(pc);
+                for (const ep of p.episodes || []) {
+                    const ec = element("span", "", ep.title || ep.code || ep.id);
+                    ec.style.cssText = "padding:2px 8px;border-radius:999px;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.35);color:#bbf7d0;font-size:11.5px;";
+                    projWrap.append(ec);
+                }
+            }
+        } else {
+            const emptyP = element("span", "", "未填写");
+            emptyP.style.cssText = "color:#64748b;font-style:italic;";
+            projWrap.append(emptyP);
+        }
+        addInfoRow("所属项目", projWrap);
+
+        const tagWrap = element("div", aid ? "waxa-inline-editable" : "");
+        tagWrap.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:5px;";
+        if (aid) {
+            tagWrap.dataset.inlineEdit = "tags";
+            tagWrap.title = "点击编辑标签（逗号分隔，回车或失焦保存，Esc 取消）";
+            tagWrap.addEventListener("click", () => {
+                if (tagWrap.dataset.editing === "1") return;
+                tagWrap.dataset.editing = "1";
+                const inp = document.createElement("input");
+                inp.type = "text";
+                inp.className = "waxa-inline-editor";
+                inp.value = editableTags.join(", ");
+                inp.placeholder = "多个标签用逗号分隔，回车保存";
+                let done = false;
+                const finish = (commit) => {
+                    if (done) return;
+                    done = true;
+                    if (commit) void saveTagsInline(inp.value);
+                    else renderSidePanel();
+                };
+                inp.addEventListener("keydown", (ev) => {
+                    if (ev.key === "Escape") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        finish(false);
+                    } else if (ev.key === "Enter") {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        finish(true);
+                    }
+                });
+                inp.addEventListener("blur", () => finish(true));
+                tagWrap.replaceWith(inp);
+                inp.focus();
+                inp.select();
+            });
+        }
+        if (tags.length) {
+            for (const t of tags) {
+                const tg = element("span", "", t);
+                tg.style.cssText = "padding:2px 7px;border-radius:6px;background:rgba(255,255,255,0.08);color:#e2e8f0;font-size:11.5px;";
+                tagWrap.append(tg);
+            }
+        } else {
+            const emptyT = element("span", "", "未填写");
+            emptyT.style.cssText = "color:#64748b;font-style:italic;";
+            tagWrap.append(emptyT);
+        }
+        addInfoRow("标签", tagWrap);
+
+        if (m.path) {
+            const pathWrap = element("div", "");
+            pathWrap.style.cssText = "display:flex;align-items:flex-start;justify-content:space-between;gap:6px;";
+            const pTxt = element("span", "", m.path);
+            pTxt.style.cssText = "font-family:monospace;font-size:11px;color:#94a3b8;word-break:break-all;";
+            pathWrap.append(pTxt, mkSmallBtn("复制", () => void copyText(m.path, "文件路径")));
+            addInfoRow("文件路径", pathWrap);
+        }
+        side.append(sec1);
+
+        // Section 2: 生成数据 (shared renderer with /assets)
+        const sec2 = element("section", "");
+        sec2.style.cssText = "display:flex;flex-direction:column;gap:8px;";
+        const usable = hasUsableGenMeta(curMeta);
+        const genHead = element("div", "waxa-assets-gen-head");
+        genHead.append(element("h4", "", "生成数据"));
+        const genActions = element("div", "waxa-assets-head-actions");
+        const copyAllBtn = element("button", "waxa-assets-gen-copy", "复制全部");
+        copyAllBtn.type = "button";
+        copyAllBtn.disabled = !usable;
+        copyAllBtn.addEventListener("click", () => {
+            void copyText(formatMetaToText(curMeta), "生成数据");
+        });
+        genActions.append(copyAllBtn);
+        genHead.append(genActions);
+        sec2.append(genHead);
+
+        const actRow = element("div", "");
+        actRow.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;";
+        if (aid && ["image", "video"].includes(String(m.kind || "").toLowerCase())) {
+            actRow.append(
+                mkSmallBtn("载入工作流", () => void sendAssetWorkflowToComfyUI(aid, {
+                    onStatus: (msg, level) => flash(msg, level === "error" ? "error" : "success"),
+                })),
+            );
+        }
+        if (curMeta?.workflow) {
+            actRow.append(
+                mkSmallBtn("导出工作流 JSON", () => {
+                    let text = curMeta.workflow;
+                    try {
+                        text = JSON.stringify(JSON.parse(text), null, 2);
+                    } catch {}
+                    const blob = new Blob([text], { type: "application/json" });
+                    const a = document.createElement("a");
+                    a.href = URL.createObjectURL(blob);
+                    a.download = `${String(assetTitle || m.name || "workflow").replace(/\.[^.]+$/, "")}.json`;
+                    document.body.append(a);
+                    a.click();
+                    a.remove();
+                }),
+            );
+        }
+        if (m.url) {
+            actRow.append(mkSmallBtn("打开源文件", () => window.open(m.url, "_blank", "noopener")));
+        }
+        if (actRow.childNodes.length) sec2.append(actRow);
+
+        if (!curMeta) {
+            sec2.append(
+                element(
+                    "p",
+                    "waxa-assets-gen-empty",
+                    aid ? "正在读取或暂无生成元数据…" : "未关联资产库记录",
+                ),
+            );
+        } else {
+            appendGenDataSections(sec2, curMeta, {
+                onCopy: (text, label) => copyText(text, label),
+                resourceTitle: (_item, cleanName) => `点击复制模型名：${cleanName}`,
+                onResourceClick: (_item, cleanName) => void copyText(cleanName, "模型名称"),
+            });
+        }
+        side.append(sec2);
+    };
+
+    let loadSeq = 0;
+    const renderEntry = (idx) => {
+        curIdx = (idx + list.length) % list.length;
+        zoomed = false;
+        curMeta = null;
+        curAssetRecord = null;
+        const entry = curEntry();
+        const m = entry?.media || {};
+        const aid = entry?.assetId || "";
+
+        counterEl.textContent = list.length > 1 ? `${curIdx + 1} / ${list.length}` : "1 / 1";
+        stageTitleEl.textContent = entry?.title || m.name || "";
+        prevBtn.hidden = list.length <= 1;
+        nextBtn.hidden = list.length <= 1;
+
+        mediaHost.replaceChildren();
+        if (m.kind === "video") {
+            const vid = element("video", "");
+            vid.src = m.url;
+            vid.controls = true;
+            vid.autoplay = true;
+            vid.playsInline = true;
+            vid.style.cssText = "max-width:100%;max-height:100%;border-radius:4px;";
+            mediaHost.append(vid);
+        } else {
+            const img = element("img", "");
+            img.src = m.url;
+            img.alt = entry?.title || m.name || "";
+            img.style.cssText = "max-width:100%;max-height:100%;object-fit:contain;border-radius:4px;";
+            img.addEventListener("click", () => {
+                zoomed = !zoomed;
+                applyZoom();
+            });
+            mediaHost.append(img);
+        }
+        applyZoom();
+        renderSidePanel();
+        onNavigate?.(entry, curIdx);
+
+        if (!aid) return;
+        const seq = ++loadSeq;
+        const metaP = metaCache && metaCache.has(aid)
+            ? Promise.resolve(metaCache.get(aid))
+            : call(`/waxa/assets/meta?id=${encodeURIComponent(aid)}`).then((d) => {
+                if (metaCache) metaCache.set(aid, d);
+                return d;
+            }).catch(() => null);
+        const recP = call(`/api/assets/${encodeURIComponent(aid)}`).catch(() => null);
+        Promise.all([metaP, recP]).then(([metaData, recData]) => {
+            if (!back.isConnected || seq !== loadSeq) return;
+            curMeta = metaData;
+            curAssetRecord = recData;
+            renderSidePanel();
+        });
+    };
+
+    const step = (delta) => {
+        if (list.length <= 1) return;
+        renderEntry(curIdx + delta);
+    };
+
+    prevBtn.addEventListener("click", () => step(-1));
+    nextBtn.addEventListener("click", () => step(1));
+
+    stage.addEventListener("wheel", (ev) => {
+        if (zoomed || list.length <= 1) return;
+        if (Math.abs(ev.deltaY) < 4) return;
+        ev.preventDefault();
+        const now = Date.now();
+        if (now < wheelLockUntil) return;
+        wheelLockUntil = now + 140;
+        step(ev.deltaY > 0 ? 1 : -1);
+    }, { passive: false });
+
+    const closeBox = () => {
+        window.removeEventListener("keydown", onKey, true);
+        back.remove();
+    };
+    const onKey = (ev) => {
+        const tag = String(document.activeElement?.tagName || "").toUpperCase();
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (ev.key === "Escape") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeBox();
+        } else if (ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            step(-1);
+        } else if (ev.key === "ArrowRight") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            step(1);
+        } else if (/^[0-5]$/.test(ev.key) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            void rateCurrent(Number(ev.key));
+        } else if ((ev.key === "e" || ev.key === "E") && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+            const target = side.querySelector('[data-inline-edit="title"]');
+            if (target) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                target.click();
+            }
+        } else if ((ev.key === "c" || ev.key === "C") && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+            if (curMeta?.prompt) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                void copyText(curMeta.prompt, "提示词");
+            }
+        }
+    };
+    window.addEventListener("keydown", onKey, true);
+    closeBtn.addEventListener("click", closeBox);
+
+    renderEntry(curIdx);
+}
 
 export function createShotDetail(ctx) {
     const {
@@ -117,44 +715,36 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     let videoEl = null;
     const isVideo = Boolean(previewMedia && !previewMedia.missing && previewMedia.kind === "video" && previewMedia.url);
 
-    const openMediaLightbox = (media, titleText) => {
-        if (!media?.url) return;
-        const back = element("div", "waxa-studio-lightbox-back");
-        const closeBtn = element("button", "waxa-studio-lightbox-close", "×");
-        closeBtn.type = "button";
-        closeBtn.title = "关闭 (Esc)";
-        const closeBox = () => {
-            window.removeEventListener("keydown", onKey);
-            back.remove();
-        };
-        const onKey = (ev) => {
-            if (ev.key === "Escape") {
-                ev.stopPropagation();
-                closeBox();
-            }
-        };
-        window.addEventListener("keydown", onKey);
-        closeBtn.addEventListener("click", closeBox);
-        back.addEventListener("click", (ev) => {
-            if (ev.target === back) closeBox();
+    const openShotAssetDetail = () => {
+        const entries = (shots || [])
+            .filter((s) => {
+                const m = s.id === shot.id ? previewMedia : s.media;
+                return m && !m.missing && m.url && m.kind !== "audio";
+            })
+            .map((s) => ({
+                shotId: s.id,
+                assetId: s.id === shot.id ? (curPreview.assetId || shot.asset_id || "") : (s.asset_id || s.media?.asset_id || ""),
+                media: s.id === shot.id ? previewMedia : s.media,
+                title: s.title || (s.id === shot.id ? previewMedia?.name : s.media?.name) || s.code || "",
+            }));
+        const curIdx = Math.max(0, entries.findIndex((e) => e.shotId === shot.id));
+        openAssetDetailLightbox({
+            entries: entries.length
+                ? entries
+                : [{ shotId: shot.id, assetId: curPreview.assetId || shot.asset_id || "", media: previewMedia, title: shot.title || previewMedia?.name || "" }],
+            index: curIdx,
+            call,
+            element,
+            flash,
+            metaCache: assetMetaCache,
+            onNavigate: (entry) => {
+                if (entry?.shotId && state.selectedShotId !== entry.shotId) {
+                    state.selectedShotId = entry.shotId;
+                    state.previewVer = null;
+                    paint();
+                }
+            },
         });
-        let mediaNode;
-        if (media.kind === "video") {
-            mediaNode = element("video", "waxa-studio-lightbox-media");
-            mediaNode.src = media.url;
-            mediaNode.controls = true;
-            mediaNode.autoplay = true;
-            mediaNode.playsInline = true;
-        } else {
-            mediaNode = element("img", "waxa-studio-lightbox-media");
-            mediaNode.src = media.url;
-            mediaNode.alt = titleText || media.name || "";
-        }
-        back.append(closeBtn, mediaNode);
-        if (titleText || media.name) {
-            back.append(element("div", "waxa-studio-lightbox-caption", titleText || media.name));
-        }
-        document.body.append(back);
     };
 
     if (previewMedia && !previewMedia.missing) {
@@ -163,6 +753,8 @@ function paintShotDetail(host, proj, ep, shot, shots) {
             videoEl.src = previewMedia.url;
             videoEl.controls = true;
             videoEl.playsInline = true;
+            videoEl.title = "双击打开资产详情";
+            videoEl.addEventListener("dblclick", openShotAssetDetail);
             if (state.playingSeq) videoEl.autoplay = true;
             preview.append(videoEl);
         } else if (previewMedia.kind === "audio" && previewMedia.url) {
@@ -174,19 +766,9 @@ function paintShotDetail(host, proj, ep, shot, shots) {
             const img = element("img");
             img.src = previewMedia.url;
             img.style.cursor = "zoom-in";
-            img.addEventListener("dblclick", () => openMediaLightbox(previewMedia, shot.title || previewMedia.name || ""));
+            img.title = "点击打开资产详情";
+            img.addEventListener("click", openShotAssetDetail);
             preview.append(img);
-        }
-        if (previewMedia.url && previewMedia.kind !== "audio") {
-            const zoomBtn = element("button", `waxa-studio-preview-zoom${isVideo ? " is-video" : ""}`);
-            zoomBtn.type = "button";
-            zoomBtn.title = "放大查看";
-            zoomBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 3 3 3 3 9"/><polyline points="15 21 21 21 21 15"/><line x1="3" y1="3" x2="10" y2="10"/><line x1="21" y1="21" x2="14" y2="14"/></svg>`;
-            zoomBtn.addEventListener("click", (ev) => {
-                ev.stopPropagation();
-                openMediaLightbox(previewMedia, shot.title || previewMedia.name || "");
-            });
-            preview.append(zoomBtn);
         }
     } else {
         preview.append(element("div", "waxa-studio-empty", "未关联资产库素材"));

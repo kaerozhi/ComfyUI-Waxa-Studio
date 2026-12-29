@@ -447,6 +447,23 @@ async def asset_scan_output(_request: web.Request) -> web.Response:
 
 
 
+async def asset_colors_status(_request: web.Request) -> web.Response:
+    try:
+        try:
+            from . import waxa_colors
+        except ImportError:
+            import waxa_colors  # type: ignore
+
+        status = await asyncio.to_thread(
+            waxa_colors.color_index_status, _q()._index_path()
+        )
+        return web.json_response(status, headers={"Cache-Control": "no-store"})
+    except Exception as error:  # noqa: BLE001
+        return _common().internal_error_response(
+            error, code="color_status_failed", public="获取色彩索引状态失败。", status=500
+        )
+
+
 def register_routes() -> None:
     global _ROUTES_REGISTERED
     if _ROUTES_REGISTERED or os.environ.get("WAXA_DISABLE_ROUTES") == "1":
@@ -490,7 +507,43 @@ def register_routes() -> None:
     routes.post("/waxa/assets/duplicates/merge")(asset_merge_duplicates)
     routes.post("/waxa/assets/scan")(asset_scan_output)
     routes.get("/waxa/assets/folders")(asset_folders)
+    routes.get("/waxa/assets/colors/status")(asset_colors_status)
     _ROUTES_REGISTERED = True
     _q().refresh_index_if_present()
+    try:
+        try:
+            from . import waxa_assets_mv, waxa_output_watcher
+        except ImportError:
+            import waxa_assets_mv  # type: ignore
+            import waxa_output_watcher  # type: ignore
+
+        db_path = _q()._assets_db_path()
+        out_dir = _common().output_dir()
+        if db_path and os.path.isfile(db_path) and out_dir and os.path.isdir(out_dir):
+            def _sync_mv() -> None:
+                try:
+                    idx = _q()._index_path()
+                    roots = _q()._mv_roots()
+                    if not waxa_assets_mv.try_sync_delta(
+                        db_path, idx, roots, _q().EXTENSION_GROUPS
+                    ):
+                        waxa_assets_mv.start_background(
+                            db_path, idx, roots, _q().EXTENSION_GROUPS
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
+
+            waxa_output_watcher.start_output_watcher(
+                db_path,
+                out_dir,
+                index_path=_q()._index_path(),
+                debounce_seconds=1.2,
+                on_ingested=_sync_mv,
+                # ComfyUI already runs its own full startup seeder; running a
+                # competing reconcile at startup causes SQLite write-lock contention.
+                reconcile_on_start=False,
+            )
+    except Exception as error:  # noqa: BLE001
+        print(f"[waxa-tools] output watcher not started: {error}")
 
 

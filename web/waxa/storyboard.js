@@ -2,6 +2,7 @@
 
 import { openConfirmModal, openPromptModal } from "../studio_dialogs.js";
 import { mediaThumbUrl, nextActLabel, parseActNum } from "./project_utils.js";
+import { openAssetDetailLightbox } from "./shot_detail.js";
 import { sendAssetWorkflowToComfyUI } from "./workflow_bridge.js";
 
 export function createStoryboard(ctx) {
@@ -261,14 +262,16 @@ function closeShotCardMenu() {
     for (const el of document.querySelectorAll(".waxa-studio-cardmenu")) el.remove();
 }
 
-function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) {
-    const wasSame = openShotMenuEl && openShotMenuEl.dataset.shotId === shot.id && openShotMenuEl.dataset.anchor === (anchorBtn.dataset.menuAnchor || "card");
+function openShotCardMenu(anchorOrEvent, proj, ep, shot, clipNum) {
+    const isElementAnchor = anchorOrEvent && typeof anchorOrEvent.getBoundingClientRect === "function";
+    const anchorTag = isElementAnchor ? (anchorOrEvent.dataset?.menuAnchor || "card") : "context";
+    const wasSame = isElementAnchor && openShotMenuEl && openShotMenuEl.dataset.shotId === shot.id && openShotMenuEl.dataset.anchor === anchorTag;
     closeShotCardMenu();
     if (wasSame) return;
 
     const menu = element("div", "waxa-studio-cardmenu");
     menu.dataset.shotId = shot.id;
-    menu.dataset.anchor = anchorBtn.dataset.menuAnchor || "card";
+    menu.dataset.anchor = anchorTag;
     const addMenuItem = (label, cls, handler) => {
         const item = element("button", `waxa-studio-cardmenu-item${cls ? ` ${cls}` : ""}`, label);
         item.type = "button";
@@ -283,6 +286,100 @@ function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) {
         });
         menu.append(item);
     };
+
+    const addSep = () => menu.append(element("div", "waxa-studio-cardmenu-sep"));
+
+    const media = shot.media || null;
+    const mediaAid = shot.asset_id || media?.asset_id || "";
+    const mediaUrl = media?.url || "";
+    const mediaKind = String(media?.kind || "").toLowerCase();
+
+    if (mediaUrl) {
+        addMenuItem("预览 / 资产详情", "", () => {
+            const epShots = currentShots();
+            const entries = epShots
+                .filter((s) => s.media && !s.media.missing && s.media.url && s.media.kind !== "audio")
+                .map((s) => ({
+                    shotId: s.id,
+                    assetId: s.asset_id || s.media?.asset_id || "",
+                    media: s.media,
+                    title: s.title || s.media?.name || s.code || "",
+                }));
+            const idx = Math.max(0, entries.findIndex((e) => e.shotId === shot.id));
+            openAssetDetailLightbox({
+                entries: entries.length ? entries : [{ shotId: shot.id, assetId: mediaAid, media, title: shot.title || media?.name || `Clip ${clipNum}` }],
+                index: idx,
+                call,
+                element,
+                flash,
+                onNavigate: (entry) => {
+                    if (entry?.shotId && state.selectedShotId !== entry.shotId) {
+                        state.selectedShotId = entry.shotId;
+                        state.previewVer = null;
+                        paint();
+                    }
+                },
+            });
+        });
+        addMenuItem("新标签页打开源文件", "", () => {
+            window.open(mediaUrl, "_blank", "noopener");
+        });
+    }
+    if (mediaAid && ["image", "video"].includes(mediaKind)) {
+        if (mediaUrl) addSep();
+        addMenuItem("复制提示词", "", async () => {
+            const meta = await call(`/waxa/assets/meta?id=${encodeURIComponent(mediaAid)}`);
+            const prompt = String(meta?.prompt || "").trim();
+            if (!prompt) {
+                flash("该资产未记录提示词", "error");
+                return;
+            }
+            await navigator.clipboard.writeText(prompt);
+            flash("已复制提示词", "success");
+        });
+        addMenuItem("载入工作流", "", () =>
+            sendAssetWorkflowToComfyUI(mediaAid, {
+                onStatus: (msg, level) => flash(msg, level === "error" ? "error" : "success"),
+            }),
+        );
+        if (mediaKind === "image") {
+            addMenuItem("导出工作流 JSON", "", async () => {
+                const meta = await call(`/waxa/assets/meta?id=${encodeURIComponent(mediaAid)}`);
+                if (!meta?.workflow) {
+                    flash("该图像未包含工作流", "error");
+                    return;
+                }
+                let text = meta.workflow;
+                try {
+                    text = JSON.stringify(JSON.parse(text), null, 2);
+                } catch {}
+                const blob = new Blob([text], { type: "application/json" });
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = `${String(shot.title || media?.name || "workflow").replace(/\.[^.]+$/, "")}.json`;
+                document.body.append(a);
+                a.click();
+                a.remove();
+            });
+        }
+    }
+    if (mediaUrl || mediaAid) addSep();
+    if (mediaAid) {
+        addMenuItem("编辑标签", "", async () => {
+            const raw = await openPromptModal({
+                title: `为「${shot.title || shot.code || `Clip ${clipNum}`}」添加标签`,
+                label: "标签（多个用逗号分隔）",
+                defaultValue: "",
+            });
+            if (!raw) return;
+            const tags = raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+            if (!tags.length) return;
+            await call("/waxa/assets/batch", {
+                json: { action: "tag_add", ids: [mediaAid], tags },
+            });
+            flash("已更新标签", "success");
+        });
+    }
 
     addMenuItem("移动到…", "", () => {
         openPlaceModal({
@@ -339,9 +436,8 @@ function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) {
         flash(nextFinalized ? "已定稿" : "已切换为未定稿", "success");
         await reloadProject();
     });
+    addSep();
     if (shot.asset_id) {
-        addMenuItem("加载工作流到 ComfyUI", "", () =>
-            sendAssetWorkflowToComfyUI(shot.asset_id, { flash }));
         addMenuItem("归档（隐藏不启用）", "", async () => {
             await call("/waxa/projects/shots", {
                 json: {
@@ -372,16 +468,27 @@ function openShotCardMenu(anchorBtn, proj, ep, shot, clipNum) {
         await reloadProject();
     });
 
-    const rect = anchorBtn.getBoundingClientRect();
     menu.style.position = "fixed";
-    menu.style.right = `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`;
-    menu.style.left = "auto";
     menu.style.zIndex = "120";
     document.body.append(menu);
-    const mh = menu.offsetHeight || 190;
-    const top = rect.bottom + 6 + mh > window.innerHeight
-        ? Math.max(8, Math.round(rect.top - mh - 6))
-        : Math.round(rect.bottom + 6);
+    const mw = menu.offsetWidth || 168;
+    const mh = menu.offsetHeight || 220;
+    let left;
+    let top;
+    if (isElementAnchor) {
+        const rect = anchorOrEvent.getBoundingClientRect();
+        left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+        top = rect.bottom + 6 + mh > window.innerHeight
+            ? Math.max(8, Math.round(rect.top - mh - 6))
+            : Math.round(rect.bottom + 6);
+    } else {
+        const cx = Number(anchorOrEvent?.clientX || 16);
+        const cy = Number(anchorOrEvent?.clientY || 16);
+        left = Math.max(8, Math.min(window.innerWidth - mw - 8, cx));
+        top = cy + mh > window.innerHeight ? Math.max(8, Math.round(cy - mh)) : Math.round(cy);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.right = "auto";
     menu.style.top = `${top}px`;
     openShotMenuEl = menu;
 }
@@ -1694,6 +1801,11 @@ function confirmDragMergeModal(dragLabel, targetLabel, onConfirm) {
                 moreBtn.addEventListener("click", (e) => {
                     e.stopPropagation();
                     openShotCardMenu(moreBtn, proj, ep, shot, clipNum);
+                });
+                card.addEventListener("contextmenu", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openShotCardMenu(e, proj, ep, shot, clipNum);
                 });
 
                 const dragHandle = element("button", "waxa-studio-drag-handle", "⋮⋮");

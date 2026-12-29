@@ -25,6 +25,8 @@ PATTERNS = (
     "test_save_prefix.py",
     "test_standalone_paths.py",
     "test_prompt_extract.py",
+    "test_output_watcher_and_mv.py",
+    "test_colors_and_autotagger.py",
 )
 
 

@@ -23,6 +23,12 @@ import {
     formatSize,
     formatDuration,
 } from "./waxa/asset_format.js";
+import {
+    hasUsableGenMeta,
+    formatMetaToText,
+    appendGenDataSections,
+} from "./waxa/asset_gen_view.js";
+import { createColorFilterControl } from "./waxa/color_picker.js";
 
 installWaxaThemeRuntime();
 
@@ -3122,6 +3128,22 @@ const ASSET_CATEGORY_LABELS = {
     sfx: "音效",
 };
 
+const CONTENT_RATING_CHOICES = [
+    ["all", "全部"],
+    ["pg", "PG 全年龄"],
+    ["r", "R 性暗示"],
+    ["x", "X 裸露"],
+    ["xxx", "XXX 露骨"],
+    ["none", "未分级"],
+];
+
+const CONTENT_RATING_LABELS = {
+    pg: "PG",
+    r: "R",
+    x: "X",
+    xxx: "XXX",
+};
+
 const WAXA_PAGE_SIZE_KEY = "waxa_page_size";
 function getPageSize() {
     try {
@@ -4048,34 +4070,141 @@ function formatGenDuration(seconds) {
     return `${mins}m ${rem.toFixed(0)}s`;
 }
 
+/** Inline-save a single user_metadata text field (title or description). */
+async function saveInlineAssetMeta(asset, metaKey, rawValue) {
+    const assetId = asset?.id;
+    if (!assetId) return;
+    const val = String(rawValue || "").trim();
+    const metadata = { ...(asset.user_metadata || {}) };
+    if (val) metadata[metaKey] = val;
+    else delete metadata[metaKey];
+    try {
+        await apiJson(`/assets/${encodeURIComponent(assetId)}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ user_metadata: metadata }),
+        });
+        await loadAsset(assetId, true);
+        if (state.results) await state.results.reload();
+        if (state.lightboxRefresh) state.lightboxRefresh();
+        toast("success", T.tagSaved, "");
+    } catch (error) {
+        toast("error", T.errorTitle || "保存失败", error.message || String(error));
+        if (state.lightboxRefresh) state.lightboxRefresh();
+    }
+}
+
+/** Inline-save tags (diff add/remove against current asset tags). */
+async function saveInlineAssetTags(asset, rawText) {
+    const assetId = asset?.id;
+    if (!assetId) return;
+    const original = assetTags(asset);
+    const next = parseTags(rawText);
+    const added = next.filter((tag) => !original.includes(tag));
+    const removed = original.filter((tag) => !next.includes(tag));
+    if (!added.length && !removed.length) {
+        if (state.lightboxRefresh) state.lightboxRefresh();
+        return;
+    }
+    try {
+        if (added.length) {
+            await apiJson(`/assets/${encodeURIComponent(assetId)}/tags`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ tags: added }),
+            });
+        }
+        let protectedTags = [];
+        if (removed.length) {
+            const result = await apiJson(
+                `/assets/${encodeURIComponent(assetId)}/tags`,
+                {
+                    method: "DELETE",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ tags: removed }),
+                },
+            );
+            protectedTags = result?.protected || [];
+        }
+        await loadAsset(assetId, true);
+        if (state.results) await state.results.reload();
+        if (state.lightboxRefresh) state.lightboxRefresh();
+        if (protectedTags.length) {
+            toast("warning", T.protectedTitle, protectedTags.join(", "));
+        } else {
+            toast("success", T.tagSaved, "");
+        }
+    } catch (error) {
+        toast("error", T.errorTitle || "保存失败", error.message || String(error));
+        if (state.lightboxRefresh) state.lightboxRefresh();
+    }
+}
+
 /** Title / description / tags / projects / generation duration, shown above generation data. */
-function assetInfoBlock(asset, onEdit, meta) {
+function assetInfoBlock(asset, meta) {
     const section = element("section", "waxa-assets-info");
     const head = element("div", "waxa-assets-gen-head");
     head.append(element("h4", "", T.assetInfo));
-    const headActions = element("div", "waxa-assets-head-actions");
-    const editButton = element("button", "waxa-assets-gen-copy", T.edit);
-    editButton.type = "button";
-    editButton.addEventListener("click", onEdit);
-    headActions.append(editButton);
-    head.append(headActions);
     section.append(head);
 
-    for (const [label, value] of [
-        [T.fieldTitle, metaText(asset, TITLE_META).trim()],
-        [T.fieldDescription, metaText(asset, DESCRIPTION_META).trim()],
+    const makeInlineField = ({ value, metaKey, multiline, editKey }) => {
+        const span = element(
+            "span",
+            value
+                ? "waxa-assets-info-value waxa-inline-editable"
+                : "waxa-assets-info-value is-empty waxa-inline-editable",
+            value || T.notSetValue,
+        );
+        span.dataset.inlineEdit = editKey;
+        span.title = multiline
+            ? "点击编辑（失焦或 Ctrl+Enter 保存，Esc 取消）"
+            : "点击编辑（回车或失焦保存，Esc 取消）";
+        span.addEventListener("click", () => {
+            if (span.dataset.editing === "1") return;
+            span.dataset.editing = "1";
+            const inp = document.createElement(multiline ? "textarea" : "input");
+            inp.className = "waxa-inline-editor";
+            if (multiline) inp.rows = 3;
+            else inp.type = "text";
+            inp.value = value;
+            inp.placeholder = T.notSetValue;
+            let done = false;
+            const finish = (commit) => {
+                if (done) return;
+                done = true;
+                const nextVal = inp.value.trim();
+                if (commit && nextVal !== value) {
+                    void saveInlineAssetMeta(asset, metaKey, nextVal);
+                } else if (state.lightboxRefresh) {
+                    state.lightboxRefresh();
+                }
+            };
+            inp.addEventListener("keydown", (ev) => {
+                if (ev.key === "Escape") {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    finish(false);
+                } else if (ev.key === "Enter" && (!multiline || ev.ctrlKey || ev.metaKey)) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    finish(true);
+                }
+            });
+            inp.addEventListener("blur", () => finish(true));
+            span.replaceWith(inp);
+            inp.focus();
+            if (!multiline) inp.select();
+        });
+        return span;
+    };
+
+    for (const [label, value, metaKey, multiline, editKey] of [
+        [T.fieldTitle, metaText(asset, TITLE_META).trim(), TITLE_META, false, "title"],
+        [T.fieldDescription, metaText(asset, DESCRIPTION_META).trim(), DESCRIPTION_META, true, "description"],
     ]) {
         const row = element("div", "waxa-assets-info-row");
         row.append(element("span", "waxa-assets-info-label", label));
-        row.append(
-            element(
-                "span",
-                value
-                    ? "waxa-assets-info-value"
-                    : "waxa-assets-info-value is-empty",
-                value || T.notSetValue,
-            ),
-        );
+        row.append(makeInlineField({ value, metaKey, multiline, editKey }));
         section.append(row);
     }
 
@@ -4129,11 +4258,43 @@ function assetInfoBlock(asset, onEdit, meta) {
     tagRow.append(element("span", "waxa-assets-info-label", T.fieldTags));
     const tagWrap = element("div", "waxa-assets-info-tags");
     const tags = assetTags(asset);
+    const startTagEdit = () => {
+        if (tagWrap.dataset.editing === "1") return;
+        tagWrap.dataset.editing = "1";
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "waxa-inline-editor";
+        inp.value = tags.join(", ");
+        inp.placeholder = "多个标签用逗号分隔，回车保存";
+        let done = false;
+        const finish = (commit) => {
+            if (done) return;
+            done = true;
+            if (commit) void saveInlineAssetTags(asset, inp.value);
+            else if (state.lightboxRefresh) state.lightboxRefresh();
+        };
+        inp.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                finish(false);
+            } else if (ev.key === "Enter") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                finish(true);
+            }
+        });
+        inp.addEventListener("blur", () => finish(true));
+        tagWrap.replaceWith(inp);
+        inp.focus();
+        inp.select();
+    };
     if (tags.length) {
         for (const tag of tags) {
             const btn = element("button", "waxa-assets-badge is-clickable", tag);
             btn.type = "button";
-            btn.addEventListener("click", () => {
+            btn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
                 if (state.results?.filterByTag) {
                     closeLightbox();
                     state.results.filterByTag(tag);
@@ -4141,8 +4302,23 @@ function assetInfoBlock(asset, onEdit, meta) {
             });
             tagWrap.append(btn);
         }
+        const addTagBtn = element("button", "waxa-inline-tag-add", "+");
+        addTagBtn.type = "button";
+        addTagBtn.title = "点击编辑标签";
+        addTagBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            startTagEdit();
+        });
+        tagWrap.append(addTagBtn);
     } else {
-        tagWrap.append(element("span", "waxa-assets-info-value is-empty", T.notSetValue));
+        const emptyTag = element(
+            "span",
+            "waxa-assets-info-value is-empty waxa-inline-editable",
+            T.notSetValue,
+        );
+        emptyTag.title = "点击添加标签";
+        emptyTag.addEventListener("click", startTagEdit);
+        tagWrap.append(emptyTag);
     }
     tagRow.append(tagWrap);
     section.append(tagRow);
@@ -4234,72 +4410,6 @@ window.addEventListener("popstate", () => {
     if (state.lightbox) closeLightbox({ viaHistory: true });
 });
 
-function paramChips(meta) {
-    const chips = [];
-    const params = meta?.params || {};
-    const add = (label, value) => {
-        if (value !== undefined && value !== null && value !== "") {
-            chips.push([label, String(value)]);
-        }
-    };
-    add("Steps", params.steps);
-    add("CFG", params.cfg);
-    add("Seed", params.seed);
-    add("Sampler", params.sampler_name);
-    add("Scheduler", params.scheduler);
-    if (params.width && params.height) {
-        add("Size", `${params.width} × ${params.height}`);
-    }
-    if (params.duration) add("Duration", `${params.duration}s`);
-    add("FPS", params.fps);
-    add("Denoise", params.denoise);
-    add("Clip skip", params.clip_skip);
-    if (meta?.node_count) add("Graph", T.genNodeCount.replace("{n}", String(meta.node_count)));
-    return chips;
-}
-
-function metaToText(meta) {
-    const lines = [];
-    if (meta.resources?.length) {
-        lines.push(`${T.genResources}:`);
-        for (const item of meta.resources) {
-            const weight = item.weight != null ? ` @ ${item.weight}` : "";
-            lines.push(`  ${item.type}: ${cleanModelName(item.name)}${weight}`);
-        }
-        lines.push("");
-    }
-    if (meta.prompt) lines.push(`${T.genPrompt}: ${meta.prompt}`, "");
-    if (meta.negative_prompt) {
-        lines.push(`${T.genNegative}: ${meta.negative_prompt}`, "");
-    }
-    const chips = paramChips(meta);
-    if (chips.length) {
-        lines.push(chips.map(([key, value]) => `${key}: ${value}`).join(", "));
-    }
-    return lines.join("\n");
-}
-
-function metaSection(title, text, copyable = true) {
-    const section = element("section", "waxa-assets-gen-section");
-    const head = element("div", "waxa-assets-gen-head");
-    head.append(element("h4", "", title));
-    if (copyable) {
-        const button = element("button", "waxa-assets-gen-copy", T.copyShort);
-        button.type = "button";
-        button.addEventListener("click", async () => {
-            try {
-                await navigator.clipboard.writeText(text);
-                toast("success", T.genCopied, "");
-            } catch {
-                window.prompt(title, text);
-            }
-        });
-        head.append(button);
-    }
-    section.append(head, element("p", "waxa-assets-gen-text", text));
-    return section;
-}
-
 async function paintLightboxInfo(box, asset, token, isCurrent) {
     box.replaceChildren(element("div", "waxa-assets-gen-loading", T.genLoading));
     const [meta, full] = await Promise.all([
@@ -4308,13 +4418,7 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
     ]);
     if (!isCurrent(token) || !box.isConnected) return;
 
-    const usable =
-        Boolean(meta?.prompt) ||
-        Boolean(meta?.resources?.length) ||
-        Number(meta?.params?.steps) > 0 ||
-        Boolean(meta?.has_workflow) ||
-        Boolean(meta?.params?.duration) ||
-        Boolean(meta?.params?.fps);
+    const usable = hasUsableGenMeta(meta);
 
     box.replaceChildren();
     // The editor writes into the asset, so the panel has to be able to ask for
@@ -4326,9 +4430,7 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
     // is_immutable, …) and has no kind / source / subfolder, while the tile item
     // has no user_metadata. The panel needs both halves, so the tile wins.
     const panelAsset = { ...(full || {}), ...asset };
-    box.append(
-        assetInfoBlock(panelAsset, () => void openTagEditor(asset.id), meta),
-    );
+    box.append(assetInfoBlock(panelAsset, meta));
 
     // Same small-caps heading as 资产信息: both are the top level of the panel,
     // so they should not look like a title and a subtitle.
@@ -4339,7 +4441,12 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
     copyAll.type = "button";
     copyAll.disabled = !usable;
     copyAll.addEventListener("click", async () => {
-        const text = metaToText(meta);
+        const text = formatMetaToText(meta, {
+            resourcesTitle: T.genResources,
+            promptTitle: T.genPrompt,
+            negativeTitle: T.genNegative,
+            nodeCountLabel: T.genNodeCount,
+        });
         try {
             await navigator.clipboard.writeText(text);
             toast("success", T.genCopied, "");
@@ -4351,74 +4458,31 @@ async function paintLightboxInfo(box, asset, token, isCurrent) {
     genHead.append(genActions);
     box.append(genHead);
 
-    if (!usable) {
-        box.append(element("p", "waxa-assets-gen-empty", T.genNone));
-        return;
-    }
-
-    if (meta.resources?.length) {
-        const section = element("section", "waxa-assets-gen-section");
-        const head = element("div", "waxa-assets-gen-head");
-        head.append(element("h4", "", T.genResources));
-        section.append(head);
-        for (const item of meta.resources) {
-            const row = element("div", "waxa-assets-gen-res is-clickable");
-            row.tabIndex = 0;
-            row.setAttribute("role", "button");
-            row.title = `筛选使用同一 ${item.type === "lora" ? "LoRA" : "Checkpoint"} 的资产`;
-            row.append(
-                element(
-                    "span",
-                    "waxa-assets-gen-badge",
-                    item.type === "lora" ? "LoRA" : "Checkpoint",
-                ),
-                element("span", "waxa-assets-gen-name", cleanModelName(item.name)),
-            );
-            if (item.weight != null) {
-                row.append(
-                    element("span", "waxa-assets-gen-weight", String(item.weight)),
-                );
+    appendGenDataSections(box, meta, {
+        resourcesTitle: T.genResources,
+        promptTitle: T.genPrompt,
+        negativeTitle: T.genNegative,
+        otherTitle: T.genOther,
+        emptyText: T.genNone,
+        copyLabel: T.copyShort,
+        nodeCountLabel: T.genNodeCount,
+        onCopy: async (text, title) => {
+            try {
+                await navigator.clipboard.writeText(text);
+                toast("success", T.genCopied, "");
+            } catch {
+                window.prompt(title, text);
             }
-            const trigger = () => {
-                if (state.results?.filterByResource) {
-                    closeLightbox();
-                    state.results.filterByResource(cleanModelName(item.name), item.type);
-                }
-            };
-            row.addEventListener("click", trigger);
-            row.addEventListener("keydown", (event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
-                event.preventDefault();
-                trigger();
-            });
-            section.append(row);
-        }
-        box.append(section);
-    }
-
-    if (meta.prompt) box.append(metaSection(T.genPrompt, meta.prompt));
-    if (meta.negative_prompt) {
-        box.append(metaSection(T.genNegative, meta.negative_prompt));
-    }
-
-    const chips = paramChips(meta);
-    if (chips.length) {
-        const section = element("section", "waxa-assets-gen-section");
-        const head = element("div", "waxa-assets-gen-head");
-        head.append(element("h4", "", T.genOther));
-        section.append(head);
-        const wrap = element("div", "waxa-assets-gen-chips");
-        for (const [label, value] of chips) {
-            const chip = element("span", "waxa-assets-gen-chip");
-            chip.append(
-                element("b", "", `${label}: `),
-                document.createTextNode(value),
-            );
-            wrap.append(chip);
-        }
-        section.append(wrap);
-        box.append(section);
-    }
+        },
+        resourceTitle: (item) =>
+            `筛选使用同一 ${item.type === "lora" ? "LoRA" : "Checkpoint"} 的资产`,
+        onResourceClick: (item, cleanName) => {
+            if (state.results?.filterByResource) {
+                closeLightbox();
+                state.results.filterByResource(cleanName, item.type);
+            }
+        },
+    });
 }
 
 function openLightbox(current, index, opts = {}) {
@@ -4899,7 +4963,18 @@ function openLightbox(current, index, opts = {}) {
         if (canZoom(target)) body.classList.add("is-zoomed");
     });
     const onKey = (event) => {
+        const node = event.target;
+        const isTyping = Boolean(
+            node &&
+            (node.tagName === "INPUT" ||
+                node.tagName === "TEXTAREA" ||
+                node.tagName === "SELECT" ||
+                node.isContentEditable),
+        );
         if (event.key === "Escape") {
+            if (isTyping && node.classList?.contains("waxa-inline-editor")) {
+                return;
+            }
             event.preventDefault();
             event.stopImmediatePropagation();
             // Whichever layer is on top takes the Escape: folder picker, then
@@ -4916,15 +4991,8 @@ function openLightbox(current, index, opts = {}) {
             return;
         }
         // Never steal keys from the editor dialog or from anything typed into.
-        const node = event.target;
         if (state.tagDialog || state.moveDialog || state.projectDialog) return;
-        if (
-            node &&
-            (node.tagName === "INPUT" ||
-                node.tagName === "TEXTAREA" ||
-                node.tagName === "SELECT" ||
-                node.isContentEditable)
-        ) {
+        if (isTyping) {
             return;
         }
         if (event.key === "ArrowLeft") {
@@ -4971,9 +5039,12 @@ function openLightbox(current, index, opts = {}) {
             return;
         }
         if (key === "e") {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            void openTagEditor(active.id);
+            const target = panel.querySelector('[data-inline-edit="title"]');
+            if (target) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                target.click();
+            }
             return;
         }
         if (key === "m") {
@@ -5220,6 +5291,89 @@ async function setAssetsCategory(ids, category, current) {
     }
 }
 
+async function setAssetsContentRating(ids, level, current) {
+    const cleanIds = [...new Set((ids || []).filter(Boolean))];
+    if (!cleanIds.length) return;
+    const response = await apiFetch("/waxa/assets/batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "content_rating", ids: cleanIds, content_rating: level || "" }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data?.ok) {
+        notify(data?.error || "设置分级失败", "error");
+        return;
+    }
+    const label = level ? (CONTENT_RATING_LABELS[level] || level.toUpperCase()) : "未分级";
+    notify(`已将 ${cleanIds.length} 项设为分级「${label}」`, "success");
+    if (current) {
+        for (const item of current.items || []) {
+            if (cleanIds.includes(item.id)) item.content_rating = level || "";
+        }
+        renderResultCards(current);
+    }
+}
+
+function openContentRatingPickerDialog(ids, current) {
+    const cleanIds = [...new Set((ids || []).filter(Boolean))];
+    if (!cleanIds.length) return;
+    const backdrop = element("div", "waxa-assets-backdrop waxa-assets-elevated");
+    const modal = element("div", "waxa-assets-modal waxa-assets-small");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+
+    const close = () => {
+        window.removeEventListener("keydown", onKey);
+        backdrop.remove();
+    };
+    const onKey = (ev) => {
+        if (ev.key === "Escape") {
+            ev.stopPropagation();
+            close();
+        }
+    };
+    window.addEventListener("keydown", onKey);
+
+    const header = element("header", "waxa-assets-header");
+    const heading = element("div", "waxa-assets-heading");
+    heading.append(
+        element("span", "waxa-assets-kicker", `Waxa · v${PLUGIN_VERSION}`),
+        element("h2", "", `设置内容分级（${cleanIds.length} 项）`),
+        element("p", "waxa-assets-subtitle", "参考 Civitai 分级：PG 全年龄 / R 轻度暗示 / X 裸露 / XXX 露骨。"),
+    );
+    const closeButton = element("button", "waxa-assets-close", "×");
+    closeButton.type = "button";
+    closeButton.setAttribute("aria-label", T.close);
+    closeButton.addEventListener("click", close);
+    header.append(heading, closeButton);
+
+    const body = element("div", "waxa-assets-body");
+    const grid = element("div", "");
+    grid.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;padding:4px 0;";
+    for (const [val, label] of [
+        ["pg", "PG · 全年龄"],
+        ["r", "R · 性暗示"],
+        ["x", "X · 裸露"],
+        ["xxx", "XXX · 露骨"],
+        ["", "清除分级"],
+    ]) {
+        const b = element("button", "waxa-assets-button", label);
+        b.type = "button";
+        b.addEventListener("click", async () => {
+            close();
+            await setAssetsContentRating(cleanIds, val, current);
+        });
+        grid.append(b);
+    }
+    body.append(grid);
+    modal.append(header, body);
+    backdrop.append(modal);
+    backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) close();
+    });
+    document.body.append(backdrop);
+}
+
 function openCategoryPickerDialog(ids, current) {
     const cleanIds = [...new Set((ids || []).filter(Boolean))];
     if (!cleanIds.length) return;
@@ -5357,6 +5511,7 @@ function openCardMenu(event, current, index, tile) {
     add(T.copy, () => void copyName(asset));
     add(T.tags, () => void openTagEditor(asset.id));
     add("设置用途分类…", () => openCategoryPickerDialog([asset.id], current));
+    add("设置内容分级…", () => openContentRatingPickerDialog([asset.id], current));
     add("加入项目…", () => {
         current.selected.clear();
         current.selected.add(asset.id);
@@ -5782,6 +5937,24 @@ async function openResults(options = {}) {
         },
         "分类：",
     );
+    const contentRatingSelect = buildSelect(
+        CONTENT_RATING_CHOICES,
+        "all",
+        (value) => {
+            current.contentRating = value;
+            void current.fetchPage(1);
+        },
+        "分级：",
+    );
+    const colorFilter = createColorFilterControl({
+        initialColor: "",
+        initialAccuracy: 70,
+        onChange: (nextColor, nextAcc) => {
+            current.color = nextColor;
+            current.colorAccuracy = nextAcc;
+            void current.fetchPage(1);
+        },
+    });
 
     const filterWrap = element("div", "waxa-assets-filterwrap");
     const filterButton = element("button", "waxa-assets-chip", T.filterButton);
@@ -5894,6 +6067,8 @@ async function openResults(options = {}) {
         sourceSelect,
         typeSelect,
         categorySelect,
+        contentRatingSelect,
+        colorFilter.element,
         filterWrap,
         toolbarDivider,
         folderButton,
@@ -5904,6 +6079,8 @@ async function openResults(options = {}) {
         [T.labelSource, () => sourceSelect],
         [T.labelType, () => typeSelect],
         ["分类", () => categorySelect],
+        ["分级", () => contentRatingSelect],
+        ["颜色", () => colorFilter.element],
     ];
 
     // null until the first measurement: the initial call must actually build
@@ -6265,6 +6442,10 @@ async function openResults(options = {}) {
             projects.close();
             openCategoryPickerDialog([...current.selected], current);
         }),
+        menuItem("设置内容分级…", () => {
+            projects.close();
+            openContentRatingPickerDialog([...current.selected], current);
+        }),
     );
     projects.wrap.hidden = false;
 
@@ -6408,6 +6589,11 @@ async function openResults(options = {}) {
         folderRecursive: savedFilters.folderRecursive !== false,
         mediaType: savedFilters.mediaType || "all",
         category: savedFilters.category || "all",
+        contentRating: savedFilters.contentRating || "all",
+        color: savedFilters.color || "",
+        colorAccuracy: Number.isFinite(Number(savedFilters.colorAccuracy))
+            ? Number(savedFilters.colorAccuracy)
+            : 70,
         versionMain: savedFilters.versionMain !== false,
         meta: Boolean(savedFilters.meta),
         workflow: Boolean(savedFilters.workflow),
@@ -6471,6 +6657,9 @@ async function openResults(options = {}) {
             folderRecursive: current.folderRecursive,
             mediaType: current.mediaType,
             category: current.category,
+            contentRating: current.contentRating,
+            color: current.color,
+            colorAccuracy: current.colorAccuracy,
             versionMain: current.versionMain,
             meta: current.meta,
             workflow: current.workflow,
@@ -6546,6 +6735,8 @@ async function openResults(options = {}) {
         sourceSelect.value = "media";
         typeSelect.value = "all";
         categorySelect.value = "all";
+        contentRatingSelect.value = "all";
+        colorFilter.setState("", 70);
         folderRootSelect.value = "output";
         Object.assign(current, {
             q: "",
@@ -6557,6 +6748,9 @@ async function openResults(options = {}) {
             source: "media",
             mediaType: "all",
             category: "all",
+            contentRating: "all",
+            color: "",
+            colorAccuracy: 70,
             versionMain: true,
             meta: false,
             workflow: false,
@@ -7000,6 +7194,13 @@ async function openResults(options = {}) {
             if (current.versionMain) params.set("version", "main");
             if (current.rating !== "all") params.set("rating", current.rating);
             if (current.category && current.category !== "all") params.set("category", current.category);
+            if (current.contentRating && current.contentRating !== "all") {
+                params.set("content_rating", current.contentRating);
+            }
+            if (current.color) {
+                params.set("color", current.color);
+                params.set("color_accuracy", String(current.colorAccuracy ?? 70));
+            }
             if (current.q) params.set("q", current.q);
             if (current.tag) params.set("tags", current.tag);
             if (current.resource) {
@@ -7142,6 +7343,8 @@ async function openResults(options = {}) {
     sourceSelect.value = current.source;
     typeSelect.value = current.mediaType;
     categorySelect.value = current.category || "all";
+    contentRatingSelect.value = current.contentRating || "all";
+    colorFilter.setState(current.color || "", current.colorAccuracy ?? 70);
     metaBox.querySelector("input").checked = current.meta;
     versionBox.querySelector("input").checked = current.versionMain;
     workflowBox.querySelector("input").checked = current.workflow;

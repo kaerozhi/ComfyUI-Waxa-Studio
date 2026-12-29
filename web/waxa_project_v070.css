@@ -709,6 +709,257 @@ html, body {
     background: rgba(255, 255, 255, 0.22);
 }
 
+/* Full-screen Asset Detail Lightbox (aligned with Assets page: landscape left-right, portrait top-bottom) */
+.waxa-studio-asset-lightbox {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 100200;
+    background: #0b0d11;
+    color: #eef2f7;
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.waxa-studio-asset-lightbox-stage {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    background: #090b0f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+}
+
+.waxa-studio-asset-lightbox-side {
+    flex: 0 0 380px;
+    width: 380px;
+    max-width: 40vw;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 20px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    border-left: 1px solid rgba(255, 255, 255, 0.09);
+    background: #15181e;
+    font-size: 12.5px;
+    color: #cbd5e1;
+}
+
+@media (max-width: 900px), (orientation: portrait) {
+    .waxa-studio-asset-lightbox {
+        flex-direction: column;
+    }
+
+    .waxa-studio-asset-lightbox-stage {
+        flex: 1 1 auto;
+        width: 100%;
+        height: auto;
+        min-height: 240px;
+    }
+
+    .waxa-studio-asset-lightbox-side {
+        flex: 0 0 auto;
+        width: 100%;
+        max-width: none;
+        height: auto;
+        max-height: 46vh;
+        border-left: 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.09);
+    }
+
+    .waxa-studio-asset-lightbox-hint {
+        display: none;
+    }
+}
+
+.waxa-inline-editable {
+    cursor: text;
+    border-radius: 5px;
+    padding: 2px 6px;
+    margin: -2px -6px;
+    transition: background 0.14s ease;
+}
+
+.waxa-inline-editable:hover {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+.waxa-inline-editor {
+    width: 100%;
+    box-sizing: border-box;
+    background: rgba(0, 0, 0, 0.42);
+    color: #f8fafc;
+    border: 1px solid rgba(96, 165, 250, 0.65);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font: inherit;
+    line-height: 1.5;
+    outline: none;
+    resize: vertical;
+}
+
+.waxa-inline-tag-add {
+    border: 1px dashed rgba(255, 255, 255, 0.24);
+    background: transparent;
+    color: #94a3b8;
+    border-radius: 6px;
+    padding: 1px 7px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.waxa-inline-tag-add:hover {
+    border-color: rgba(255, 255, 255, 0.45);
+    color: #f1f5f9;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+/* Shared Generation Data styles (aligned 1:1 with waxa_assets_v026.css) */
+.waxa-assets-gen-copy {
+    border: 1px solid rgb(255 255 255 / 0.18);
+    border-radius: 6px;
+    padding: 2px 8px;
+    background: transparent;
+    color: #9dc0ff;
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.waxa-assets-gen-copy:hover:not(:disabled) {
+    background: rgb(91 157 255 / 0.18);
+}
+
+.waxa-assets-gen-copy:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.waxa-assets-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    white-space: nowrap;
+}
+
+.waxa-assets-gen-section {
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+    padding-top: 10px;
+    margin-top: 10px;
+}
+
+.waxa-assets-gen-section:first-of-type {
+    border-top: 0;
+    margin-top: 0;
+    padding-top: 0;
+}
+
+.waxa-assets-gen-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.waxa-assets-gen-head h4 {
+    margin: 0;
+    color: #9a9a9a;
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.waxa-assets-gen-text {
+    margin: 0;
+    color: #cfcfcf;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.55;
+}
+
+.waxa-assets-gen-res {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 0;
+}
+
+.waxa-assets-gen-res.is-clickable {
+    cursor: pointer;
+    border-radius: 6px;
+    padding: 4px 6px;
+    margin: 0 -6px;
+    transition: background 0.14s ease;
+}
+
+.waxa-assets-gen-res.is-clickable:hover {
+    background: rgb(255 255 255 / 0.06);
+}
+
+.waxa-assets-gen-res.is-clickable:hover .waxa-assets-gen-name {
+    color: var(--waxa-accent, #f34718);
+}
+
+.waxa-assets-gen-badge {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgb(91 157 255 / 0.18);
+    color: #8fbaff;
+    font-size: 10px;
+}
+
+.waxa-assets-gen-name {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.waxa-assets-gen-weight {
+    color: #8a8a8a;
+    font-variant-numeric: tabular-nums;
+}
+
+.waxa-assets-gen-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.waxa-assets-gen-chip {
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: rgb(255 255 255 / 0.06);
+    color: #c9c9c9;
+}
+
+.waxa-assets-gen-chip b {
+    color: #8fbaff;
+    font-weight: 600;
+}
+
+.waxa-assets-gen-empty,
+.waxa-assets-gen-loading {
+    color: #8a8a8a;
+    margin: 0;
+}
+
 .waxa-studio-lightbox-media {
     max-width: 92vw;
     max-height: 85vh;
@@ -1586,6 +1837,16 @@ html, body {
 
 .waxa-studio-cardmenu-item.is-danger {
     color: #ff6b6b;
+}
+
+.waxa-studio-cardmenu-item.is-danger:hover {
+    background: rgba(255, 107, 107, 0.16);
+}
+
+.waxa-studio-cardmenu-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: rgba(255, 255, 255, 0.12);
 }
 
 .waxa-studio-modal-sm {
@@ -3768,6 +4029,14 @@ html, body {
     color: #d92d20;
 }
 
+:root[data-waxa-theme="dark"] .waxa-studio-cardmenu-item.is-danger:hover {
+    background: rgba(217, 45, 32, 0.1);
+}
+
+:root[data-waxa-theme="dark"] .waxa-studio-cardmenu-sep {
+    background: rgba(0, 0, 0, 0.1);
+}
+
 /* Empty boxes, Episode Home, Hero, Rows */
 .waxa-studio-empty-box {
     background: #ffffff;
@@ -3813,6 +4082,16 @@ html, body {
 
 .waxa-studio-cardmenu-item.is-danger {
     color: #ff6b6b;
+}
+
+.waxa-studio-cardmenu-item.is-danger:hover {
+    background: rgba(255, 107, 107, 0.16);
+}
+
+.waxa-studio-cardmenu-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: rgba(255, 255, 255, 0.12);
 }
 
 /* Selection check button on studio asset cards (matches .waxa-assets-check) */

@@ -32,7 +32,7 @@ SEP = "\x1f"
 PUBLIC_SYSTEM_TAGS = frozenset(
     {"input", "output", "temp", "models", "missing", "preview"}
 )
-PROJECTION_VERSION = "2"
+PROJECTION_VERSION = "3"
 MV_COLUMNS = (
     "asset_id",
     "content_id",
@@ -201,6 +201,15 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
             f"CREATE INDEX IF NOT EXISTS ix_waxa_mv_{suffix} "
             f"ON {MV_TABLE} ({columns})"
         )
+    try:
+        try:
+            from . import waxa_colors
+        except ImportError:
+            import waxa_colors  # type: ignore
+
+        waxa_colors.ensure_color_schema(con)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _canon_path(value: str) -> str:
@@ -214,6 +223,27 @@ def _canon_roots(roots: dict[str, str]) -> dict[str, str]:
         if base:
             out[str(name)] = base + "/"
     return out
+
+
+def _roots_signature(roots: dict[str, str]) -> str:
+    return json.dumps(sorted(_canon_roots(roots).items()), separators=(",", ":"))
+
+
+def _source_aux_counts(con: sqlite3.Connection) -> tuple[int, int]:
+    """Return (missing_content_count, tag_row_count) to catch updates that skip assets.updated_at."""
+    missing = 0
+    tags_n = 0
+    try:
+        row = con.execute("SELECT COALESCE(SUM(is_missing), 0) FROM asset_contents").fetchone()
+        missing = int((row[0] if row else 0) or 0)
+    except sqlite3.OperationalError:
+        pass
+    try:
+        row = con.execute("SELECT COUNT(*) FROM asset_tags").fetchone()
+        tags_n = int((row[0] if row else 0) or 0)
+    except sqlite3.OperationalError:
+        pass
+    return missing, tags_n
 
 
 def _parse_meta(raw: Any) -> dict[str, Any]:
@@ -286,6 +316,12 @@ def _project_row(
         if path_key.startswith(root_prefix):
             source = root_name
             break
+    if not source and tags:
+        lower_tags = {str(t).lower() for t in tags}
+        for fallback_root in ("output", "input", "temp"):
+            if fallback_root in lower_tags:
+                source = fallback_root
+                break
     ext = os.path.splitext(path_key)[1]
     kind = ext_map.get(ext, "other")
     metadata = _parse_meta(user_metadata)
@@ -452,6 +488,7 @@ def refresh_materialized(
             )
 
         root_keys = sorted(_canon_roots(roots).items(), key=lambda item: -len(item[1]))
+        cur_roots_sig = _roots_signature(roots)
         ext_map: dict[str, str] = {}
         for group, extensions in extension_groups.items():
             for extension in extensions:
@@ -459,7 +496,8 @@ def refresh_materialized(
 
         index_con.execute("BEGIN IMMEDIATE")
         projection_version = _meta_get(index_con, "projection_version")
-        if projection_version != PROJECTION_VERSION:
+        stored_roots_sig = _meta_get(index_con, "roots_signature")
+        if projection_version != PROJECTION_VERSION or stored_roots_sig != cur_roots_sig:
             index_con.execute(f"UPDATE {MV_TABLE} SET fingerprint = ''")
         existing = {
             str(row[0]): str(row[1] or "")
@@ -528,6 +566,7 @@ def refresh_materialized(
             ).fetchone()
         max_rowid = str(int((src_stats[0] if src_stats else 0) or 0))
         max_updated_at = str((src_stats[1] if src_stats else "") or "")
+        src_missing, src_tag_count = _source_aux_counts(source_con)
 
         signature = f"{start_signature}|{flags_ver}"
         for key, value in (
@@ -536,6 +575,9 @@ def refresh_materialized(
             ("rows", str(len(seen))),
             ("max_rowid", max_rowid),
             ("max_updated_at", max_updated_at),
+            ("missing_count", str(src_missing)),
+            ("tag_count", str(src_tag_count)),
+            ("roots_signature", cur_roots_sig),
             ("projection_version", PROJECTION_VERSION),
             (
                 "last_sync",
@@ -704,14 +746,21 @@ def try_sync_delta(
         index_con.execute("PRAGMA busy_timeout=5000")
         if _meta_get(index_con, "projection_version") != PROJECTION_VERSION:
             return False
+        cur_roots_sig = _roots_signature(roots)
+        if _meta_get(index_con, "roots_signature") != cur_roots_sig:
+            return False
         mv_rows_raw = _meta_get(index_con, "rows")
         mv_max_rowid_raw = _meta_get(index_con, "max_rowid")
         mv_max_updated = _meta_get(index_con, "max_updated_at")
+        mv_missing_raw = _meta_get(index_con, "missing_count")
+        mv_tag_count_raw = _meta_get(index_con, "tag_count")
         flags_ver = _meta_get(index_con, "flags_version") or "none"
         if mv_rows_raw is None or mv_max_rowid_raw is None or mv_max_updated is None:
             return False
         mv_rows = int(mv_rows_raw)
         mv_max_rowid = int(mv_max_rowid_raw)
+        mv_missing = int(mv_missing_raw) if mv_missing_raw is not None else -1
+        mv_tag_count = int(mv_tag_count_raw) if mv_tag_count_raw is not None else -1
 
         source_con = _readonly(source_path, timeout=5.0)
         source_con.execute("BEGIN")
@@ -728,6 +777,7 @@ def try_sync_delta(
         src_count = int((stat[0] if stat else 0) or 0)
         src_max_rowid = int((stat[1] if stat else 0) or 0)
         src_max_updated = str((stat[2] if stat else "") or "")
+        src_missing, src_tag_count = _source_aux_counts(source_con)
         if src_count < mv_rows:
             return False
 
@@ -761,7 +811,11 @@ def try_sync_delta(
         if len(changed) > max_delta:
             return False
         if not changed:
-            if src_count != mv_rows:
+            if (
+                src_count != mv_rows
+                or src_missing != mv_missing
+                or src_tag_count != mv_tag_count
+            ):
                 return False
             # Source DB file/wal touched (e.g. unrelated table or no-op); keep MV current.
             index_con.execute("BEGIN IMMEDIATE")
@@ -830,6 +884,9 @@ def try_sync_delta(
             ("rows", str(src_count)),
             ("max_rowid", str(src_max_rowid)),
             ("max_updated_at", src_max_updated),
+            ("missing_count", str(src_missing)),
+            ("tag_count", str(src_tag_count)),
+            ("roots_signature", cur_roots_sig),
         ):
             index_con.execute(
                 f"INSERT INTO {META_TABLE} (key, value) VALUES (?, ?) "
@@ -858,7 +915,11 @@ def try_sync_delta(
                 pass
 
 
-def is_current(source_path: str, index_path: str) -> bool:
+def is_current(
+    source_path: str,
+    index_path: str,
+    roots: dict[str, str] | None = None,
+) -> bool:
     """Cheap metadata check: does the sidecar hold this exact source version?"""
     if not os.path.isfile(index_path) or not os.path.isfile(source_path):
         return False
@@ -874,6 +935,8 @@ def is_current(source_path: str, index_path: str) -> bool:
         if stored != expected:
             return False
         if _meta_get(con, "projection_version") != PROJECTION_VERSION:
+            return False
+        if roots is not None and _meta_get(con, "roots_signature") != _roots_signature(roots):
             return False
         rows = _meta_get(con, "rows")
         return rows is not None
