@@ -146,7 +146,8 @@ Every endpoint is prefixed with `/waxa`. Media is served through `/waxa/media/fi
 | `split` | Split a shot |
 | `dissolve_group` / `archive_group` / `delete_group` | Dissolve / archive / delete an act or scene group |
 | `replace_asset` | Replace the asset referenced by the shot |
-| `link_long_take` / `unlink_long_take` | Bind / unbind a long-take group |
+| `link_long_take` / `unlink_long_take` | Bind / unbind a long-take group (default `splice_overlap_frames=22`) |
+| `extract_long_take_tail` | Extract the last `splice_overlap_frames` (default 22) frames with synced audio from the preceding shot as a reference video (`path` / `asset_id`) |
 
 > **Finalized lock & revision feedback**: when inspecting shots or `plan`, NEVER overwrite or regenerate a shot with `finalized=true`; when `agent_feedback` is non-empty, prioritize revising the prompt and appending a new version per the user's feedback.
 
@@ -254,16 +255,17 @@ If files were generated or moved manually under `Output/Projects/<Project>/<Epis
 
 > Filename normalization is a `normalize` action of `reconcile`, not a standalone endpoint. The old `/waxa/projects/normalize` route no longer exists.
 
-## 10. Long-Take Groups & Serial Generation
+## 10. Long-Take Groups & Serial Generation (22-Frame Tail Video Standard)
 
-When a shot sequence exceeds single-clip duration limits (e.g. 12–15 s at high resolution), adjacent shots are bound into a long-take group via a shared `long_take_group_id` (optional `splice_overlap_frames`, default 1):
+When a shot sequence exceeds single-clip duration limits (e.g. 12–15 s at high resolution), adjacent shots are bound into a long-take group via a shared `long_take_group_id` (default `splice_overlap_frames=22`, matching MiniMax H3's native ~0.92s audio-video overlap pin at 24fps; configurable `0–120` per shot):
 
-- `POST /waxa/projects/shots` with `action` `link_long_take` / `unlink_long_take`, plus `project_id`, `episode_id`, `left_shot_id`, `right_shot_id`.
-- **Mandatory serial rule**: shots sharing the same non-empty `long_take_group_id` MUST be generated strictly sequentially in `timeline_order` — never in parallel:
+- `POST /waxa/projects/shots` with `action` `link_long_take` / `unlink_long_take`, plus `project_id`, `episode_id`, `left_shot_id`, `right_shot_id` (optional `overlap_frames`).
+- `POST /waxa/projects/shots` with `action` `extract_long_take_tail`, plus `project_id`, `episode_id`, `shot_id` (optional `overlap_frames`): uses FFmpeg to extract the trailing **22 frames (video + synced audio)** from the preceding shot's `active` video into `_long_take_refs/`, registers it in the asset DB, and returns `{ path, asset_id, url, overlap_frames, fps, duration_sec }`.
+- **Mandatory serial & 22-frame video reference rule**: shots sharing the same non-empty `long_take_group_id` MUST be generated strictly sequentially in `timeline_order` (never in parallel), and **MUST NOT rely on a single static last frame for I2V** (a single frame loses camera velocity, motion inertia, lighting/style consistency, and audio cadence):
   1. Generate shot 1 of the group normally.
-  2. Before generating shot $k$ ($k \ge 2$), extract the **tail frame** (1 frame for static/slow shots) or **tail clip** (`splice_overlap_frames` frames for fast motion / camera movement) from shot $k-1$'s `active` video (`shot.media.path` / `url`).
-  3. Feed that frame/clip into shot $k$ as `first_frame` (image) or `ref_video_0` (motion tail reference); action, lighting, and camera prompts must pick up from shot $k-1$'s exact end state.
-  4. When exporting/assembling the final cut, trim overlapping reference frames (`trim_in_sec`) so the splice is seamless.
+  2. Before generating shot $k$ ($k \ge 2$), call `extract_long_take_tail` to extract the trailing `splice_overlap_frames` (default **22 frames**) **video + audio reference clip** from shot $k-1$.
+  3. Feed that tail clip into shot $k$ as `ref_video_0` (or MiniMax H3's 22-frame native continuation input); motion speed, camera trajectory, lighting, and audio prompts must continue smoothly from shot $k-1$'s end state.
+  4. **Automatic head-overlap trim**: Waxa Studio automatically trims the leading `splice_overlap_frames` from shots $k \ge 2$ during **timeline continuous playback, MP4 final cut stitching, and FCP7 NLE XML export** — no manual double-trimming required.
 
 ## 11. Inspiration Library & Creation Intent
 

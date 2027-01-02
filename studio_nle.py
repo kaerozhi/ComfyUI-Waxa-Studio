@@ -122,9 +122,22 @@ def _collect_episode_clips(
 
     clips: list[dict[str, Any]] = []
     cursor_sec = 0.0
+    prev_lt_key: tuple[str, str, str] | None = None
     for idx, s in enumerate(shots, start=1):
         full_dur = max(0.5, float(s.get("seconds") or 5.0))
         trim_in = max(0.0, float(s.get("trim_in_sec") or 0.0))
+        lt_gid = str(s.get("long_take_group_id") or "").strip()
+        cur_act = str(s.get("act") or "第一幕")
+        cur_scene = str(s.get("scene") or "SCN 1")
+        cur_lt_key = (cur_act, cur_scene, lt_gid) if lt_gid else None
+        is_lt_continuation = bool(cur_lt_key and cur_lt_key == prev_lt_key)
+        overlap_frames = 0
+        if is_lt_continuation:
+            overlap_frames = max(0, int(s.get("splice_overlap_frames") if s.get("splice_overlap_frames") is not None else 22))
+            if overlap_frames > 0:
+                # Default 24fps (MiniMax H3 standard); keeps NLE <in> aligned with overlap frames
+                trim_in = max(trim_in, overlap_frames / 24.0)
+        prev_lt_key = cur_lt_key
         raw_out = float(s.get("trim_out_sec") or 0.0)
         trim_out = raw_out if raw_out > trim_in else full_dur
         eff_dur = max(0.04, trim_out - trim_in)
@@ -134,9 +147,12 @@ def _collect_episode_clips(
         clips.append({
             "index": idx,
             "id": s["id"],
-            "act": str(s.get("act") or "第一幕"),
-            "scene": str(s.get("scene") or "SCN 1"),
+            "act": cur_act,
+            "scene": cur_scene,
             "asset_id": s.get("asset_id") or "",
+            "long_take_group_id": lt_gid,
+            "is_long_take_continuation": is_lt_continuation,
+            "splice_overlap_frames": overlap_frames,
             "name": f"{ep.get('code', 'EP01')}_S{idx:02d}_{str(s.get('title') or 'Shot')[:24]}",
             "title": s.get("title") or f"Shot {idx}",
             "start_sec": cursor_sec,

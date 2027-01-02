@@ -111,6 +111,15 @@ def ingest_output_file(
 
         # Fast indexed pre-check OUTSIDE any write lock so we never block
         # ComfyUI's seeder or user rating/editing requests.
+        # A live asset_contents row (is_missing = 0) with 0 assets rows means
+        # the user intentionally archived this file (keeping it on disk): skip
+        # it so archived images are never re-imported!
+        if con.execute(
+            "SELECT 1 FROM asset_contents WHERE path = ? AND is_missing = 0 LIMIT 1",
+            (abs_path,),
+        ).fetchone() is not None:
+            return "exists"
+
         rows = con.execute(
             """
             SELECT a.id, ac.id, ac.is_missing
@@ -127,6 +136,13 @@ def ingest_output_file(
         # Acquire write lock ONLY after confirming work is needed, and only run
         # indexed queries inside BEGIN IMMEDIATE (<2ms total lock hold time).
         con.execute("BEGIN IMMEDIATE")
+        if con.execute(
+            "SELECT 1 FROM asset_contents WHERE path = ? AND is_missing = 0 LIMIT 1",
+            (abs_path,),
+        ).fetchone() is not None:
+            con.execute("ROLLBACK")
+            return "exists"
+
         rows = con.execute(
             """
             SELECT a.id, ac.id, ac.is_missing
@@ -231,6 +247,18 @@ def reconcile_output_directory(
             timeout=10.0,
         )
         try:
+            # Include all live asset_contents paths (even those with 0 assets
+            # rows, i.e. intentionally archived files) so reconcile never
+            # re-imports archived files back into the library.
+            for (path_val,) in con.execute(
+                """
+                SELECT LOWER(path)
+                  FROM asset_contents
+                 WHERE is_missing = 0 AND path IS NOT NULL AND path != ''
+                """
+            ):
+                known_active.add(str(path_val or "").replace("/", os.sep))
+
             for path_val, min_missing in con.execute(
                 """
                 SELECT LOWER(ac.path), MIN(ac.is_missing)
@@ -243,7 +271,7 @@ def reconcile_output_directory(
                 key = str(path_val or "").replace("/", os.sep)
                 if int(min_missing or 0) == 0:
                     known_active.add(key)
-                else:
+                elif key not in known_active:
                     known_missing_only.add(key)
         finally:
             con.close()
@@ -286,6 +314,66 @@ def reconcile_output_directory(
         elif res == "restored":
             stats["restored"] += 1
         # Yield briefly every 20 files so user writes (rating/tagging) never wait on locks.
+        if (idx + 1) % 20 == 0:
+            time.sleep(0.05)
+    return stats
+
+
+def restore_missing_records(
+    db_path: str,
+    output_dir: str,
+    *,
+    root_tag: str = "output",
+    stop_event: threading.Event | None = None,
+) -> dict[str, int]:
+    """Fast startup check: restore ``is_missing = 1`` rows whose files still exist on disk.
+
+    Unlike ``reconcile_output_directory``, this never walks 100k+ historical
+    files on disk and never resurrects previously archived files whose
+    ``asset_contents`` rows were deleted by older versions.
+    """
+    stats = {"checked": 0, "restored": 0}
+    if not db_path or not os.path.isfile(db_path) or not output_dir or not os.path.isdir(output_dir):
+        return stats
+    out_prefix = os.path.abspath(output_dir).rstrip("\\/").lower() + os.sep
+    candidates: list[str] = []
+    try:
+        con = sqlite3.connect(
+            f"{_sqlite_uri(db_path)}?mode=ro" if "?" not in _sqlite_uri(db_path) else f"{_sqlite_uri(db_path)}&mode=ro",
+            uri=True,
+            timeout=10.0,
+        )
+        try:
+            live_lower = {
+                str(r[0] or "").replace("/", os.sep)
+                for r in con.execute(
+                    "SELECT LOWER(path) FROM asset_contents WHERE is_missing = 0 AND path IS NOT NULL AND path != ''"
+                )
+            }
+            for (path_val,) in con.execute(
+                """
+                SELECT DISTINCT ac.path
+                  FROM assets a
+                  JOIN asset_contents ac ON ac.id = a.content_id
+                 WHERE ac.is_missing != 0 AND ac.path IS NOT NULL AND ac.path != ''
+                """
+            ):
+                p = str(path_val or "")
+                norm = p.replace("/", os.sep).lower()
+                if norm.startswith(out_prefix) and norm not in live_lower:
+                    candidates.append(p)
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return stats
+
+    for idx, file_path in enumerate(candidates):
+        if stop_event is not None and stop_event.is_set():
+            break
+        stats["checked"] += 1
+        if os.path.isfile(file_path):
+            if ingest_output_file(db_path, file_path, root_tag=root_tag) == "restored":
+                stats["restored"] += 1
         if (idx + 1) % 20 == 0:
             time.sleep(0.05)
     return stats
@@ -379,12 +467,12 @@ class OutputDirectoryWatcher:
         # Short delay so server startup & initial page load finish first.
         if self._stop_event.wait(2.0):
             return
-        stats = reconcile_output_directory(
+        stats = restore_missing_records(
             self.db_path,
             self.output_dir,
             stop_event=self._stop_event,
         )
-        if (stats["inserted"] or stats["restored"]) and self.on_ingested is not None:
+        if stats["restored"] and self.on_ingested is not None:
             try:
                 self.on_ingested()
             except Exception:  # noqa: BLE001

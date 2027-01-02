@@ -42,7 +42,8 @@ def _insert_shot_in_tx(
     dialogue_sfx = str(payload.get("dialogue_sfx") or "").strip()[:1000]
     asset_id = str(payload.get("asset_id") or "").strip()
     long_take_group_id = str(payload.get("long_take_group_id") or "").strip()[:40]
-    splice_overlap_frames = max(1, min(60, int(payload.get("splice_overlap_frames") or 1)))
+    raw_overlap = payload.get("splice_overlap_frames")
+    splice_overlap_frames = max(0, min(120, int(raw_overlap if raw_overlap is not None else 22)))
     active_vid = ""
     conn.execute(
         """INSERT INTO shots
@@ -141,9 +142,9 @@ def update_shot(project_id: str, shot_id: str, payload: dict[str, Any]) -> bool:
                 else (str(row["long_take_group_id"] or "") if "long_take_group_id" in row.keys() else "")
             ),
             "splice_overlap_frames": (
-                max(1, min(60, int(payload["splice_overlap_frames"] or 1)))
+                max(0, min(120, int(payload["splice_overlap_frames"] if payload["splice_overlap_frames"] is not None else 22)))
                 if "splice_overlap_frames" in payload
-                else (int(row["splice_overlap_frames"] or 1) if "splice_overlap_frames" in row.keys() else 1)
+                else (int(row["splice_overlap_frames"]) if ("splice_overlap_frames" in row.keys() and row["splice_overlap_frames"] is not None) else 22)
             ),
         }
         if "active_version_id" in payload and "asset_id" not in payload:
@@ -682,15 +683,20 @@ def delete_group(
 
 
 def link_long_take(
-    project_id: str, episode_id: str, left_shot_id: str, right_shot_id: str
+    project_id: str,
+    episode_id: str,
+    left_shot_id: str,
+    right_shot_id: str,
+    overlap_frames: int | None = None,
 ) -> dict[str, Any]:
-    """Link two adjacent same-scene shots into a continuous long-take group."""
+    """Link two adjacent same-scene shots into a continuous long-take group (default 22-frame tail overlap)."""
     now = _db()._now()
+    default_overlap = max(0, min(120, int(overlap_frames if overlap_frames is not None else 22)))
     with _db().connect() as conn:
         rows = [
             dict(r)
             for r in conn.execute(
-                "SELECT id, act, scene, long_take_group_id FROM shots "
+                "SELECT id, act, scene, long_take_group_id, splice_overlap_frames FROM shots "
                 "WHERE project_id = ? AND episode_id = ? AND lifecycle != 'archived' "
                 "ORDER BY timeline_order ASC, created_at ASC",
                 (project_id, episode_id),
@@ -720,8 +726,180 @@ def link_long_take(
             f"UPDATE shots SET long_take_group_id = ?, updated_at = ? WHERE id IN ({ph})",
             [target_gid, now, *to_update],
         )
+        # Upgrade legacy 1-frame default on newly linked continuation shot(s) to 22 frames (unless explicitly set)
+        if overlap_frames is not None:
+            conn.execute(
+                "UPDATE shots SET splice_overlap_frames = ?, updated_at = ? WHERE id = ?",
+                (default_overlap, now, right["id"]),
+            )
+        elif int(right.get("splice_overlap_frames") or 1) <= 1:
+            conn.execute(
+                "UPDATE shots SET splice_overlap_frames = ?, updated_at = ? WHERE id = ?",
+                (22, now, right["id"]),
+            )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (now, project_id))
-    return {"long_take_group_id": target_gid, "count": len(to_update)}
+    return {"long_take_group_id": target_gid, "count": len(to_update), "splice_overlap_frames": default_overlap}
+
+
+def extract_long_take_tail(
+    project_id: str,
+    episode_id: str,
+    shot_id: str,
+    overlap_frames: int | None = None,
+) -> dict[str, Any]:
+    """Extract the tail N frames (video + synced audio) from the preceding shot in a long-take group.
+
+    Used by MiniMax H3 / Ref2VA continuation workflows so style, motion velocity,
+    and audio carry seamlessly across shots (default 22 frames @ 24fps ≈ 0.92s).
+    """
+    import subprocess
+    from pathlib import Path
+    from urllib.parse import quote
+
+    with _db().connect() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, act, scene, title, asset_id, active_version_id, long_take_group_id, splice_overlap_frames "
+                "FROM shots WHERE project_id = ? AND episode_id = ? AND lifecycle != 'archived' "
+                "ORDER BY timeline_order ASC, created_at ASC",
+                (project_id, episode_id),
+            ).fetchall()
+        ]
+        idx = next((i for i, r in enumerate(rows) if r["id"] == shot_id), -1)
+        if idx < 0:
+            raise ValueError("shot_not_found")
+        cur = rows[idx]
+        gid = str(cur.get("long_take_group_id") or "").strip()
+        if not gid:
+            raise ValueError("shot_not_in_long_take")
+        if idx == 0 or str(rows[idx - 1].get("long_take_group_id") or "").strip() != gid:
+            raise ValueError("no_preceding_long_take_shot")
+        prev = rows[idx - 1]
+        prev_asset_id = str(prev.get("asset_id") or "").strip()
+        if not prev_asset_id and prev.get("active_version_id"):
+            vrow = conn.execute(
+                "SELECT asset_id FROM shot_versions WHERE id = ?",
+                (prev["active_version_id"],),
+            ).fetchone()
+            if vrow and vrow["asset_id"]:
+                prev_asset_id = str(vrow["asset_id"])
+
+    if not prev_asset_id:
+        raise ValueError("prev_shot_has_no_media")
+
+    media_map = _db().resolve_media_map([prev_asset_id])
+    prev_media = media_map.get(prev_asset_id) or {}
+    src_path = str(prev_media.get("path") or "").strip()
+    if not src_path or not os.path.isfile(src_path):
+        raise ValueError("prev_shot_file_missing")
+
+    frames = (
+        max(1, min(120, int(overlap_frames)))
+        if overlap_frames is not None
+        else max(1, min(120, int(cur.get("splice_overlap_frames") or 22)))
+    )
+
+    try:
+        from . import stitch as _stitch
+    except ImportError:
+        import stitch as _stitch  # type: ignore
+
+    ffmpeg_bin = _stitch._exe("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("ffmpeg_unavailable")
+
+    info = _stitch._probe_ffprobe(src_path) or {}
+    fps = float(info.get("fps") or 24.0)
+    if fps <= 1.0 or fps > 240.0:
+        fps = 24.0
+    duration = float(info.get("duration") or 0.0)
+    tail_sec = frames / fps
+    if duration > 0 and tail_sec >= duration:
+        tail_sec = max(0.05, duration)
+
+    src_p = Path(src_path).resolve()
+    ref_dir = src_p.parent / "_long_take_refs"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    out_p = ref_dir / f"{src_p.stem}_tail{frames}f.mp4"
+
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-sseof",
+        f"-{tail_sec:.4f}",
+        "-i",
+        str(src_p),
+        "-t",
+        f"{tail_sec + 0.02:.4f}",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "16",
+        "-preset",
+        "fast",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        str(out_p),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if proc.returncode != 0 or not out_p.is_file() or out_p.stat().st_size <= 0:
+        raise RuntimeError(f"ffmpeg_tail_extract_failed: {(proc.stderr or '')[-300:]}")
+
+    # Register into ComfyUI asset DB so Agent / Load Waxa Video node can mount it immediately.
+    new_asset_id = ""
+    try:
+        try:
+            from . import waxa_output_watcher as _watcher
+        except ImportError:
+            import waxa_output_watcher as _watcher  # type: ignore
+
+        db_path = _db()._common().assets_db_path()
+        if db_path and os.path.isfile(db_path):
+            _watcher.ingest_output_file(db_path, str(out_p), root_tag="output")
+            con = _db()._common().open_assets_ro(db_path)
+            try:
+                r = con.execute(
+                    "SELECT a.id FROM assets a JOIN asset_contents ac ON ac.id = a.content_id "
+                    "WHERE ac.path = ? ORDER BY a.created_at DESC LIMIT 1",
+                    (str(out_p),),
+                ).fetchone()
+                if r and r[0]:
+                    new_asset_id = str(r[0])
+            finally:
+                con.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+    out_root = Path(_db()._common().output_dir()).resolve()
+    view_url = ""
+    try:
+        rel = out_p.relative_to(out_root).as_posix()
+        sub = os.path.dirname(rel)
+        fn = os.path.basename(rel)
+        view_url = f"/view?filename={quote(fn)}&subfolder={quote(sub)}&type=output"
+    except ValueError:
+        pass
+
+    return {
+        "ok": True,
+        "path": str(out_p),
+        "filename": out_p.name,
+        "asset_id": new_asset_id,
+        "url": view_url,
+        "prev_shot_id": prev["id"],
+        "prev_shot_title": prev.get("title") or "",
+        "overlap_frames": frames,
+        "fps": round(fps, 3),
+        "duration_sec": round(tail_sec, 3),
+        "has_audio": bool(info.get("has_audio")),
+    }
 
 
 def unlink_long_take(

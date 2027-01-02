@@ -42,9 +42,10 @@ def _q():
 
 _DUPE_LOCK = threading.Lock()
 _DUPE_CACHE: dict[str, Any] = {"at": 0.0, "ids": [], "groups": [], "db": ""}
+_DUPE_REFRESHING = False
 
 
-_DUPE_TTL = 45.0
+_DUPE_TTL = 300.0
 
 
 _DUPE_MAX = 4000
@@ -507,6 +508,16 @@ _DUPE_CALC_LOCK = threading.Lock()
 
 
 
+def _refresh_dupe_cache_bg(db_path: str, cached: dict[str, Any]) -> None:
+    global _DUPE_REFRESHING
+    try:
+        with _DUPE_CALC_LOCK:
+            _compute_duplicate_groups(db_path, cached)
+    finally:
+        with _DUPE_LOCK:
+            _DUPE_REFRESHING = False
+
+
 def _duplicate_groups() -> list[dict[str, Any]]:
     """One entry per repeated file: the record to keep and the ones to hide.
 
@@ -521,20 +532,37 @@ def _duplicate_groups() -> list[dict[str, Any]]:
     not deleting: those rows stay readable for ComfyUI itself until the user
     runs the merge in Settings.
     """
+    global _DUPE_REFRESHING
     db_path = _q()._assets_db_path()
     if not os.path.exists(db_path):
         return []
     now = time.time()
+    need_bg = False
     with _DUPE_LOCK:
         cached = dict(_DUPE_CACHE)
-    if cached["db"] == db_path and now - cached["at"] < _DUPE_TTL:
-        return cached["groups"]
+        if cached["db"] == db_path and cached["at"] > 0.0:
+            if now - cached["at"] < _DUPE_TTL:
+                return cached["groups"]
+            # Stale-while-revalidate: never stall an HTTP request on a 187k-row
+            # duplicate scan once we already have a warm snapshot.
+            if not _DUPE_REFRESHING:
+                _DUPE_REFRESHING = True
+                need_bg = True
+            if need_bg:
+                t = threading.Thread(
+                    target=_refresh_dupe_cache_bg,
+                    args=(db_path, cached),
+                    name="waxa-dupe-refresh",
+                    daemon=True,
+                )
+                t.start()
+            return cached["groups"]
 
     with _DUPE_CALC_LOCK:
         now = time.time()
         with _DUPE_LOCK:
             cached = dict(_DUPE_CACHE)
-        if cached["db"] == db_path and now - cached["at"] < _DUPE_TTL:
+        if cached["db"] == db_path and cached["at"] > 0.0 and now - cached["at"] < _DUPE_TTL:
             return cached["groups"]
         return _compute_duplicate_groups(db_path, cached)
 
@@ -548,38 +576,31 @@ def _compute_duplicate_groups(db_path: str, cached: dict[str, Any]) -> list[dict
         con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
         try:
             # Two shapes of the same problem: one path with several contents,
-            # and one content registered by several assets.
-            paths = {
-                row[0]
-                for row in con.execute(
-                    "select lower(path) from asset_contents "
-                    "group by lower(path) having count(*) > 1"
+            # and one content registered by several assets. Run as a single-pass
+            # CTE instead of chunked `where lower(ac.path) in (...)` loops so
+            # SQLite scans `asset_contents` once instead of N/500 times.
+            rows = con.execute(
+                """
+                with dup_paths(lp) as (
+                    select lower(path) from asset_contents
+                     where path is not null and path != ''
+                     group by lower(path) having count(*) > 1
+                    union
+                    select lower(ac.path) from assets a
+                      join asset_contents ac on ac.id = a.content_id
+                     where ac.path is not null and ac.path != ''
+                       and a.content_id in (
+                           select content_id from assets
+                            group by content_id having count(*) > 1
+                       )
                 )
-                if row[0]
-            }
-            paths.update(
-                row[0]
-                for row in con.execute(
-                    "select distinct lower(ac.path) from assets a "
-                    "join asset_contents ac on ac.id = a.content_id "
-                    "where a.content_id in (select content_id from assets "
-                    "group by content_id having count(*) > 1)"
-                )
-                if row[0]
-            )
-            if paths:
-                rows = []
-                path_list = list(paths)
-                for offset in range(0, len(path_list), 500):
-                    chunk = path_list[offset : offset + 500]
-                    rows.extend(
-                        con.execute(
-                            "select a.id, ac.path, a.created_at, a.user_metadata, coalesce(ac.is_missing, 0) "
-                            "from assets a join asset_contents ac on ac.id = a.content_id "
-                            f"where lower(ac.path) in ({','.join('?' * len(chunk))})",
-                            chunk,
-                        ).fetchall()
-                    )
+                select a.id, ac.path, a.created_at, a.user_metadata, coalesce(ac.is_missing, 0)
+                  from assets a
+                  join asset_contents ac on ac.id = a.content_id
+                 where lower(ac.path) in (select lp from dup_paths)
+                """
+            ).fetchall()
+            if rows:
                 by_path: dict[str, list[tuple[Any, ...]]] = {}
                 for row in rows:
                     by_path.setdefault((row[1] or "").lower(), []).append(row)
@@ -667,6 +688,41 @@ def _reset_dupe_cache() -> None:
     """Forget the duplicate set after rows were removed or files moved."""
     with _DUPE_LOCK:
         _DUPE_CACHE.update({"at": 0.0, "ids": [], "groups": [], "db": ""})
+
+
+def _prune_dupe_cache(removed_ids: set[str] | list[str]) -> None:
+    """Prune deleted asset IDs from the warm duplicate cache in-place.
+
+    Keeps the cache warm so the grid reload immediately after archiving does
+    not trigger a cold duplicate scan.
+    """
+    removed = set(removed_ids or ())
+    if not removed:
+        return
+    with _DUPE_LOCK:
+        if not _DUPE_CACHE.get("at"):
+            return
+        new_groups: list[dict[str, Any]] = []
+        for g in _DUPE_CACHE.get("groups") or []:
+            keeper = g.get("keeper")
+            losers = [lid for lid in (g.get("losers") or []) if lid not in removed]
+            if keeper in removed:
+                if len(losers) >= 2:
+                    new_groups.append({
+                        "path": g.get("path"),
+                        "keeper": losers[0],
+                        "losers": losers[1:],
+                    })
+            elif losers:
+                new_groups.append({
+                    "path": g.get("path"),
+                    "keeper": keeper,
+                    "losers": losers,
+                })
+        _DUPE_CACHE["groups"] = new_groups
+        _DUPE_CACHE["ids"] = [
+            lid for g in new_groups for lid in g.get("losers", [])
+        ]
 
 
 
@@ -2621,6 +2677,56 @@ def _media_root_for(path: str) -> str | None:
 
 
 
+def _same_path_siblings(
+    con: sqlite3.Connection,
+    paths: list[str],
+) -> list[tuple[str, str]]:
+    """Find all asset (id, content_id) rows pointing at any of ``paths``.
+
+    Uses the partial index ``uq_asset_contents_path_live (path) WHERE is_missing=0``
+    plus the warm in-memory ``_DUPE_CACHE`` instead of ``where lower(ac.path) = lower(?)``,
+    which would otherwise full-scan 187k rows (~3s per asset!).
+    """
+    clean_paths = list(dict.fromkeys(p for p in paths if p))
+    if not clean_paths:
+        return []
+    found: dict[str, str] = {}
+    for offset in range(0, len(clean_paths), 400):
+        chunk = clean_paths[offset : offset + 400]
+        ph = ",".join("?" * len(chunk))
+        for aid, cid in con.execute(
+            f"select a.id, a.content_id from asset_contents ac "
+            f"join assets a on a.content_id = ac.id "
+            f"where ac.is_missing = 0 and ac.path in ({ph})",
+            chunk,
+        ).fetchall():
+            found[str(aid)] = str(cid or "")
+
+    # Also include any case-variant or missing-content duplicate siblings
+    # already known in _DUPE_CACHE (0.1 ms in-memory lookup).
+    lower_set = {p.lower() for p in clean_paths}
+    cached_ids: list[str] = []
+    with _DUPE_LOCK:
+        groups = list(_DUPE_CACHE.get("groups") or [])
+    for g in groups:
+        gp = str(g.get("path") or "").lower()
+        if gp and gp in lower_set:
+            if g.get("keeper"):
+                cached_ids.append(str(g["keeper"]))
+            for lid in g.get("losers") or []:
+                cached_ids.append(str(lid))
+    extra_ids = [aid for aid in dict.fromkeys(cached_ids) if aid not in found]
+    for offset in range(0, len(extra_ids), 400):
+        chunk = extra_ids[offset : offset + 400]
+        ph = ",".join("?" * len(chunk))
+        for aid, cid in con.execute(
+            f"select id, content_id from assets where id in ({ph})",
+            chunk,
+        ).fetchall():
+            found[str(aid)] = str(cid or "")
+    return list(found.items())
+
+
 def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
     """Delete an asset record, optionally removing the file from disk too.
 
@@ -2644,16 +2750,9 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
         # Archiving one tile has to clear every row for that file, otherwise a
         # duplicate registered by ComfyUI's indexer becomes the next tile the
         # user sees after the refresh — the classic "it will not go away".
-        same_file: list[tuple[str, str]] = []
-        if row and row[1]:
-            same_file = [
-                (item[0], item[1])
-                for item in con.execute(
-                    "select a.id, a.content_id from assets a join asset_contents ac "
-                    "on ac.id = a.content_id where lower(ac.path) = lower(?)",
-                    (row[1],),
-                )
-            ]
+        same_file: list[tuple[str, str]] = (
+            _same_path_siblings(con, [row[1]]) if row and row[1] else []
+        )
     finally:
         con.close()
     if not row:
@@ -2683,18 +2782,32 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
                     _common().log_exception("delete_forbidden", error)
                     return {"error": "forbidden", "message": "该资产受保护，无法删除。"}
     else:
-        con = sqlite3.connect(db_path, timeout=15)
+        con = sqlite3.connect(db_path, timeout=30.0, isolation_level=None)
+        con.execute("PRAGMA busy_timeout=30000")
+        con.execute("PRAGMA foreign_keys=ON")
         try:
+            con.execute("BEGIN IMMEDIATE")
             ph = ",".join("?" * len(targets))
             con.execute(f"delete from asset_tags where asset_id in ({ph})", targets)
             cur = con.execute(f"delete from assets where id in ({ph})", targets)
             removed = cur.rowcount or 0
-            for cid in content_ids:
-                if cid:
-                    still = con.execute("select 1 from assets where content_id = ? limit 1", (cid,)).fetchone()
-                    if not still:
-                        con.execute("delete from asset_contents where id = ?", (cid,))
-            con.commit()
+            # Keep live asset_contents rows when archiving (delete_file=False)
+            # to match ComfyUI's own delete_asset_reference semantics: both
+            # ComfyUI's seeder and waxa_output_watcher treat a live
+            # asset_contents row with 0 assets as intentionally archived and
+            # skip re-indexing it. Only drop orphaned asset_contents when
+            # deleting the file from disk.
+            if delete_file:
+                for cid in content_ids:
+                    if cid:
+                        still = con.execute("select 1 from assets where content_id = ? limit 1", (cid,)).fetchone()
+                        if not still:
+                            con.execute("delete from asset_contents where id = ?", (cid,))
+            con.execute("COMMIT")
+        except Exception:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            raise
         finally:
             con.close()
 
@@ -2704,7 +2817,13 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
         "path": path,
         "records_removed": removed,
     }
-    _reset_dupe_cache()
+    _prune_dupe_cache(targets)
+    try:
+        index_path = _q()._index_path()
+        if index_path and os.path.exists(index_path):
+            waxa_assets_mv.delete_mv_rows(db_path, index_path, targets)
+    except Exception:  # noqa: BLE001
+        pass
     if not delete_file or not path:
         return result
     if _media_root_for(path) is None:
@@ -2714,8 +2833,8 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
     con = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
     try:
         remaining = con.execute(
-            "select count(*) from assets a join asset_contents ac "
-            "on ac.id = a.content_id where lower(ac.path) = lower(?)",
+            "select count(*) from asset_contents ac join assets a "
+            "on a.content_id = ac.id where ac.is_missing = 0 and ac.path = ?",
             (path,),
         ).fetchone()[0]
     finally:
@@ -2746,6 +2865,179 @@ def _delete_sync(asset_id: str, delete_file: bool) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - a stale flag is pruned on next rebuild
         pass
     return result
+
+
+def _batch_delete_sync(ids: list[str], delete_file: bool) -> dict[str, Any]:
+    """Archive or delete up to 500 assets in ONE atomic SQLite transaction.
+
+    Replaces the N-iteration loop that ran a 3s full-table scan and a separate
+    write transaction per asset (which timed out at ~10 items).
+    """
+    clean_ids = list(
+        dict.fromkeys(str(v).strip() for v in (ids or []) if str(v or "").strip())
+    )[:500]
+    if not clean_ids:
+        return {"ok": False, "error": "ids_required"}
+    db_path = _q()._assets_db_path()
+    if not db_path or not os.path.exists(db_path):
+        return {"ok": False, "error": "asset_database_unavailable"}
+
+    requested_info: dict[str, tuple[str, str]] = {}
+    all_targets: list[str] = []
+    all_content_ids: set[str] = set()
+    failed: list[dict[str, Any]] = []
+
+    con = sqlite3.connect(db_path, timeout=30.0, isolation_level=None)
+    con.execute("PRAGMA busy_timeout=30000")
+    con.execute("PRAGMA foreign_keys=ON")
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        for offset in range(0, len(clean_ids), 400):
+            chunk = clean_ids[offset : offset + 400]
+            ph = ",".join("?" * len(chunk))
+            for aid, cid, path in con.execute(
+                f"select a.id, a.content_id, ac.path from assets a "
+                f"join asset_contents ac on ac.id = a.content_id "
+                f"where a.id in ({ph})",
+                chunk,
+            ).fetchall():
+                requested_info[str(aid)] = (str(cid or ""), str(path or ""))
+
+        found_ids: list[str] = []
+        for aid in clean_ids:
+            if aid not in requested_info:
+                failed.append({"id": aid, "error": "asset_not_found"})
+            else:
+                found_ids.append(aid)
+
+        if found_ids:
+            paths = [requested_info[aid][1] for aid in found_ids if requested_info[aid][1]]
+            siblings = _same_path_siblings(con, paths)
+            target_set: dict[str, None] = {aid: None for aid in found_ids}
+            for aid in found_ids:
+                cid = requested_info[aid][0]
+                if cid:
+                    all_content_ids.add(cid)
+            for sid, scid in siblings:
+                target_set[sid] = None
+                if scid:
+                    all_content_ids.add(scid)
+            all_targets = list(target_set.keys())
+
+            for offset in range(0, len(all_targets), 400):
+                chunk = all_targets[offset : offset + 400]
+                ph = ",".join("?" * len(chunk))
+                con.execute(f"delete from asset_tags where asset_id in ({ph})", chunk)
+                con.execute(f"delete from assets where id in ({ph})", chunk)
+
+            # Preserve live asset_contents when archiving (delete_file=False)
+            # so neither ComfyUI's seeder nor waxa_output_watcher re-imports
+            # the archived files back into the library.
+            if delete_file:
+                cids_list = list(all_content_ids)
+                still_used: set[str] = set()
+                for offset in range(0, len(cids_list), 400):
+                    chunk = cids_list[offset : offset + 400]
+                    ph = ",".join("?" * len(chunk))
+                    for (cid,) in con.execute(
+                        f"select distinct content_id from assets where content_id in ({ph})",
+                        chunk,
+                    ).fetchall():
+                        still_used.add(str(cid))
+                orphan_cids = [cid for cid in cids_list if cid not in still_used]
+                for offset in range(0, len(orphan_cids), 400):
+                    chunk = orphan_cids[offset : offset + 400]
+                    ph = ",".join("?" * len(chunk))
+                    con.execute(f"delete from asset_contents where id in ({ph})", chunk)
+
+        con.execute("COMMIT")
+    except Exception as error:
+        if con.in_transaction:
+            try:
+                con.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        _common().log_exception("batch_delete", error)
+        return {"ok": False, "error": "batch_delete_failed", "message": "批量归档失败，请稍后重试。"}
+    finally:
+        con.close()
+
+    if all_targets:
+        _prune_dupe_cache(all_targets)
+        try:
+            index_path = _q()._index_path()
+            if index_path and os.path.exists(index_path):
+                waxa_assets_mv.delete_mv_rows(db_path, index_path, all_targets)
+        except Exception:  # noqa: BLE001
+            pass
+
+    files_removed = 0
+    shared = 0
+    if delete_file and found_ids:
+        unique_paths = list(
+            dict.fromkeys(requested_info[aid][1] for aid in found_ids if requested_info[aid][1])
+        )
+        still_referenced_paths: set[str] = set()
+        if unique_paths:
+            rcon = sqlite3.connect(_readonly_uri(db_path), uri=True, timeout=15)
+            try:
+                for offset in range(0, len(unique_paths), 400):
+                    chunk = unique_paths[offset : offset + 400]
+                    ph = ",".join("?" * len(chunk))
+                    for (p,) in rcon.execute(
+                        f"select distinct ac.path from asset_contents ac "
+                        f"join assets a on a.content_id = ac.id "
+                        f"where ac.is_missing = 0 and ac.path in ({ph})",
+                        chunk,
+                    ).fetchall():
+                        still_referenced_paths.add(str(p))
+            finally:
+                rcon.close()
+
+        unlinked_paths: set[str] = set()
+        for p in unique_paths:
+            if _media_root_for(p) is None or p in still_referenced_paths:
+                continue
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+                    unlinked_paths.add(p)
+            except OSError as error:
+                _common().log_exception("unlink", error)
+
+        for aid in found_ids:
+            p = requested_info[aid][1]
+            if p and p in unlinked_paths:
+                files_removed += 1
+            else:
+                shared += 1
+
+        if all_content_ids:
+            try:
+                index_path = _q()._index_path()
+                if index_path and os.path.exists(index_path):
+                    icon = sqlite3.connect(index_path, timeout=15)
+                    try:
+                        cids_list = list(all_content_ids)
+                        for offset in range(0, len(cids_list), 400):
+                            chunk = cids_list[offset : offset + 400]
+                            ph = ",".join("?" * len(chunk))
+                            icon.execute(f"delete from flags where content_id in ({ph})", chunk)
+                        icon.commit()
+                    finally:
+                        icon.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    return {
+        "ok": True,
+        "deleted": found_ids,
+        "deleted_count": len(found_ids),
+        "failed": failed,
+        "failed_count": len(failed),
+        "shared_count": shared,
+        "files_removed": files_removed,
+    }
 
 
 
@@ -2893,7 +3185,7 @@ def _asset_batch_sync(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
     ids = [str(value) for value in ids][:500]
     if action in {"rate", "rating"}:
         result = waxa_asset_batch.batch_rate(
-            db_path, ids, payload.get("rating", 0)
+            db_path, ids, payload.get("rating", payload.get("value", 0))
         )
     elif action in {"tag_add", "tags_add", "add_tags"}:
         result = waxa_asset_batch.batch_tags(
@@ -2913,12 +3205,9 @@ def _asset_batch_sync(payload: dict[str, Any]) -> tuple[dict[str, Any], int]:
         )
     elif action in {"delete", "archive", "delete_file"}:
         delete_file = bool(payload.get("delete_file")) or action == "delete_file"
-        result = waxa_asset_batch.batch_delete(
-            ids, delete_file, _delete_sync
-        )
+        result = _batch_delete_sync(ids, delete_file)
     else:
         return {"ok": False, "error": "unknown_action"}, 400
-    _reset_dupe_cache()
     if not result.get("ok"):
         return result, 400
     result["action"] = action

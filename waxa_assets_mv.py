@@ -226,7 +226,12 @@ def _canon_roots(roots: dict[str, str]) -> dict[str, str]:
 
 
 def _roots_signature(roots: dict[str, str]) -> str:
-    return json.dumps(sorted(_canon_roots(roots).items()), separators=(",", ":"))
+    # Exclude ephemeral ``temp`` root: ComfyUI uses <comfy>/temp while standalone
+    # uses OS %TEMP%. Hashing ``temp`` caused 8188 and 8199 to infinitely ping-pong
+    # full 180k-row MV rebuilds whenever both processes shared waxa_asset_flags.db.
+    canon = _canon_roots(roots)
+    persistent = [(k, v) for k, v in sorted(canon.items()) if k != "temp"]
+    return json.dumps(persistent, separators=(",", ":"))
 
 
 def _source_aux_counts(con: sqlite3.Connection) -> tuple[int, int]:
@@ -599,6 +604,10 @@ def refresh_materialized(
                 (key, value),
             )
         index_con.execute("COMMIT")
+        try:
+            index_con.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
         _set_state(
             index_path,
             state="done",
@@ -825,6 +834,10 @@ def try_sync_delta(
                 (f"{start_signature}|{flags_ver}",),
             )
             index_con.execute("COMMIT")
+        try:
+            index_con.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
             return True
 
         aids = [str(r[0]) for r in changed]
@@ -894,6 +907,117 @@ def try_sync_delta(
                 (key, value),
             )
         index_con.execute("COMMIT")
+        try:
+            index_con.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
+        return True
+    except sqlite3.Error:
+        if index_con is not None and index_con.in_transaction:
+            try:
+                index_con.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        return False
+    finally:
+        if source_con is not None:
+            try:
+                source_con.close()
+            except sqlite3.Error:
+                pass
+        if index_con is not None:
+            try:
+                index_con.close()
+            except sqlite3.Error:
+                pass
+
+
+def delete_mv_rows(
+    source_path: str,
+    index_path: str,
+    asset_ids: list[str] | set[str],
+) -> bool:
+    """Remove deleted asset_ids from the MV in-place and advance metadata markers.
+
+    Avoids triggering a full 180k-row MV rebuild after archiving/deleting assets.
+    """
+    clean_ids = list(dict.fromkeys(str(v) for v in (asset_ids or []) if v))
+    if not clean_ids or not source_path or not os.path.isfile(source_path) or not os.path.isfile(index_path):
+        return False
+    with _LOCK:
+        if index_path in _BUILDING:
+            return False
+
+    start_signature = source_marker(source_path)
+    index_con: sqlite3.Connection | None = None
+    source_con: sqlite3.Connection | None = None
+    try:
+        index_con = sqlite3.connect(
+            _sqlite_uri(index_path), uri=True, timeout=5.0, isolation_level=None
+        )
+        index_con.execute("PRAGMA busy_timeout=5000")
+        if _meta_get(index_con, "projection_version") != PROJECTION_VERSION:
+            return False
+        flags_ver = _meta_get(index_con, "flags_version") or "none"
+
+        source_con = _readonly(source_path, timeout=5.0)
+        source_con.execute("BEGIN")
+        try:
+            stat = source_con.execute(
+                "SELECT COUNT(*), COALESCE(MAX(rowid), 0), COALESCE(MAX(updated_at), '') FROM assets"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            stat = source_con.execute(
+                "SELECT COUNT(*), COALESCE(MAX(rowid), 0), '' FROM assets"
+            ).fetchone()
+        src_count = int(stat[0] or 0)
+        src_max_rowid = int(stat[1] or 0)
+        src_max_updated = str(stat[2] or "")
+        src_missing = int(
+            source_con.execute(
+                "SELECT COUNT(*) FROM asset_contents WHERE is_missing != 0"
+            ).fetchone()[0]
+            or 0
+        )
+        src_tag_count = int(
+            source_con.execute("SELECT COUNT(*) FROM asset_tags").fetchone()[0] or 0
+        )
+        source_con.close()
+        source_con = None
+
+        index_con.execute("BEGIN IMMEDIATE")
+        for offset in range(0, len(clean_ids), 400):
+            chunk = clean_ids[offset : offset + 400]
+            ph = ",".join("?" * len(chunk))
+            index_con.execute(
+                f"DELETE FROM {MV_TABLE} WHERE asset_id IN ({ph})",
+                chunk,
+            )
+        # Only advance signature if our MV row count matches the source DB count
+        # (so any concurrent unseen inserts/deletes still trigger normal sync).
+        mv_after = int(
+            index_con.execute(f"SELECT COUNT(*) FROM {MV_TABLE}").fetchone()[0] or 0
+        )
+        if mv_after == src_count:
+            for key, value in (
+                ("signature", f"{start_signature}|{flags_ver}"),
+                ("built_at", f"{time.time():.6f}"),
+                ("rows", str(src_count)),
+                ("max_rowid", str(src_max_rowid)),
+                ("max_updated_at", src_max_updated),
+                ("missing_count", str(src_missing)),
+                ("tag_count", str(src_tag_count)),
+            ):
+                index_con.execute(
+                    f"INSERT INTO {META_TABLE} (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
+        index_con.execute("COMMIT")
+        try:
+            index_con.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
         return True
     except sqlite3.Error:
         if index_con is not None and index_con.in_transaction:

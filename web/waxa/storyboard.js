@@ -779,7 +779,13 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
 
         stopStageMedia();
         stage.replaceChildren();
-        const tin = Math.max(0, Number(shot.trim_in_sec || 0));
+        const prevPlayShot = curIdx > 0 ? playable[curIdx - 1] : null;
+        let tin = Math.max(0, Number(shot.trim_in_sec || 0));
+        const curLtGid = String(shot.long_take_group_id || "").trim();
+        if (curLtGid && prevPlayShot && String(prevPlayShot.long_take_group_id || "").trim() === curLtGid) {
+            const ov = Number(shot.splice_overlap_frames ?? 22);
+            if (Number.isFinite(ov) && ov > 0) tin = Math.max(tin, ov / 24.0);
+        }
         const rawOut = Number(shot.trim_out_sec || 0);
         const fullDur = Math.max(0.5, Number(shot.seconds || 5));
         const effOut = rawOut > tin ? Math.min(rawOut, fullDur) : fullDur;
@@ -881,7 +887,13 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
             thumb.append(img);
         }
         const meta = element("div", "waxa-studio-playlist-meta");
-        const tin = Math.max(0, Number(shot.trim_in_sec || 0));
+        const prevPl = idx > 0 ? playable[idx - 1] : null;
+        let tin = Math.max(0, Number(shot.trim_in_sec || 0));
+        const plGid = String(shot.long_take_group_id || "").trim();
+        if (plGid && prevPl && String(prevPl.long_take_group_id || "").trim() === plGid) {
+            const ov = Number(shot.splice_overlap_frames ?? 22);
+            if (Number.isFinite(ov) && ov > 0) tin = Math.max(tin, ov / 24.0);
+        }
         const rawOut = Number(shot.trim_out_sec || 0);
         const fullDur = Math.max(0.5, Number(shot.seconds || 5));
         const effOut = rawOut > tin ? Math.min(rawOut, fullDur) : fullDur;
@@ -1091,13 +1103,21 @@ function openSequencePlayerModal({ title = "连播预览", shotsList = [], start
 
     const doExportFinalVideo = async () => {
         if (!ep) return;
-        const videoClips = shots
-            .filter((s) => s.asset_id && s.media && !s.media.missing && (s.media.kind === "video" || s.media.kind === "image"))
-            .map((s) => (
-                s.media.kind === "image"
-                    ? { id: s.asset_id, in: 0, out: 0, duration: Number(s.seconds) || 2.5 }
-                    : { id: s.asset_id, in: Number(s.trim_in_sec) || 0, out: Number(s.trim_out_sec) || 0 }
-            ));
+        const validShots = shots
+            .filter((s) => s.asset_id && s.media && !s.media.missing && (s.media.kind === "video" || s.media.kind === "image"));
+        const videoClips = validShots.map((s, idx) => {
+            if (s.media.kind === "image") {
+                return { id: s.asset_id, in: 0, out: 0, duration: Number(s.seconds) || 2.5 };
+            }
+            const prevS = idx > 0 ? validShots[idx - 1] : null;
+            let tin = Math.max(0, Number(s.trim_in_sec) || 0);
+            const gid = String(s.long_take_group_id || "").trim();
+            if (gid && prevS && String(prevS.long_take_group_id || "").trim() === gid) {
+                const ov = Number(s.splice_overlap_frames ?? 22);
+                if (Number.isFinite(ov) && ov > 0) tin = Math.max(tin, ov / 24.0);
+            }
+            return { id: s.asset_id, in: Number(tin.toFixed(4)), out: Number(s.trim_out_sec) || 0 };
+        });
         if (videoClips.length < 2) {
             flash("导出成片至少需要 2 段可用视频/图片片段", "error");
             return;

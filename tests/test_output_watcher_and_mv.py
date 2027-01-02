@@ -209,6 +209,11 @@ class OutputWatcherAndMvTests(unittest.TestCase):
         self.assertTrue(
             waxa_assets_mv.is_current(str(self.db_path), str(self.idx_path), real_roots)
         )
+        # Different ephemeral temp dirs (ComfyUI 8188 vs standalone 8199) must NOT invalidate MV!
+        roots_other_temp = {**real_roots, "temp": str(self.base / "OtherTemp")}
+        self.assertTrue(
+            waxa_assets_mv.is_current(str(self.db_path), str(self.idx_path), roots_other_temp)
+        )
 
         # Mutate asset_contents.is_missing WITHOUT touching assets.updated_at:
         # try_sync_delta MUST return False (not silently stamp a fresh signature).
@@ -252,6 +257,83 @@ class OutputWatcherAndMvTests(unittest.TestCase):
             self.assertEqual(cnt, 1)
         finally:
             watcher.stop()
+
+    def test_delete_mv_rows_keeps_mv_current_without_rebuild(self) -> None:
+        files = []
+        for i in range(5):
+            f = self.out_dir / f"batch_{i:02d}.png"
+            f.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([i]) * 32)
+            files.append(f)
+        stats = waxa_output_watcher.reconcile_output_directory(
+            str(self.db_path), str(self.out_dir)
+        )
+        self.assertEqual(stats["inserted"], 5)
+        roots = {"output": str(self.out_dir)}
+        self.assertTrue(
+            waxa_assets_mv.refresh_materialized(
+                str(self.db_path), str(self.idx_path), roots, EXT_GROUPS
+            )
+        )
+        self.assertTrue(
+            waxa_assets_mv.is_current(str(self.db_path), str(self.idx_path), roots)
+        )
+
+        # Delete 3 rows from source DB and sync MV in-place via delete_mv_rows.
+        con = sqlite3.connect(str(self.db_path))
+        try:
+            ids = [r[0] for r in con.execute("SELECT id FROM assets ORDER BY name LIMIT 3").fetchall()]
+            ph = ",".join("?" * len(ids))
+            con.execute(f"DELETE FROM asset_tags WHERE asset_id IN ({ph})", ids)
+            con.execute(f"DELETE FROM assets WHERE id IN ({ph})", ids)
+            con.commit()
+        finally:
+            con.close()
+
+        self.assertTrue(
+            waxa_assets_mv.delete_mv_rows(str(self.db_path), str(self.idx_path), ids)
+        )
+        self.assertTrue(
+            waxa_assets_mv.is_current(str(self.db_path), str(self.idx_path), roots)
+        )
+        icon = sqlite3.connect(str(self.idx_path))
+        try:
+            rem = icon.execute("SELECT COUNT(*) FROM waxa_asset_mv").fetchone()[0]
+        finally:
+            icon.close()
+        self.assertEqual(rem, 2)
+
+    def test_archived_file_is_not_reimported_by_watcher_or_reconcile(self) -> None:
+        archived_file = self.out_dir / "archived_keep_on_disk.png"
+        archived_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"z" * 32)
+        stats = waxa_output_watcher.reconcile_output_directory(
+            str(self.db_path), str(self.out_dir)
+        )
+        self.assertEqual(stats["inserted"], 1)
+
+        # Simulate archive (delete_file=False): delete assets + asset_tags, keep asset_contents (is_missing=0).
+        con = sqlite3.connect(str(self.db_path))
+        try:
+            con.execute("DELETE FROM asset_tags")
+            con.execute("DELETE FROM assets")
+            con.commit()
+        finally:
+            con.close()
+
+        # Neither reconcile nor direct ingest_file may re-import the archived file!
+        stats2 = waxa_output_watcher.reconcile_output_directory(
+            str(self.db_path), str(self.out_dir)
+        )
+        self.assertEqual(stats2["inserted"], 0)
+        self.assertEqual(stats2["restored"], 0)
+        status = waxa_output_watcher.ingest_output_file(str(self.db_path), str(archived_file))
+        self.assertEqual(status, "exists")
+
+        con = sqlite3.connect(str(self.db_path))
+        try:
+            cnt = con.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual(cnt, 0)
 
 
 if __name__ == "__main__":

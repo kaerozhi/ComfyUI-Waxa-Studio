@@ -654,6 +654,87 @@ function paintShotDetail(host, proj, ep, shot, shots) {
     detailHead.append(detailMoreBtn);
     host.append(detailHead);
 
+    // Continuous Long-Take continuation bar (22-frame tail video+audio reference)
+    const ltGid = String(shot.long_take_group_id || "").trim();
+    if (ltGid) {
+        const ltMembers = sameScene.filter((s) => String(s.long_take_group_id || "").trim() === ltGid);
+        const ltIdx = ltMembers.findIndex((s) => s.id === shot.id);
+        if (ltMembers.length >= 2 && ltIdx >= 0) {
+            const ltBar = element("div", "");
+            ltBar.style.cssText =
+                "display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:7px 10px;margin:6px 0 8px;border-radius:8px;background:rgba(34,197,94,0.10);border:1px solid rgba(34,197,94,0.35);font-size:12px;";
+            const badge = element("span", "", `连续长镜头 · 第 ${ltIdx + 1}/${ltMembers.length} 镜`);
+            badge.style.cssText = "font-weight:600;color:#16a34a;";
+            ltBar.append(badge);
+
+            if (ltIdx > 0) {
+                const curOv = Number(shot.splice_overlap_frames ?? 22);
+                const ovWrap = element("label", "");
+                ovWrap.style.cssText = "display:inline-flex;align-items:center;gap:4px;opacity:0.9;";
+                ovWrap.append(document.createTextNode("重叠"));
+                const ovInp = document.createElement("input");
+                ovInp.type = "number";
+                ovInp.min = "0";
+                ovInp.max = "120";
+                ovInp.value = String(curOv);
+                ovInp.style.cssText =
+                    "width:48px;padding:2px 5px;border-radius:5px;border:1px solid rgba(128,128,128,0.35);background:transparent;color:inherit;font-size:12px;text-align:center;";
+                const secSpan = element("span", "", `帧 (≈${(curOv / 24).toFixed(2)}s)`);
+                ovInp.addEventListener("change", async () => {
+                    const nextOv = Math.max(0, Math.min(120, Math.round(Number(ovInp.value) || 0)));
+                    ovInp.value = String(nextOv);
+                    secSpan.textContent = `帧 (≈${(nextOv / 24).toFixed(2)}s)`;
+                    try {
+                        await call("/waxa/projects/shots", {
+                            json: { action: "update", project_id: proj.id, shot_id: shot.id, splice_overlap_frames: nextOv },
+                        });
+                        shot.splice_overlap_frames = nextOv;
+                        flash(`已更新接片重叠为 ${nextOv} 帧`, "success");
+                    } catch (err) {
+                        flash(err?.message || "更新失败", "error");
+                    }
+                });
+                ovWrap.append(ovInp, secSpan);
+                ltBar.append(ovWrap);
+
+                const tailBtn = element("button", "waxa-studio-btn", `提取前镜尾 ${curOv} 帧参考`);
+                tailBtn.type = "button";
+                tailBtn.style.cssText = "margin-left:auto;padding:3px 9px;font-size:11.5px;";
+                tailBtn.addEventListener("click", async () => {
+                    const frames = Math.max(1, Math.min(120, Math.round(Number(ovInp.value) || 22)));
+                    tailBtn.disabled = true;
+                    tailBtn.textContent = "提取中…";
+                    try {
+                        const res = await call("/waxa/projects/shots", {
+                            json: {
+                                action: "extract_long_take_tail",
+                                project_id: proj.id,
+                                episode_id: ep.id,
+                                shot_id: shot.id,
+                                overlap_frames: frames,
+                            },
+                        });
+                        if (res?.path) {
+                            try { await navigator.clipboard.writeText(res.path); } catch {}
+                        }
+                        flash(`已提取前镜尾 ${res.overlap_frames} 帧（含音轨）并复制路径：${res.filename}`, "success");
+                    } catch (err) {
+                        flash(err?.message || "提取前镜尾片段失败", "error");
+                    } finally {
+                        tailBtn.disabled = false;
+                        tailBtn.textContent = `提取前镜尾 ${Math.max(0, Math.round(Number(ovInp.value) || 22))} 帧参考`;
+                    }
+                });
+                ltBar.append(tailBtn);
+            } else {
+                const tip = element("span", "", "起始镜（后镜将自动承接本镜尾 22 帧视频与音轨）");
+                tip.style.cssText = "opacity:0.75;font-size:11.5px;";
+                ltBar.append(tip);
+            }
+            host.append(ltBar);
+        }
+    }
+
     // Version pills directly below title, above video preview (single-row scrollable)
     const verBar = element("div", "waxa-studio-verbar");
     const existingByAsset = new Map();

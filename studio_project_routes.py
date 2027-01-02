@@ -558,6 +558,27 @@ async def project_shots(request: web.Request) -> web.Response:
         except ValueError as err:
             return web.json_response({"error": str(err)}, status=400)
         return web.json_response({"ok": True, **res})
+    if action == "extract_long_take_tail":
+        episode_id = str(payload.get("episode_id") or "").strip()
+        shot_id = str(payload.get("shot_id") or "").strip()
+        if not episode_id or not shot_id:
+            return web.json_response({"error": "bad_input"}, status=400)
+        resp = _q()._invalid_id(episode_id, "invalid_episode_id") or _q()._invalid_id(shot_id, "invalid_shot_id")
+        if resp:
+            return resp
+        raw_ov = payload.get("overlap_frames")
+        ov = int(raw_ov) if raw_ov is not None and str(raw_ov).strip() != "" else None
+        try:
+            res = await asyncio.to_thread(
+                db.extract_long_take_tail, project_id, episode_id, shot_id, ov
+            )
+        except ValueError as err:
+            return web.json_response({"error": str(err)}, status=400)
+        except Exception as err:  # noqa: BLE001
+            return _common().internal_error_response(
+                err, code="tail_extract_failed", public="提取前镜尾片段失败，请检查 FFmpeg 与前镜视频文件。", status=500
+            )
+        return web.json_response(res)
     if action in ("move", "copy"):
         episode_id = str(payload.get("episode_id") or "").strip()
         shot_ids = payload.get("shot_ids")

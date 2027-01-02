@@ -27,6 +27,7 @@ PATTERNS = (
     "test_prompt_extract.py",
     "test_output_watcher_and_mv.py",
     "test_colors_and_autotagger.py",
+    "test_long_take_22f.py",
 )
 
 

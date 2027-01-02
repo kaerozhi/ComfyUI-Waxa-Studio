@@ -73,7 +73,7 @@ const UUID_RE =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // A big workflow graph can take a while to leave the machine; 20s is generous
 // for the LAN case and still short enough to fail visibly instead of hanging.
-const API_TIMEOUT_MS = 20000;
+const API_TIMEOUT_MS = 30000;
 // One wheel notch per page: trackpads fire dozens of events per flick.
 const WHEEL_STEP_MS = 220;
 
@@ -928,6 +928,7 @@ const state = {
     meta: new Map(),
     loading: new Set(),
     ratingBusy: new Set(),
+    ratingQueued: new Map(),
     results: null,
     tagDialog: null,
     moveDialog: null,
@@ -1111,7 +1112,15 @@ async function apiJson(path, options = {}) {
     if (!options.signal && typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
         options = { ...options, signal: AbortSignal.timeout(API_TIMEOUT_MS) };
     }
-    const response = await api.fetchApi(path, options);
+    let response;
+    try {
+        response = await api.fetchApi(path, options);
+    } catch (error) {
+        if (error?.name === "TimeoutError" || /signal timed out/i.test(String(error?.message || ""))) {
+            throw new Error("请求超时（服务端索引正在同步或负载较高，请稍后重试）");
+        }
+        throw error;
+    }
     if (!response.ok) {
         let message = `HTTP ${response.status}`;
         let payload = null;
@@ -1380,44 +1389,34 @@ function ensurePositioned(node) {
  * repainting and toasting once per asset.
  */
 async function writeRating(assetId, nextRating) {
-    const asset = await loadAsset(assetId, true);
-    if (!asset) throw new Error(T.failed);
-
-    const metadata = { ...(asset.user_metadata || {}) };
-    if (nextRating > 0) metadata[RATING_META] = nextRating;
-    else delete metadata[RATING_META];
-
-    await apiJson(`/assets/${encodeURIComponent(assetId)}`, {
-        method: "PUT",
+    // Fast atomic path: one single SQLite transaction via /waxa/assets/batch
+    // instead of 4 sequential HTTP calls (GET + PUT + DELETE tags + POST tags).
+    const batchRes = await apiJson("/waxa/assets/batch", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_metadata: metadata }),
+        body: JSON.stringify({
+            action: "rate",
+            ids: [assetId],
+            rating: nextRating,
+        }),
     });
-
-    const oldRatingTags = (asset.tags || []).filter((tag) =>
-        tag.startsWith(RATING_PREFIX),
-    );
-    if (oldRatingTags.length) {
-        await apiJson(`/assets/${encodeURIComponent(assetId)}/tags`, {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ tags: oldRatingTags }),
-        });
+    if (!batchRes?.ok) {
+        throw new Error(batchRes?.error || T.failed);
     }
-    if (nextRating > 0) {
-        await apiJson(`/assets/${encodeURIComponent(assetId)}/tags`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ tags: [`${RATING_PREFIX}${nextRating}`] }),
-        });
+    const cached = state.cache.get(assetId);
+    if (cached) {
+        const metadata = { ...(cached.user_metadata || {}) };
+        if (nextRating > 0) metadata[RATING_META] = nextRating;
+        else delete metadata[RATING_META];
+        cached.user_metadata = metadata;
+        cached.tags = (cached.tags || []).filter(
+            (tag) => !tag.startsWith(RATING_PREFIX),
+        );
+        if (nextRating > 0) cached.tags.push(`${RATING_PREFIX}${nextRating}`);
+        state.cache.set(assetId, cached);
+        return cached;
     }
-
-    asset.user_metadata = metadata;
-    asset.tags = (asset.tags || []).filter(
-        (tag) => !tag.startsWith(RATING_PREFIX),
-    );
-    if (nextRating > 0) asset.tags.push(`${RATING_PREFIX}${nextRating}`);
-    state.cache.set(assetId, asset);
-    return asset;
+    return { id: assetId, rating: nextRating };
 }
 
 // ------------------------------------------------------------------- versions
@@ -1890,7 +1889,12 @@ function installAutoBatch() {
 }
 
 async function changeRating(assetId, nextRating) {
-    if (!assetId || state.ratingBusy.has(assetId)) return;
+    if (!assetId) return;
+    if (state.ratingBusy.has(assetId)) {
+        // Keep the latest rapid keypress instead of silently dropping it.
+        state.ratingQueued.set(assetId, nextRating);
+        return;
+    }
     state.ratingBusy.add(assetId);
     try {
         const asset = await writeRating(assetId, nextRating);
@@ -1907,11 +1911,18 @@ async function changeRating(assetId, nextRating) {
                 tile.tags = asset.tags;
             }
             // Rating-dependent ordering/filtering can move the card or remove
-            // it from the page; refetch page 1 only in that case.
+            // it from the page; defer the refetch while the lightbox is open so
+            // current.items does not shift out from under the user's cursor!
             const ratingDependent =
                 state.results.sort?.startsWith("rating:") ||
                 (state.results.rating && state.results.rating !== "all");
-            if (ratingDependent) await state.results.fetchPage(1);
+            if (ratingDependent) {
+                if (state.lightbox) {
+                    state.results.needsRatingRefresh = true;
+                } else {
+                    await state.results.fetchPage(1);
+                }
+            }
         }
         toast(
             "success",
@@ -1935,6 +1946,11 @@ async function changeRating(assetId, nextRating) {
         }
     } finally {
         state.ratingBusy.delete(assetId);
+        if (state.ratingQueued.has(assetId)) {
+            const queued = state.ratingQueued.get(assetId);
+            state.ratingQueued.delete(assetId);
+            void changeRating(assetId, queued);
+        }
     }
 }
 
@@ -4383,6 +4399,10 @@ function closeLightbox(closeOpts) {
     releaseStageMedia(lb.overlay);
     lb.overlay.remove();
     state.lightbox = null;
+    if (state.results?.needsRatingRefresh) {
+        state.results.needsRatingRefresh = false;
+        void state.results.fetchPage(state.results.page || 1);
+    }
     // Balance the history entry we pushed when the lightbox opened. The popstate
     // it triggers re-enters this cleanup with viaHistory, so we do not call back()
     // again. A restored detail (boot ?asset=) has no pushed entry to balance.
@@ -4808,9 +4828,11 @@ function openLightbox(current, index, opts = {}) {
     let token = 0;
     const isCurrent = (value) => value === token;
     let position = Math.max(0, Math.min(index, current.items.length - 1));
+    let displayedAsset = null;
     const paint = (slide = 0) => {
         const asset = current.items[position];
         if (!asset) return;
+        displayedAsset = asset;
         token += 1;
         const url = previewUrl(asset);
         releaseStageMedia(stage);
@@ -5010,7 +5032,7 @@ function openLightbox(current, index, opts = {}) {
         // Everything below is a plain key, no modifier chords (Ctrl+D must stay
         // a bookmark, Cmd+P a print dialog).
         if (event.ctrlKey || event.metaKey || event.altKey) return;
-        const active = current.items[position];
+        const active = displayedAsset || current.items[position];
         if (!active) return;
 
         if (/^[0-5]$/.test(event.key)) {

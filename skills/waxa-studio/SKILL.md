@@ -146,7 +146,8 @@ Waxa Studio 是与 ComfyUI 配套的**生成后整理、项目组织、分镜编
 | `split` | 拆分分镜 |
 | `dissolve_group` / `archive_group` / `delete_group` | 解散 / 整组归档 / 删除场景或幕组 |
 | `replace_asset` | 替换分镜引用的资产 |
-| `link_long_take` / `unlink_long_take` | 绑定 / 解除长镜头组 |
+| `link_long_take` / `unlink_long_take` | 绑定 / 解除长镜头组（默认 `splice_overlap_frames=22`） |
+| `extract_long_take_tail` | 从前镜截取结尾 `splice_overlap_frames` 帧（默认 22 帧，含同步音轨）生成参考视频并返回 `path` / `asset_id` |
 
 > **定稿锁与返修意见**：读取分镜或 `plan` 时，若 `finalized=true`（已定稿），Agent **禁止自动覆盖或重绘该分镜**；若存在非空 `agent_feedback`（用户修订意见），应优先按该意见修改提示词并追加新版本。
 
@@ -254,16 +255,17 @@ Output/Projects/<Project>/<Episode>/ActXX_ScnXX_ClipXXX_<Title>_vN.ext
 
 > 文件名规整不是独立端点，而是 `reconcile` 的 `normalize` 动作；旧版文档中的 `/waxa/projects/normalize` 路由已不存在。
 
-## 10. 长镜头组与串行生成
+## 10. 长镜头组与串行生成（22 帧尾视频续写规范）
 
-当一组分镜超出单片时长上限（如高分辨率下 12–15 秒），相邻分镜用共享的 `long_take_group_id` 绑定为长镜头组（可选 `splice_overlap_frames`，默认 1）：
+当一组分镜超出单片时长上限（如高分辨率下 12–15 秒），相邻分镜用共享的 `long_take_group_id` 绑定为长镜头组（默认 `splice_overlap_frames=22`，对应 MiniMax H3 24fps 下约 `0.92s` 的原生音视频锚定窗口，可按镜头调整为 `0–120`）：
 
-- `POST /waxa/projects/shots`，`action` 为 `link_long_take` / `unlink_long_take`，带 `project_id`、`episode_id`、`left_shot_id`、`right_shot_id`。
-- **强制串行规则**：同一非空 `long_take_group_id` 内的分镜必须按 `timeline_order` **严格串行**生成，禁止并行：
+- `POST /waxa/projects/shots`，`action` 为 `link_long_take` / `unlink_long_take`，带 `project_id`、`episode_id`、`left_shot_id`、`right_shot_id`（可选 `overlap_frames`）。
+- `POST /waxa/projects/shots`，`action` 为 `extract_long_take_tail`，带 `project_id`、`episode_id`、`shot_id`（可选 `overlap_frames`），自动用 FFmpeg 从前镜 `active` 视频截取末尾 **22 帧（视频 + 同步音轨）** 落盘至 `_long_take_refs/` 并登记入库，返回 `{ path, asset_id, url, overlap_frames, fps, duration_sec }`。
+- **强制串行与 22 帧参考视频规则**：同一非空 `long_take_group_id` 内的分镜必须按 `timeline_order` **严格串行**生成，禁止并行，且**禁止仅截取前镜最后 1 帧图片做 I2V 硬接**（单帧会丢失运镜速率、物体惯性、光影风格与音轨节奏）：
   1. 正常生成组内第 1 片。
-  2. 生成第 $k$ 片（$k \ge 2$）前，从第 $k-1$ 片的 `active` 视频（`shot.media.path` / `url`）抽取**尾帧**（静态/慢镜头取 1 帧）或**尾片段**（快动作/运镜取 `splice_overlap_frames` 帧）。
-  3. 把该帧/片段作为 `first_frame`（图）或 `ref_video_0`（运动尾参考）喂给第 $k$ 片；动作、光照、运镜提示词须承接第 $k-1$ 片的结束状态。
-  4. 导出/拼合成片时裁掉重叠参考帧（`trim_in_sec`），保证拼接无缝。
+  2. 生成第 $k$ 片（$k \ge 2$）前，先调用 `extract_long_take_tail` 获取第 $k-1$ 片结尾 `splice_overlap_frames`（默认 **22 帧**）的**带音轨参考视频**（`path` / `asset_id`）。
+  3. 将该尾片段作为 `ref_video_0`（或 MiniMax H3 原生 22 帧续写输入）喂给第 $k$ 片；动作速率、运镜轨迹、光影与音频氛围提示词必须无缝承接第 $k-1$ 片的结束状态。
+  4. **自动裁除重叠头部**：Waxa Studio 已在**时间轴连播、一键导出成片 MP4（`stitch`）与 NLE FCP7 XML 导出**中自动对第 $k \ge 2$ 片裁掉前 `splice_overlap_frames` 帧，无需人工重复裁剪。
 
 ## 11. 灵感库与创作意图
 
